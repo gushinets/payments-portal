@@ -186,11 +186,16 @@ def is_live_original_subscription(
         prove_effective_terms(
             point, agreement_id=agreement_id, selection=purchase.accepted.selection, offer=purchase.accepted.offer
         )
-        return subscription_lifecycle(point)[0] in {Lifecycle.ACTIVE, Lifecycle.INACTIVE} and not agreement_is_closed(
-            agreement
-        )
+        lifecycle, _, _ = subscription_lifecycle(point)
     except LbxError:
-        return False  # Full normalization classifies failed proof.
+        return False
+    if lifecycle not in {Lifecycle.ACTIVE, Lifecycle.INACTIVE}:
+        return False
+    try:
+        return not agreement_is_closed(agreement)
+    except LbxResponseInvalid:
+        # An invalid closure date does not invalidate a verified subscription point.
+        return True
 
 
 async def recover_one(
@@ -289,7 +294,13 @@ async def recover_one(
                 purchase, customer, agreement_op.bound_id, agreement_op.key, str(provider_id)
             )
             proof = normalize_subscription(
-                subject, configuration, user=user, agreement=agreement, tariff=tariff, subscription=point
+                subject,
+                configuration,
+                user=user,
+                agreement=agreement,
+                tariff=tariff,
+                subscription=point,
+                subscription_read_finished_at=subscription_read_at,
             )
             if proof.identity == IdentityProof.CONFLICT or proof.commercial == CommercialProof.MISMATCH:
                 raise LbxScopeMismatch()
@@ -305,7 +316,6 @@ async def recover_one(
                 read_started_at=started,
                 read_finished_at=finished,
                 agreement_read_finished_at=found.agreement.read_finished_at,
-                subscription_read_finished_at=subscription_read_at,
                 reads=("customer", "agreement", "subscription", "tariff_policy"),
             )
         if proof is None:

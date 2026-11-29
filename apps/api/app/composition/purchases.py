@@ -21,6 +21,7 @@ from app.core.errors import AppError
 from app.core.settings import Settings
 from app.domains.billing.contracts import BillingAccountFailure, BillingRefused, CustomerOpen
 from app.domains.billing.reconciliation_contracts import (
+    AGREEMENT_CALENDAR_INCOMPLETE,
     CommercialProof,
     IdentityProof,
     ReconciliationResult,
@@ -343,7 +344,7 @@ async def verify_payment_purchase(
         or proof.commercial != CommercialProof.MATCH
         # A retained block can be authoritative despite an unknown agreement
         # closure; that negative alone cannot prove this agreement payable.
-        or "agreement_calendar_incomplete" in proof.reasons
+        or AGREEMENT_CALENDAR_INCOMPLETE in proof.reasons
         or "agreement_inventory_incomplete" in proof.reasons
         or proof.lifecycle not in {Lifecycle.ACTIVE, Lifecycle.INACTIVE}
         or any(op.state != State.BOUND for op in result.subject.purchase.operations)

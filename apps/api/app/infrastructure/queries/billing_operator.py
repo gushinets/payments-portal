@@ -4,6 +4,7 @@ from datetime import UTC, datetime
 from uuid import UUID
 
 from sqlalchemy import Select, Text, and_, cast, or_, select, exists
+from sqlalchemy.dialects.postgresql import JSONB
 from sqlalchemy.orm import Session
 
 from app.models import (
@@ -172,6 +173,8 @@ def has_newer_live_financial_point(
     schemas: tuple[str, ...],
     preparation_schema: str,
     matched_identity: str,
+    dedicated_agreement_conflict: str,
+    legacy_incomplete_calendar_live_reasons: tuple[str, str],
 ) -> bool:
     observation = BillingStateObservation
     subscription_scope = (
@@ -180,8 +183,9 @@ def has_newer_live_financial_point(
         else observation.subscription_id.in_(subscriptions)
     )
     evidence = observation.evidence_document
+    reconciliation_read = observation.evidence_schema_version.in_(schemas)
     sources = (
-        (observation.evidence_schema_version.in_(schemas), evidence),
+        (reconciliation_read, evidence),
         (observation.evidence_schema_version == preparation_schema, evidence["original_proof"]["subscription"]),
     )
     # New point times are UTC ISO strings at fixed precision. Use the enclosing
@@ -195,10 +199,33 @@ def has_newer_live_financial_point(
             point_time = document["agreement_read_finished_at"].as_string()
             live = document["agreement_open"].as_boolean().is_(True)
         else:
+            point = document["live_subscription_point"]
+            point_id = point["external_object_id"].as_string()
+            clauses.append(and_(schema, point_id == external_id, point["read_finished_at"].as_string() > confirmed_iso))
+
             point_time = document["subscription_read_finished_at"].as_string()
+            lifecycle = document["lifecycle"].as_string()
+            live_lifecycle = lifecycle.in_((Lifecycle.ACTIVE.value, Lifecycle.INACTIVE.value))
+            matched = document["identity"].as_string() == matched_identity
+            reasons = cast(document["reasons"], JSONB)
             live = and_(
-                document["identity"].as_string() == matched_identity,
-                document["lifecycle"].as_string().in_((Lifecycle.ACTIVE.value, Lifecycle.INACTIVE.value)),
+                point_id.is_(None),
+                or_(
+                    and_(matched, live_lifecycle),
+                    and_(
+                        reconciliation_read,
+                        document["provenance"]["provider_subscription_id"].as_string() == external_id,
+                        or_(
+                            # Both legacy verdicts retained evidence of the matched live point.
+                            and_(live_lifecycle, reasons.contains([dedicated_agreement_conflict])),
+                            and_(
+                                matched,
+                                lifecycle.is_(None),
+                                reasons.contains(list(legacy_incomplete_calendar_live_reasons)),
+                            ),
+                        ),
+                    ),
+                ),
             )
         clauses.append(
             and_(

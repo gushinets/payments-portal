@@ -557,6 +557,64 @@ async def test_inventory_retains_original_subscription_point_before_tariff_failu
     assert completion.resolve_purchase(factory, config, fresh, "os-euid:1000").state.resolved
 
 
+@pytest.mark.parametrize("close_date", ["2026-02-30", "2026-11-05"], ids=["malformed", "closed"])
+async def test_inventory_retains_unbound_subscription_point_with_unknown_agreement_closure(
+    background_scenario: tuple,
+    postgres_session_factory: sessionmaker[Session],
+    close_date: str,
+) -> None:
+    from app.domains.billing import background_recovery
+    from app.domains.billing.operator_diagnostics import inspect_evidence
+    from app.domains.billing.work_contracts import WorkLane
+    from app.domains.purchases.recovery_evidence import retained_points
+    from app.jobs.billing import BillingWorker
+    from apps.api.tests.factories.billing_operator import terminal_object_request
+    from apps.api.tests.test_billing_background_recovery_postgres import synthetic_prepare
+
+    transport, sources, purchase = background_scenario
+    factory, config = postgres_session_factory, step1_settings()
+    purchase = synthetic_prepare(factory, transport, purchase, uncertain=True)
+    operation = purchase.operations[1]
+    assert operation.bound_id is None and operation.candidate_id is None
+    stale = terminal_object_request(factory, config, purchase, subscription_id="567")
+    transport.agreements[0]["close_date"] = close_date
+    transport.subscriptions[0].update(state=2, current_blocking=0)
+
+    before = len(transport.requests)
+    background_recovery.repair_batch(factory, config)
+    worker = BillingWorker(config, factory, sources.require_lbx())
+    try:
+        assert await worker.tick(WorkLane.NORMAL)
+    finally:
+        await worker.aclose()
+    reads = transport.requests[before:]
+    assert all(request.method == "GET" for request in reads)
+    assert any(request.url.path.endswith("/subscriptions/567") for request in reads)
+
+    saved = service.read_purchase(factory, purchase.user_id, purchase.id)
+    assert saved.held and saved.operations[1].bound_id is None
+    with factory() as db:
+        facts = retained_points(db, db.get(ExternalCreateOperation, operation.id))
+    if close_date == "2026-11-05":
+        assert facts is None
+        return
+
+    inspection = inspect_evidence(factory, config, purchase.user_id, purchase.id)
+    assert inspection["customer_work_active"] is False
+    request = stale.model_copy(update={"expected_digest": inspection["expected_resolution_digest"]})
+    with pytest.raises(PurchaseRefused, match="purchase_resolution_confirmation_required"):
+        completion.resolve_purchase(factory, config, request, "os-euid:1000")
+    assert service.read_purchase(factory, purchase.user_id, purchase.id) == saved
+    assert facts is not None and facts.conflict is None
+    assert (facts.primary.operation_id, facts.primary.external_object_id, facts.primary.fact) == (
+        operation.id,
+        "567",
+        "live",
+    )
+    assert stale.evidence.confirmed_at is not None
+    assert facts.primary.point_read_finished_at > stale.evidence.confirmed_at
+
+
 async def test_terminal_confirmation_uses_point_clocks_before_tariff(
     background_scenario: tuple,
     postgres_session_factory: sessionmaker[Session],
@@ -565,7 +623,12 @@ async def test_terminal_confirmation_uses_point_clocks_before_tariff(
     from app.composition.reconciliation import reconcile_subscription
     from app.domains.billing.reconciliation import read_source_time
     from app.infrastructure.queries.billing_operator import has_newer_live_financial_point
-    from app.domains.billing.reconciliation_contracts import PREPARED_SUBSCRIPTION_SCHEMA, RECONCILIATION_READ_SCHEMAS
+    from app.domains.billing.reconciliation_contracts import (
+        DEDICATED_AGREEMENT_CONFLICT,
+        LEGACY_INCOMPLETE_CALENDAR_LIVE_REASONS,
+        PREPARED_SUBSCRIPTION_SCHEMA,
+        RECONCILIATION_READ_SCHEMAS,
+    )
     from app.infrastructure.preflight import PreflightBudget
     from app.integrations.lbx.dto import LbxRead, LbxTariff
     from app.models import ExternalCreateOperationKind as Kind
@@ -605,12 +668,15 @@ async def test_terminal_confirmation_uses_point_clocks_before_tariff(
                         schemas=RECONCILIATION_READ_SCHEMAS,
                         preparation_schema=PREPARED_SUBSCRIPTION_SCHEMA,
                         matched_identity="match",
+                        dedicated_agreement_conflict=DEDICATED_AGREEMENT_CONFLICT,
+                        legacy_incomplete_calendar_live_reasons=LEGACY_INCOMPLETE_CALENDAR_LIVE_REASONS,
                     )
                     is expected
                 )
         # A retained pre-upgrade observation has only its enclosing timestamp.
         document = {**observation.evidence_document}
         document.pop("subscription_read_finished_at")
+        document.pop("live_subscription_point")
         db.add(
             BillingStateObservation(
                 observation_kind=observation.observation_kind,
@@ -635,6 +701,8 @@ async def test_terminal_confirmation_uses_point_clocks_before_tariff(
             schemas=RECONCILIATION_READ_SCHEMAS,
             preparation_schema=PREPARED_SUBSCRIPTION_SCHEMA,
             matched_identity="match",
+            dedicated_agreement_conflict=DEDICATED_AGREEMENT_CONFLICT,
+            legacy_incomplete_calendar_live_reasons=LEGACY_INCOMPLETE_CALENDAR_LIVE_REASONS,
         )
 
     transport.agreements[0]["close_date"] = "2026-11-05"

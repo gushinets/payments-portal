@@ -14,6 +14,8 @@ from app.domains.billing.operator_review import digest, operation_digest, case_d
 from app.domains.billing.paid_access import reduce_paid_access
 from app.domains.billing.purchase_maintenance import guard_maintenance_write, lock_owned_purchase, maintenance_session
 from app.domains.billing.reconciliation_contracts import (
+    DEDICATED_AGREEMENT_CONFLICT,
+    LEGACY_INCOMPLETE_CALENDAR_LIVE_REASONS,
     PREPARED_SUBSCRIPTION_SCHEMA,
     RECONCILIATION_READ_SCHEMAS,
     IdentityProof,
@@ -274,6 +276,8 @@ def _verify_proof(
                 schemas=RECONCILIATION_READ_SCHEMAS,
                 preparation_schema=PREPARED_SUBSCRIPTION_SCHEMA,
                 matched_identity=IdentityProof.MATCH.value,
+                dedicated_agreement_conflict=DEDICATED_AGREEMENT_CONFLICT,
+                legacy_incomplete_calendar_live_reasons=LEGACY_INCOMPLETE_CALENDAR_LIVE_REASONS,
             )
         )
     ):

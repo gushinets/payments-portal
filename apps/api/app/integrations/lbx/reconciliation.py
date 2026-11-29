@@ -8,8 +8,11 @@ from app.core.settings import Settings
 from app.core.time import utc_now
 from app.domains.billing.paid_cycles import CalendarEvidence, CalendarPrecision
 from app.domains.billing.reconciliation_contracts import (
+    AGREEMENT_CALENDAR_INCOMPLETE,
+    DEDICATED_AGREEMENT_CONFLICT,
     CommercialProof,
     IdentityProof,
+    LiveSubscriptionPoint,
     ReconciliationSubject,
     SubscriptionCandidateSubject,
     SubscriptionProof,
@@ -129,6 +132,7 @@ def normalize_subscription(
     agreement: Agreement | None,
     tariff: LbxRead[LbxTariff] | None,
     subscription: Subscription | None,
+    subscription_read_finished_at: datetime | None = None,
 ) -> SubscriptionProof:
     """Independent identity, commercial, lifecycle and calendar conclusions."""
     now = utc_now()
@@ -141,7 +145,7 @@ def normalize_subscription(
             closed = agreement_is_closed(agreement)
         except LbxResponseInvalid:
             agreement_calendar_complete = False
-            reasons.append("agreement_calendar_incomplete")
+            reasons.append(AGREEMENT_CALENDAR_INCOMPLETE)
     # Authenticated point URLs select canonical resources. Retain original-key,
     # owner, seller and relationship proof; do not compare returned self-IDs.
     customer_pairs = [(user.outer_id, subject.customer.outer_key)] if user is not None else []
@@ -252,6 +256,7 @@ def normalize_subscription(
         commercial = CommercialProof.INCOMPLETE
 
     lifecycle, financial = None, None
+    live_subscription_point = None
     calendar = {field: getattr(subscription, field) for field in CALENDAR_FIELDS} if subscription else {}
     cycle = normalize_calendar(calendar, accepted.offer.period)
     calendar_complete = bool(calendar) and _calendar_complete(calendar, period=accepted.offer.period, cycle=cycle)
@@ -263,6 +268,14 @@ def normalize_subscription(
                 reasons.append("lifecycle_unknown")
             else:
                 reasons.append(reason)
+                if (
+                    not closed
+                    and lifecycle in {Lifecycle.ACTIVE, Lifecycle.INACTIVE}
+                    and subscription_read_finished_at is not None
+                ):
+                    live_subscription_point = LiveSubscriptionPoint(
+                        subject.provider_subscription_id, subscription_read_finished_at
+                    )
         if closed:
             lifecycle, financial = Lifecycle.ENDED, Financial.BLOCKED
             calendar["agreement_close_date"] = agreement.close_date
@@ -299,6 +312,8 @@ def normalize_subscription(
         (),
         cycle=cycle if calendar_complete else None,
         access_end_at=normalize_access_end(calendar.get("subscription_end_date")),
+        subscription_read_finished_at=subscription_read_finished_at,
+        live_subscription_point=live_subscription_point,
         agreement_open=(
             agreement is not None
             and len(customer_pairs) == 1
@@ -394,6 +409,7 @@ async def complete_subscription_proof(
         agreement=points.agreement,
         tariff=tariff,
         subscription=points.subscription,
+        subscription_read_finished_at=points.subscription_read_at,
     )
     if any(
         failure.endswith(":" + LbxScopeMismatch().code)
@@ -406,7 +422,12 @@ async def complete_subscription_proof(
             if failure.endswith(":" + LbxScopeMismatch().code) and not failure.startswith("tariff:")
         )
         proof = replace(
-            proof, identity=IdentityProof.CONFLICT, lifecycle=None, financial=None, reasons=proof.reasons + conflicts
+            proof,
+            identity=IdentityProof.CONFLICT,
+            lifecycle=None,
+            financial=None,
+            live_subscription_point=None,
+            reasons=proof.reasons + conflicts,
         )
     if (
         check_agreement_inventory
@@ -425,7 +446,7 @@ async def complete_subscription_proof(
                     proof,
                     identity=IdentityProof.CONFLICT,
                     complete=False,
-                    reasons=proof.reasons + ("subscription_identity_conflict", "dedicated_agreement_conflict"),
+                    reasons=proof.reasons + ("subscription_identity_conflict", DEDICATED_AGREEMENT_CONFLICT),
                 )
     try:
         budget.check()
@@ -436,7 +457,6 @@ async def complete_subscription_proof(
         read_started_at=points.started_at,
         read_finished_at=await read_time(),
         agreement_read_finished_at=points.agreement_read_at,
-        subscription_read_finished_at=points.subscription_read_at,
         reads=tuple(reads),
         complete=proof.complete and not failures,
         reasons=proof.reasons + tuple(failures),

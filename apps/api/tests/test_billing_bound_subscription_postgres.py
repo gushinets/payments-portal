@@ -3,9 +3,11 @@
 from __future__ import annotations
 
 import asyncio
+import json
 from collections.abc import AsyncIterator, Awaitable, Callable
 from dataclasses import dataclass, replace
 from datetime import UTC, datetime, timedelta
+from pathlib import Path
 from time import monotonic
 from types import SimpleNamespace
 from typing import Any
@@ -21,16 +23,21 @@ from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session, sessionmaker
 from starlette.types import Message, Receive, Scope, Send
 
+from app.cli import billing_purchases as billing_cli
 from app.composition import purchase_inventory, reconciliation as orchestration
 from app.composition.billing_operator import reconcile_purchase, resolve_review
 from app.composition.paid_reads import paid_read_resources
+from app.composition.purchases import recover_financial
 from app.composition.sources import SourceResources
+from app.core import database
+from app.domains.billing import late_purchase_reviews, terminal_resolution
 from app.domains.billing import paid_read, paid_router, work
 from app.domains.billing import router as billing_routes
 from app.domains.billing.contracts import BillingRefused
 from app.domains.billing.customers import apply_customer_read, reserve_customer
 from app.domains.billing.first_activation import ReconciliationQueuePayload
 from app.domains.billing.operator_diagnostics import inspect_evidence
+from app.domains.billing.operator_review import case_digest
 from app.domains.billing.reconciliation import (
     SOURCE_TRUST,
     apply_reconciliation,
@@ -44,7 +51,7 @@ from app.domains.billing.reconciliation_contracts import (
     SubscriptionProof,
 )
 from app.domains.billing.work_contracts import DeliveryLane, WorkClaim, WorkLane
-from app.domains.purchases.contracts import Purchase
+from app.domains.purchases.contracts import Purchase, PurchaseRefused
 from app.domains.purchases import widget_admission
 from app.domains.purchases import widget_activation
 from app.domains.purchases import widget_activation_poll
@@ -83,7 +90,7 @@ from app.models import (
     PurchasedAllowance,
     User,
 )
-from apps.api.tests.factories.billing_operator import resolution_request
+from apps.api.tests.factories.billing_operator import resolution_request, terminal_object_request
 from apps.api.tests.support.any709_step1 import step1_settings
 from apps.api.tests.support.any709_step3 import PurchaseTransport
 from apps.api.tests.support.postgres import alembic_test_config
@@ -3337,6 +3344,170 @@ async def test_payment_checks_dedicated_agreement_before_background_inventory(
     assert sum(request.url.path.endswith("/subscriptions/567") for request in requests) == 1
     assert any(request.url.path.endswith("/client/user") for request in requests) is not conflict
     assert response.headers["cache-control"] == "no-store"
+
+
+@pytest.mark.parametrize("impediment", ["competitor", "malformed-date", "legacy-malformed-date"])
+async def test_terminal_resolution_rejects_older_confirmation_after_widget_refusal(
+    scenario: tuple[PurchaseTransport, SourceResources, Purchase],
+    portal: httpx.AsyncClient,
+    postgres_session_factory: sessionmaker[Session],
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+    capsys: pytest.CaptureFixture[str],
+    impediment: str,
+) -> None:
+    transport, sources, purchase = scenario
+    factory = postgres_session_factory
+    activate(transport)
+    await run(sources, factory)
+    stale = terminal_object_request(factory, step1_settings(), purchase, subscription_id="567").evidence
+    evidence_file = tmp_path / "terminal-evidence.json"
+    evidence_file.write_text(stale.model_dump_json(), encoding="utf-8")
+
+    # Only the subscription read establishes a later live point.
+    if impediment == "competitor":
+        transport.agreements[0].pop("close_date", None)
+        transport.subscriptions.append({**transport.subscriptions[0], "subscription_id": 9999})
+    else:
+        transport.agreements[0]["close_date"] = "2026-02-30"
+    with monkeypatch.context() as legacy:
+        if impediment == "legacy-malformed-date":
+            document = SubscriptionProof.document
+
+            def legacy_document(proof: SubscriptionProof) -> dict[str, object]:
+                evidence = document(proof)
+                evidence.pop("live_subscription_point", None)
+                return evidence
+
+            legacy.setattr(SubscriptionProof, "document", legacy_document)
+        response = await payment(portal, purchase.id)
+    assert response.status_code == 409
+    assert response.json()["detail"]["code"] == "purchase_not_prepared"
+    with factory() as db:
+        row = db.scalar(
+            select(BillingStateObservation)
+            .where(
+                BillingStateObservation.observation_kind == BillingStateObservationKind.AUTHORITATIVE_SUBSCRIPTION_READ
+            )
+            .order_by(BillingStateObservation.observed_at.desc())
+            .limit(1)
+        )
+        observation = row.evidence_document
+    if impediment == "legacy-malformed-date":
+        assert "live_subscription_point" not in observation
+    else:
+        assert observation["live_subscription_point"] == {
+            "external_object_id": "567",
+            "read_finished_at": observation["subscription_read_finished_at"],
+        }
+    if impediment == "competitor":
+        assert "dedicated_agreement_conflict" in observation["reasons"]
+        assert observation["lifecycle"] == "active"
+    else:
+        assert "agreement_calendar_incomplete" in observation["reasons"]
+        assert observation["lifecycle"] is None
+    assert not observation["agreement_open"]
+    assert stale.confirmed_at is not None
+    assert datetime.fromisoformat(observation["subscription_read_finished_at"]) > stale.confirmed_at
+
+    monkeypatch.setattr(database, "SessionLocal", factory)
+    monkeypatch.setattr(billing_cli, "Settings", step1_settings)
+    monkeypatch.setattr(billing_cli, "resolve_operator_principal", lambda: "os-euid:1000")
+    owner = ["--user-id", str(purchase.user_id), "--purchase-id", str(purchase.id)]
+    assert await asyncio.to_thread(billing_cli.main, ["inspect", *owner]) == 0
+    inspection = json.loads(capsys.readouterr().out)
+    assert inspection["customer_work_active"] is False
+    args = [
+        "resolve-purchase",
+        *owner,
+        "--expected-digest",
+        inspection["expected_resolution_digest"],
+        "--evidence-file",
+        str(evidence_file),
+        "--reason",
+        "Resolve original purchase",
+        "--reference",
+        "ANY-821",
+    ]
+    assert await asyncio.to_thread(billing_cli.main, args) == 1
+    assert json.loads(capsys.readouterr().err) == {"detail": {"code": "purchase_resolution_confirmation_required"}}
+    with factory() as db:
+        hold = db.get(BillingPurchaseScopeHold, (purchase.user_id, purchase.accepted.selection.product_id))
+        assert hold is not None and hold.purchase_intent_id == purchase.id
+        assert (
+            db.scalar(
+                select(ManualReviewCase).where(ManualReviewCase.reason_code == terminal_resolution.TERMINAL_REASON)
+            )
+            is None
+        )
+
+
+async def test_late_case_closure_rejects_older_confirmation_with_malformed_agreement_date(
+    scenario: tuple[PurchaseTransport, SourceResources, Purchase],
+    portal: httpx.AsyncClient,
+    postgres_session_factory: sessionmaker[Session],
+) -> None:
+    transport, sources, original = scenario
+    factory, config = postgres_session_factory, step1_settings()
+    sibling = historical_link(factory, original, transport, "brief_decoder", 1)
+    agreement, sibling_agreement = transport.agreements
+    original_point, sibling_point = transport.subscriptions
+    agreement["close_date"], original_point["state"] = "2026-11-05", 3
+    terminal_resolution.resolve_purchase(
+        factory, config, terminal_object_request(factory, config, original, subscription_id="567"), "os-euid:1000"
+    )
+
+    # The disputed subscription was already bound to a different purchase.
+    del agreement["close_date"]
+    sibling_point["agreement_id"] = agreement["agreement_id"]
+    await recover_financial(sources, config, factory=factory, user_id=original.user_id, purchase_id=original.id)
+    disputed_id = str(sibling_point["subscription_id"])
+    with factory() as db:
+        case = db.scalar(select(ManualReviewCase).where(ManualReviewCase.reason_code == late_purchase_reviews.REASON))
+        assert case.scope_reference == str(original.id) and case.evidence_document["external_object_id"] == disputed_id
+        closure = late_purchase_reviews.ClosureRequest(
+            user_id=original.user_id,
+            purchase_id=original.id,
+            case_id=case.review_case_id,
+            expected_digest=case_digest(case),
+            reason="Resolve the disputed subscription",
+            reference="ANY-821",
+            evidence=late_purchase_reviews.ClosureEvidence(
+                outcome=late_purchase_reviews.ClosureKind.EXTERNAL_TERMINAL,
+                external_object_id=disputed_id,
+                confirmed_at=read_source_time(factory),
+            ),
+        )
+
+    sibling_point.update(agreement_id=sibling_agreement["agreement_id"], state=2, current_blocking=0)
+    sibling_agreement["close_date"] = "2026-02-30"
+    response = await payment(portal, sibling.id)
+    assert response.status_code == 409 and response.json()["detail"]["code"] == "purchase_not_prepared"
+    with factory() as db:
+        observation = db.scalar(
+            select(BillingStateObservation)
+            .join(ExternalSubscription, ExternalSubscription.subscription_id == BillingStateObservation.subscription_id)
+            .where(
+                ExternalSubscription.purchase_intent_id == sibling.id,
+                BillingStateObservation.observation_kind == BillingStateObservationKind.AUTHORITATIVE_SUBSCRIPTION_READ,
+            )
+            .order_by(BillingStateObservation.observed_at.desc())
+            .limit(1)
+        ).evidence_document
+        assert "agreement_calendar_incomplete" in observation["reasons"] and observation["lifecycle"] is None
+        assert datetime.fromisoformat(observation["subscription_read_finished_at"]) > closure.evidence.confirmed_at
+        assert case_digest(db.get(ManualReviewCase, closure.case_id)) == closure.expected_digest
+    assert inspect_evidence(factory, config, original.user_id, original.id)["customer_work_active"] is False
+    with pytest.raises(PurchaseRefused, match="purchase_resolution_confirmation_required"):
+        late_purchase_reviews.close_case(factory, config, closure, "os-euid:1000")
+    with factory() as db:
+        assert db.get(ManualReviewCase, closure.case_id).case_state == "open"
+
+    sibling_point["state"] = 3
+    fresh = closure.model_copy(
+        update={"evidence": closure.evidence.model_copy(update={"confirmed_at": read_source_time(factory)})}
+    )
+    assert late_purchase_reviews.close_case(factory, config, fresh, "os-euid:1000").review_case_id == closure.case_id
 
 
 @pytest.mark.parametrize("failure", ["unavailable", "unstable", "unknown_lifecycle"])

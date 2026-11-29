@@ -3,7 +3,7 @@
 from dataclasses import asdict, dataclass
 from datetime import UTC, datetime
 from enum import StrEnum
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, TypedDict
 from uuid import UUID
 
 from app.domains.billing.contracts import BillingRefused, CustomerOpen
@@ -22,6 +22,8 @@ if TYPE_CHECKING:
 RECONCILIATION_SCHEMA = "subscription-reconciliation:v2"
 RECONCILIATION_READ_SCHEMAS = ("subscription-reconciliation:v1", RECONCILIATION_SCHEMA)
 PREPARED_SUBSCRIPTION_SCHEMA = "prepared-subscription:v1"
+DEDICATED_AGREEMENT_CONFLICT = "dedicated_agreement_conflict"
+AGREEMENT_CALENDAR_INCOMPLETE = "agreement_calendar_incomplete"
 
 
 class CommercialProof(StrEnum):
@@ -43,6 +45,26 @@ class SubscriptionLifecycleReason(StrEnum):
     FINANCIAL_BLOCK = "financial_block"
     ADMINISTRATIVE_BLOCK = "administrative_block"
     ENDED = "ended"
+
+
+LEGACY_INCOMPLETE_CALENDAR_LIVE_REASONS = (AGREEMENT_CALENDAR_INCOMPLETE, SubscriptionLifecycleReason.ACTIVE.value)
+
+
+class LiveSubscriptionPointDocument(TypedDict):
+    external_object_id: str
+    read_finished_at: str
+
+
+@dataclass(frozen=True)
+class LiveSubscriptionPoint:
+    external_object_id: str
+    read_finished_at: datetime
+
+    def document(self) -> LiveSubscriptionPointDocument:
+        return {
+            "external_object_id": self.external_object_id,
+            "read_finished_at": self.read_finished_at.astimezone(UTC).isoformat(timespec="microseconds"),
+        }
 
 
 @dataclass(frozen=True)
@@ -101,6 +123,7 @@ class SubscriptionProof:
     agreement_read_finished_at: datetime | None = None
     subscription_read_finished_at: datetime | None = None
     agreement_open: bool = False
+    live_subscription_point: LiveSubscriptionPoint | None = None
 
     def document(self) -> dict[str, object]:
         """Redacted JSON evidence shared by preparation and authoritative apply."""
@@ -119,6 +142,9 @@ class SubscriptionProof:
                 timespec="microseconds"
             )
             if self.subscription_read_finished_at
+            else None,
+            "live_subscription_point": self.live_subscription_point.document()
+            if self.live_subscription_point
             else None,
         }
 
