@@ -12,6 +12,7 @@ from app.composition.sources import SourceResources
 from app.core.settings import Settings
 from app.domains.billing.reconciliation import read_source_time
 from app.domains.billing.contracts import CustomerOpen
+from app.domains.billing.financial_point import FinancialPoint, FinancialPointFact as Fact
 from app.domains.billing.work_contracts import WorkClaim
 from app.domains.billing.customer_conflicts import record_customer_conflict
 from app.domains.billing.operator_contracts import OriginalOperationProof, ReviewResolution
@@ -20,6 +21,7 @@ from app.domains.billing.reconciliation_contracts import CommercialProof, Identi
 from app.domains.catalog.publication import SessionFactory
 from app.domains.purchases import financial, service
 from app.domains.purchases.contracts import FinancialOperation, FinancialRequestDocument, Purchase, PurchaseRefused
+from app.domains.purchases.financial_points import FinancialPointBoundElsewhere, retain_original_point
 from app.infrastructure.preflight import PreflightBudget
 from app.integrations.lbx.client import LbxServerClient
 from app.integrations.lbx.errors import LbxError, LbxScopeMismatch, LbxResponseInvalid
@@ -32,6 +34,7 @@ from app.integrations.lbx.financial import (
     prove_agreement,
     prove_effective_terms,
 )
+from app.integrations.lbx.financial_points import RetainPoint, is_non_ended_original_subscription
 from app.integrations.lbx.reconciliation import normalize_subscription, timely_point
 from app.models import ExternalCreateOperationKind as Kind, ExternalCreateOperationState as State
 
@@ -70,6 +73,7 @@ async def find_financial(
     *,
     budget: PreflightBudget,
     require_discovery: bool = False,
+    retain_agreement: RetainPoint | None = None,
 ) -> tuple[int, Agreement, Subscription | None] | None:
     """Discovery selects candidates; neither a receipt nor a listing binds them."""
     if operation.bound_id is not None:
@@ -99,7 +103,8 @@ async def find_financial(
             and agreement.create_date != operation.agreement_create_date.isoformat()
         ):
             raise LbxResponseInvalid()
-        agreement_is_closed(agreement)
+        if not agreement_is_closed(agreement) and retain_agreement is not None and operation.agreement_create_date:
+            await retain_agreement(str(ids[0]), Fact.AGREEMENT_OPEN)
         return ids[0], agreement, None
     agreement_op = next(op for op in purchase.operations if op.kind == Kind.AGREEMENT)
     if agreement_op.bound_id is None:
@@ -109,8 +114,16 @@ async def find_financial(
     prove_agreement(
         agreement, user_id=int(customer.provider_id), seller_id=purchase.accepted.seller_id, number=agreement_op.key
     )
-    if agreement_is_closed(agreement) and operation.state in {State.PENDING, State.PROVEN_NOT_SENT}:
+    closed = agreement_is_closed(agreement)
+    if closed and operation.state in {State.PENDING, State.PROVEN_NOT_SENT}:
         raise PurchaseRefused("purchase_not_prepared", 409)
+    if (
+        not closed
+        and retain_agreement is not None
+        and agreement_op.agreement_create_date is not None
+        and agreement.create_date == agreement_op.agreement_create_date.isoformat()
+    ):
+        await retain_agreement(str(agreement_id), Fact.AGREEMENT_OPEN)
     rows = await timely_point(
         lambda: client.discover_subscriptions(
             user_id=int(customer.provider_id), agreement_id=agreement_id, budget=budget
@@ -134,6 +147,37 @@ async def find_financial(
     return ids[0], agreement, point
 
 
+async def retain_financial_point(
+    factory: SessionFactory,
+    purchase: Purchase,
+    customer: CustomerOpen,
+    provider_id: str,
+    fact: Fact,
+    *,
+    work_claim: WorkClaim | None = None,
+    recovery_operation: FinancialOperation | None = None,
+    delegate: Callable[..., Awaitable[Any]] = run_in_threadpool,
+) -> None:
+    point = FinancialPoint(
+        kind=fact.kind,
+        provider_object_id=provider_id,
+        fact=fact,
+        point_read_at=await delegate(read_source_time, factory),
+    )
+    operation = next(op for op in purchase.operations if op.kind == point.kind)
+    if await delegate(
+        retain_original_point,
+        factory,
+        purchase,
+        operation,
+        customer,
+        point,
+        work_claim=work_claim,
+        recovery_operation=recovery_operation,
+    ):
+        raise LbxScopeMismatch()
+
+
 async def recover_one(
     sources: SourceResources,
     configuration: Settings,
@@ -154,6 +198,25 @@ async def recover_one(
         return await _already_bound(sources, configuration, factory, purchase, operation, budget, delegate)
     client = sources.require_lbx()
     started = await delegate(read_source_time, factory)
+    agreement_op = next(op for op in purchase.operations if op.kind == Kind.AGREEMENT)
+
+    async def retain_point(provider_id: str, fact: Fact) -> None:
+        try:
+            await retain_financial_point(
+                factory,
+                purchase,
+                customer,
+                provider_id,
+                fact,
+                work_claim=work_claim,
+                recovery_operation=operation,
+                delegate=delegate,
+            )
+        except PurchaseRefused as error:
+            if resolution is not None and error.code == "purchase_pending":
+                raise PurchaseRefused("billing_review_stale", 409) from None
+            raise
+
     try:
         try:
             user = await timely_point(lambda: client.get_user(user_id=int(customer.provider_id), budget=budget), budget)
@@ -166,7 +229,13 @@ async def recover_one(
             await delegate(record_customer_conflict, factory, customer, work_claim, provider_id=customer.provider_id)
             raise PurchaseRefused("billing_identity_conflict", 409)
         found = await find_financial(
-            client, purchase, operation, customer, budget=budget, require_discovery=resolution is not None
+            client,
+            purchase,
+            operation,
+            customer,
+            budget=budget,
+            require_discovery=resolution is not None,
+            retain_agreement=retain_point,
         )
         if found is None:
             if resolution is not None:
@@ -176,12 +245,13 @@ async def recover_one(
         provider_id, agreement, point = found
         proof = None
         if point is not None:
-            agreement_op = next(op for op in purchase.operations if op.kind == Kind.AGREEMENT)
-            tariff = await timely_point(
-                lambda: client.get_tariff(tariff_id=purchase.accepted.selection.tariff_id, budget=budget), budget
-            )
             subject = SubscriptionCandidateSubject(
                 purchase, customer, agreement_op.bound_id, agreement_op.key, str(provider_id)
+            )
+            if is_non_ended_original_subscription(subject, user, agreement, point):
+                await retain_point(str(provider_id), Fact.SUBSCRIPTION_NON_ENDED)
+            tariff = await timely_point(
+                lambda: client.get_tariff(tariff_id=purchase.accepted.selection.tariff_id, budget=budget), budget
             )
             proof = normalize_subscription(
                 subject, configuration, user=user, agreement=agreement, tariff=tariff, subscription=point
@@ -224,7 +294,9 @@ async def recover_one(
                 customer=customer,
                 budget=budget,
                 expected=purchase,
-                reuse=InventoryCandidateProof(purchase, str(provider_id) if proof is not None else None, proof),
+                reuse=InventoryCandidateProof(
+                    purchase, str(provider_id) if proof is not None else None, proof, customer_verified=True
+                ),
                 delegate=delegate,
             )
             inventory.require_clear(purchase, original=True)
@@ -245,6 +317,19 @@ async def recover_one(
             if bound
             else await _already_bound(sources, configuration, factory, purchase, operation, budget, delegate)
         )
+    except FinancialPointBoundElsewhere:
+        if resolution is not None:
+            raise PurchaseRefused("billing_review_proof_incomplete", 409) from None
+        # This candidate supplies no evidence about the original operation.
+        await delegate(
+            financial.financial_pending,
+            factory,
+            purchase,
+            operation,
+            work_claim=work_claim,
+            failure_facts={"code": LbxScopeMismatch().code},
+        )
+        return False
     except LbxError as error:
         if resolution is not None:
             raise

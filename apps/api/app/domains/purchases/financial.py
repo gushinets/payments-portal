@@ -27,8 +27,9 @@ from app.domains.purchases.contracts import (
     Purchase,
     PurchaseRefused,
 )
+from app.domains.purchases.financial_points import lock_original_customer
 from app.domains.purchases.preparation import record_first_binding
-from app.domains.purchases.service import _locked, _operation, _verify_original_consent
+from app.domains.purchases.service import _locked, _operation, _verify_original_consent, read_point_history
 from app.infrastructure.queries import purchases as queries
 from app.infrastructure.queries.billing_customers import (
     customer_operation,
@@ -43,7 +44,6 @@ from app.models import (
     ExternalCreateOperation,
     ExternalCreateOperationKind as Kind,
     ExternalCreateOperationState as State,
-    ExternalBillingCustomerBindingState as Binding,
     ManualReviewCase,
     PurchaseIntent,
     PurchaseIntentState as IntentState,
@@ -51,6 +51,10 @@ from app.models import (
 
 RECOVERY_WINDOW = timedelta(hours=2)
 FINANCIAL_HINT_SCHEMA = "financial-create:v1"
+
+
+class _ConflictingReceipt(Exception):
+    """A receipt committed during proof names a different object."""
 
 
 def claim_financial(
@@ -98,6 +102,7 @@ def claim_financial(
             or operation.recovery_hint_document.get("request") != request_document
             or work is None
             or work.payload_document.get("candidate_id") is not None
+            or read_point_history(work, operation.operation_kind) is not None
         ):
             raise PurchaseRefused("purchase_history_unproven", 409)
         if operation.operation_kind == Kind.SUBSCRIPTION and any(
@@ -173,6 +178,7 @@ def proven_not_sent(factory: SessionFactory, purchase: Purchase, expected: Finan
             or op.recovery_hint_schema_version != FINANCIAL_HINT_SCHEMA
             or work is None
             or work.payload_document.get("candidate_id") is not None
+            or read_point_history(work, op.operation_kind) is not None
             or row.state == IntentState.MANUAL_REVIEW
         ):
             return
@@ -393,22 +399,7 @@ def _bind_financial(
             or not proof.read_started_at <= proof.read_finished_at <= now
         ):
             raise PurchaseRefused("purchase_history_unproven", 409)
-        customer = lock_customer(db, row.customer_id)
-        customer_create = customer_operation(db, customer.customer_id)
-        if (
-            customer.customer_id != proof.customer.customer_id
-            or customer.binding_state != Binding.BOUND
-            or customer.provider_customer_id != proof.customer.provider_id
-            or customer.billing_customer_key != proof.customer.outer_key
-            or customer.provider_origin != purchase.accepted.provider_origin
-            or customer_create is None
-            or customer_create.create_operation_id != proof.customer.operation_id
-            or customer_create.request_correlation_key != proof.customer.outer_key
-            or customer_create.send_fence != proof.customer.fence
-            or customer_create.operation_state != State.BOUND
-            or customer_create.bound_external_object_id != proof.customer.provider_id
-        ):
-            raise PurchaseRefused("billing_identity_unproven", 409)
+        customer, customer_create = lock_original_customer(db, row, purchase, proof.customer)
         customer_admission_reviews(db, customer, customer_create)
         if work_claim is not None:
             from app.domains.billing.background_recovery import pause_expired_recovery
@@ -420,6 +411,14 @@ def _bind_financial(
                 raise PurchaseRefused("billing_work_stale", 409)
         existing = queries.linked_subscription(db, purchase.id)
         if existing is not None:
+            raise PurchaseRefused("purchase_review_required", 409)
+        work = recovery_work(db, op.create_operation_id)
+        if work is not None and work.payload_document.get("candidate_id") not in (None, str(provider_id)):
+            if resolution is not None:
+                raise PurchaseRefused("billing_review_stale", 409)
+            raise _ConflictingReceipt()
+        points = read_point_history(work, op.operation_kind)
+        if points is not None and (points.conflict is not None or points.latest.provider_object_id != str(provider_id)):
             raise PurchaseRefused("purchase_review_required", 409)
         resolved_case = None
         if resolution is not None:
@@ -435,7 +434,6 @@ def _bind_financial(
         op.bound_external_object_id = str(provider_id)
         op.operation_state = State.BOUND
         op.resolved_at = now
-        work = recovery_work(db, op.create_operation_id)
         if work and (work_claim is not None or work.work_state != "running"):
             if work_claim is not None:
                 from app.domains.billing.work import finish
@@ -491,7 +489,7 @@ def bind_financial(
             work_claim=work_claim,
             resolution=resolution,
         )
-    except IntegrityError:
+    except (IntegrityError, _ConflictingReceipt):
         if resolution is not None:
             raise PurchaseRefused("purchase_review_required", 409) from None
         financial_pending(factory, purchase, expected, conflict=True, work_claim=work_claim)

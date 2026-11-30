@@ -16,6 +16,7 @@ from app.models import (
     BillingWorkItem,
     CommercialProductHead,
     ExternalCreateOperation,
+    ExternalCreateOperationKind,
     ExternalSubscription,
     DocumentVersion,
     DocumentAcceptance,
@@ -78,6 +79,26 @@ def operations(db: Session, purchase_id: UUID, *, lock: bool = False) -> list[Ex
         .order_by(ExternalCreateOperation.operation_kind)
     )
     return list(db.scalars(query.with_for_update() if lock else query))
+
+
+def financial_object_bound_elsewhere(db: Session, operation: ExternalCreateOperation, provider_id: str) -> bool:
+    binding = select(ExternalCreateOperation.create_operation_id).where(
+        ExternalCreateOperation.external_billing_account_id == operation.external_billing_account_id,
+        ExternalCreateOperation.operation_kind == operation.operation_kind,
+        ExternalCreateOperation.bound_external_object_id == provider_id,
+        ExternalCreateOperation.create_operation_id != operation.create_operation_id,
+    )
+    identity = (
+        ExternalSubscription.external_agreement_id
+        if operation.operation_kind == ExternalCreateOperationKind.AGREEMENT
+        else ExternalSubscription.external_subscription_id
+    )
+    linked = select(ExternalSubscription.subscription_id).where(
+        ExternalSubscription.external_billing_account_id == operation.external_billing_account_id,
+        identity == provider_id,
+        ExternalSubscription.purchase_intent_id.is_distinct_from(operation.purchase_intent_id),
+    )
+    return bool(db.scalar(select(binding.exists() | linked.exists())))
 
 
 def current_head(db: Session, account_id: str, product_id: str) -> CommercialProductHead | None:

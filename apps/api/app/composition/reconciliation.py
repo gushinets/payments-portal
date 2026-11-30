@@ -2,6 +2,7 @@
 
 from collections.abc import AsyncIterator, Awaitable, Callable
 from dataclasses import replace
+from datetime import datetime
 from contextlib import asynccontextmanager
 from functools import partial
 from typing import Any
@@ -13,9 +14,11 @@ from starlette.concurrency import run_in_threadpool
 from app.composition.sources import SourceResources
 from app.core.settings import Settings
 from app.domains.billing.contracts import BillingRefused
+from app.domains.billing.financial_point import FinancialPoint, FinancialPointFact
 from app.domains.billing.paid_allowances import frozen_cycle_offset
 from app.domains.billing.paid_policy import MeteringPolicy
 from app.domains.billing.reconciliation import apply_reconciliation, claim_reconciliation, read_source_time
+from app.domains.billing.reconciliation_evidence import retain_canonical_point
 from app.domains.billing.reconciliation_contracts import (
     CommercialProof,
     IdentityProof,
@@ -36,6 +39,7 @@ from app.integrations.lbx.calendar import retain_calendar
 from app.integrations.lbx.client import LbxServerClient
 from app.integrations.lbx.reconciliation import read_subscription_proof as read_lbx_subscription_proof
 from app.models import BillingStateObservation, ExternalSubscription
+from app.models import ExternalCreateOperationKind as Kind
 
 
 def _retain_lbx_calendar(
@@ -59,14 +63,35 @@ async def read_subscription_proof(
     budget: PreflightBudget,
     delegate: Callable[..., Awaitable[Any]] = run_in_threadpool,
     check_agreement_inventory: bool = False,
+    retain_point: Callable[[datetime, FinancialPoint], Awaitable[None]] | None = None,
 ) -> SubscriptionProof:
     """Persist only the DB-clock interval surrounding this actual source read."""
     started = await delegate(read_source_time, factory)
+    subscription_point = None
+
+    async def save_point(provider_id: str, fact: FinancialPointFact) -> None:
+        nonlocal subscription_point
+        point = FinancialPoint(
+            kind=fact.kind,
+            provider_object_id=provider_id,
+            fact=fact,
+            point_read_at=await delegate(read_source_time, factory),
+        )
+        assert retain_point is not None
+        await retain_point(started, point)
+        if point.kind == Kind.SUBSCRIPTION:
+            subscription_point = point
+
     proof = await read_lbx_subscription_proof(
-        client, subject, configuration, budget=budget, check_agreement_inventory=check_agreement_inventory
+        client,
+        subject,
+        configuration,
+        budget=budget,
+        check_agreement_inventory=check_agreement_inventory,
+        retain_point=save_point if retain_point is not None else None,
     )
     finished = await delegate(read_source_time, factory)
-    return replace(proof, read_started_at=started, read_finished_at=finished)
+    return replace(proof, read_started_at=started, read_finished_at=finished, point_fact=subscription_point)
 
 
 async def reconcile_subscription(
@@ -106,6 +131,10 @@ async def reconcile_subscription(
     # Claim is committed before admission/HTTP; each delegated unit owns its DB.
     # Failure/cancellation leaves a finite lease for safe subsequent reclaim.
     started = await delegate(read_source_time, factory)
+
+    async def save_point(read_started_at: datetime, point: FinancialPoint) -> None:
+        await delegate(retain_canonical_point, factory, subject, read_started_at, point, work_claim=work_claim)
+
     try:
         async with _budget(admission, budget) as active_budget:
             proof = await read_subscription_proof(
@@ -116,6 +145,7 @@ async def reconcile_subscription(
                 budget=active_budget,
                 delegate=delegate,
                 check_agreement_inventory=check_agreement_inventory,
+                retain_point=save_point,
             )
             if resolution is not None:
                 if "customer_identity_conflict" in proof.reasons:
@@ -143,7 +173,12 @@ async def reconcile_subscription(
                     customer=subject.customer,
                     budget=active_budget,
                     expected=resolution.purchase,
-                    reuse=InventoryCandidateProof(subject.purchase, subject.provider_subscription_id, proof),
+                    reuse=InventoryCandidateProof(
+                        subject.purchase,
+                        subject.provider_subscription_id,
+                        proof,
+                        customer_verified=proof.identity == IdentityProof.MATCH,
+                    ),
                     delegate=delegate,
                 )
                 inventory.require_clear(

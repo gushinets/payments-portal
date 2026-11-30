@@ -1,0 +1,156 @@
+"""Retain a positively identified original independently of its first bind."""
+
+from datetime import datetime
+
+from sqlalchemy.orm import Session
+
+from app.domains.billing.contracts import CustomerOpen
+from app.domains.billing.customers import lock_customer
+from app.domains.billing.financial_point import FinancialPoint, FinancialPointHistory
+from app.domains.billing.work import verify_claim, verify_operation_claim
+from app.domains.billing.work_contracts import WorkClaim
+from app.domains.catalog.publication import SessionFactory
+from app.domains.identity.services.auth import as_utc
+from app.domains.purchases import service
+from app.domains.purchases.contracts import FinancialOperation, Purchase, PurchaseInventoryIncomplete, PurchaseRefused
+from app.infrastructure.persistence.billing_work import ensure_recovery
+from app.infrastructure.queries import purchases as queries
+from app.infrastructure.queries.billing_customers import BillingRowLockBusy, customer_operation, recovery_work
+from app.infrastructure.queries import billing_reconciliation
+from app.models import (
+    BillingWorkKind,
+    ExternalBillingCustomer,
+    ExternalBillingCustomerBindingState as Binding,
+    ExternalCreateOperation,
+    ExternalCreateOperationKind as Kind,
+    ExternalCreateOperationState as State,
+    PurchaseIntent,
+)
+
+
+class FinancialPointBoundElsewhere(PurchaseInventoryIncomplete):
+    """A provider candidate already has a permanent local owner."""
+
+
+def lock_original_customer(
+    db: Session, row: PurchaseIntent, purchase: Purchase, expected: CustomerOpen
+) -> tuple[ExternalBillingCustomer, ExternalCreateOperation]:
+    customer = lock_customer(db, row.customer_id)
+    operation = customer_operation(db, customer.customer_id)
+    if (
+        customer.customer_id != expected.customer_id
+        or customer.user_id != purchase.user_id
+        or customer.external_billing_account_id != purchase.account_id
+        or customer.binding_state != Binding.BOUND
+        or customer.provider_customer_id != expected.provider_id
+        or customer.billing_customer_key != expected.outer_key
+        or customer.provider_origin != purchase.accepted.provider_origin
+        or operation is None
+        or operation.create_operation_id != expected.operation_id
+        or operation.request_correlation_key != expected.outer_key
+        or operation.send_fence != expected.fence
+        or operation.operation_state != State.BOUND
+        or operation.bound_external_object_id != expected.provider_id
+    ):
+        raise PurchaseRefused("billing_identity_unproven", 409)
+    return customer, operation
+
+
+def retain_original_point(
+    factory: SessionFactory,
+    purchase: Purchase,
+    expected: FinancialOperation,
+    customer: CustomerOpen,
+    point: FinancialPoint,
+    *,
+    work_claim: WorkClaim | None = None,
+    recovery_operation: FinancialOperation | None = None,
+) -> bool:
+    """Check the owned point and its producer fences. Return whether IDs conflict."""
+    from app.domains.purchases.financial import _original_request
+
+    with factory() as db:
+        row = service._locked(db, purchase)
+        operations = {op.create_operation_id: op for op in queries.operations(db, purchase.id, lock=True)}
+        op = operations.get(expected.id)
+        if (
+            op is None
+            or row.customer_id != purchase.customer_id
+            or row.external_billing_account_id != purchase.account_id
+            or service.accepted(row) != purchase.accepted
+            or op.operation_kind != expected.kind
+            or point.kind != expected.kind
+        ):
+            raise PurchaseRefused("purchase_pending", 409)
+        if expected.bound_id is None and op.bound_external_object_id is not None:
+            return False  # The ordinary bind recheck delegates a concurrent winner to reconciliation.
+        if (
+            op.request_correlation_key != expected.key
+            or op.send_fence != expected.fence
+            or op.bound_external_object_id != expected.bound_id
+        ):
+            raise PurchaseRefused("purchase_pending", 409)
+        lock_original_customer(db, row, purchase, customer)
+        if expected.bound_id is None:
+            request = _original_request(op, purchase)
+            if point.kind == Kind.SUBSCRIPTION:
+                agreement = next(item for item in operations.values() if item.operation_kind == Kind.AGREEMENT)
+                original_agreement = next(item for item in purchase.operations if item.kind == Kind.AGREEMENT)
+                if (
+                    str(request.get("agreement_id")) != agreement.bound_external_object_id
+                    or agreement.send_fence != original_agreement.fence
+                    or agreement.bound_external_object_id != original_agreement.bound_id
+                ):
+                    raise PurchaseRefused("purchase_history_unproven", 409)
+        elif point.provider_object_id != expected.bound_id:
+            raise PurchaseRefused("purchase_history_unproven", 409)
+
+        now = as_utc(billing_reconciliation.database_now(db))
+        if work_claim is not None:
+            if work_claim.kind == BillingWorkKind.CUSTOMER_INVENTORY:
+                work = verify_claim(db, work_claim)
+                if (
+                    work_claim.reference != str(purchase.customer_id)
+                    or work.coalescing_key != f"{purchase.account_id}:{purchase.customer_id}"
+                ):
+                    raise PurchaseRefused("billing_work_stale", 409)
+            else:
+                from app.domains.billing.background_recovery import pause_expired_recovery
+
+                source = recovery_operation or expected
+                recovering = operations.get(source.id)
+                if recovering is None or recovering.send_fence != source.fence:
+                    raise PurchaseRefused("billing_work_stale", 409)
+                verify_operation_claim(db, work_claim, source.id)
+                if pause_expired_recovery(db, recovering, purchase.account_id):
+                    db.commit()
+                    raise PurchaseRefused("billing_work_stale", 409)
+
+        if expected.bound_id is None and queries.financial_object_bound_elsewhere(db, op, point.provider_object_id):
+            raise FinancialPointBoundElsewhere()
+        points = retain_locked_point(db, op, point, now)
+        db.commit()
+        return points.conflict is not None
+
+
+def retain_locked_point(
+    db: Session, op: ExternalCreateOperation, point: FinancialPoint, now: datetime
+) -> FinancialPointHistory:
+    if op.unknown_since is None or not as_utc(op.unknown_since) <= point.point_read_at <= now:
+        raise PurchaseRefused("purchase_history_unproven", 409)
+    try:
+        work = recovery_work(db, op.create_operation_id, lock=True)
+        if work is None:
+            ensure_recovery(db, str(op.create_operation_id), now, bound=op.bound_external_object_id is not None)
+            work = recovery_work(db, op.create_operation_id, lock=True)
+            assert work is not None
+    except BillingRowLockBusy:
+        raise PurchaseRefused("billing_busy", 503) from None
+    candidate = work.payload_document.get("candidate_id")
+    if candidate is not None and candidate != point.provider_object_id:
+        raise PurchaseRefused("purchase_pending", 409)
+    points = service.read_point_history(work, point.kind)
+    retained = points.retain(point) if points is not None else FinancialPointHistory(latest=point)
+    if retained != points:
+        work.payload_document = {**work.payload_document, "point_facts": retained.model_dump(mode="json")}
+    return retained

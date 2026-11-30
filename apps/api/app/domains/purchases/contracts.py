@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from dataclasses import dataclass, replace
+from dataclasses import dataclass, field, replace
 from datetime import date, datetime
 from typing import Literal
 from uuid import UUID
@@ -10,6 +10,7 @@ from uuid import UUID
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 
 from app.domains.billing.contracts import BillingRefused
+from app.domains.billing.financial_point import FinancialPointHistory
 from app.domains.catalog.product_link import CurrentOffer, ProductLinkRequest
 from app.domains.catalog.mapping_evidence import Digest
 from app.domains.purchases.technical_terms import AcceptedTechnicalTerms
@@ -149,6 +150,7 @@ class FinancialOperation:
     last_failure_code: str | None = None
     agreement_create_date: date | None = None
     agreement_closed: bool = False
+    point_history: FinancialPointHistory | None = field(default=None, compare=False, repr=False)
 
     def admission_snapshot(self) -> FinancialOperation:
         """Keep every admission field except mutable failure observations."""
