@@ -384,7 +384,9 @@ async def test_reencoded_close_preserves_calendar_allowance_decision(
         assert previous.proof.access_end_at == close_at and previous.proof.existing_allowance_only
         assert unchanged.document == before.document and unchanged.revision == before.revision
 
-    point.update(subscription_end_date=reencoded_end, subscription_instance_end_date=raw_end if issued else reencoded_end)
+    point.update(
+        subscription_end_date=reencoded_end, subscription_instance_end_date=raw_end if issued else reencoded_end
+    )
     if missing_instance_end == "current":
         point.pop("subscription_instance_end_date")
     if reencode_instance_start:

@@ -278,7 +278,9 @@ def apply_reconciliation(
                 raise BillingRefused("billing_work_stale", 409)
             else:
                 inventory_attempt = InventoryAttempt.from_claim(queue_row, work_claim, subject.fence)
-        latest = db.get(BillingStateObservation, current.latest_observation_id) if current.latest_observation_id else None
+        latest = (
+            db.get(BillingStateObservation, current.latest_observation_id) if current.latest_observation_id else None
+        )
         if latest is not None and as_utc(latest.observed_at) > proof.read_started_at:
             raise BillingRefused("subscription_reconciliation_stale", 409)
         if retain_calendar is not None:
