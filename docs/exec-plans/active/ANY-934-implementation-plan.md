@@ -26,19 +26,13 @@ temporarily reserved capacity, and reauthorization retain their existing handlin
 - Created: 2026-11-30
 - Last updated: 2026-11-30
 - Review date: 2026-11-30
-- Next action: Review the paired Kernel and Portal PRs and confirm CI on both heads.
-- Blocker: None identified for local implementation.
 
-The Kernel and Portal web changes are implemented. The paired PRs record
-verification for the submitted revisions. The original baselines below describe
-the initial reproduction.
-
-This plan is stored in the Payment Portal `ANY-934` worktree. Implement in
-`gushinets/anytoolai-platform` on the authorized, current Kernel
-`main`-based checkout. The clean local `main` inspected and run for this plan
+This plan covers the shared start screen in `gushinets/anytoolai-platform`
+and the [Portal destination](#rev-1-portal-destination) in
+`gushinets/payments-portal`. Use the authorized checkouts based on compatible
+`main` revisions. The clean local Kernel `main` used for the initial reproduction
 was ANY-766 (`de7c1cd9`). Its Portal peer was ANY-897 (`0fad850b`).
-These revisions record the evidence, and a newer compatible base may be used.
-Before editing, confirm the start and recovery paths on that base. ANY-766
+Before editing, confirm the start and recovery paths on the selected base. ANY-766
 already supplies delegation and paid admission, and the existing Portal routes
 supply the destinations for this task.
 
@@ -82,15 +76,15 @@ the attempted start.
   result polling, handoffs, quota, and expired authentication.
 - Use [the configured Portal authorization URL](https://github.com/gushinets/anytoolai-platform/blob/de7c1cd90ceeb3f3777bc146348425b4a42b3dd1/apps/web-mirror/src/lib/portalAuthorization.ts)
   as the source of the trusted origin and configured Portal locale. Reuse its
-  parsing and validation for a plain link to
-  `/<portal-locale>/products/<encoded product_id>`, using the canonical product
-  ID already passed to the shared screen. Exclude authorization parameters,
-  tokens, and form data. Render the denial safely with the link omitted if the
-  configuration is missing or invalid. With the paired configuration, verify
-  `/ru/products/proposal_ai` and `/ru/products/brief_decoder`. The Portal's
+  parsing and validation for a link to
+  `/<portal-locale>/products/<encoded-product-id>?from=paid-start-denied`, using
+  the canonical product ID already passed to the shared screen. Exclude
+  authorization parameters, tokens, and form data. Render the denial safely
+  with the link omitted if the configuration is missing or invalid. Verify the
+  marked link for `proposal_ai` and `brief_decoder`. The Portal's
   [existing route contract](../../product/ru-mvp.md#current-routes)
-  provides the purchase card and account cabinet. The account hint is text and
-  the product card is the primary link.
+  provides the purchase card and account cabinet. See the
+  [REV-1 Portal destination](#rev-1-portal-destination) for catalog handling.
 - Add the copy to the shared host message bundles following their locale parity
   rules. Use the Russian wording in the linked acceptance clarification for the
   denial, product link, and temporary-unavailability message. Reuse the accessible
@@ -143,13 +137,15 @@ checks that the prepared environment cannot run.
 > start and recovery before editing. Run the repository doctor and use the
 > existing regressions to establish a failing case before the fix.
 >
-> Implement only the shared `ProductRunPage` start-error presentation
-> and its support code and tests. Reuse CE-kit's error classifiers, the existing
-> Portal URL validation and the host error presentation and translations.
+> In Kernel, update the shared `ProductRunPage` start-error presentation and
+> its tests. Reuse CE-kit's error classifiers, the existing Portal URL
+> validation and the host error presentation and translations.
 > For a definitive `403 paid_access_denied`, display the scoped access message
-> and link to the existing Portal card for the canonical product, with the
-> account hint. For a final `503 paid_access_unavailable`, show the dedicated
-> message and use the existing retry path. Preserve same-key recovery after
+> and account hint, and link to the canonical Portal product with
+> `?from=paid-start-denied`. Use the
+> [REV-1 Portal destination](#rev-1-portal-destination) to handle that entry in
+> the Portal checkout. For a final `503 paid_access_unavailable`, show the
+> dedicated message and use the existing retry path. Preserve same-key recovery after
 > ambiguous or restored sends, existing quota and identity handling, and the
 > API, storage, billing and deployment contracts.
 >
@@ -174,16 +170,15 @@ checks that the prepared environment cannot run.
    verified Portal account with zero purchases, grants, and allowances. Use the
    Portal [joint-runtime guide](../../../tools/joint_paid_runtime/README.md)
    and the attached pre-change evidence. Its default fixture has purchases, so
-   register a separate fresh test user. In at least one of the two product UIs,
-   submit valid input, verify the actual `403`, read the access and account
-   messages, and follow the product link to the matching Portal card. Verify
-   both product destinations in the component suite. The REV-1 follow-up also
-   checks a runtime-enabled product hidden in Portal and confirms that the same
-   Kernel action opens the localized account with a purchase-unavailable notice.
-   Keep a visible product with no offer on its card and a transient catalog
-   failure in the catalog retry flow. Check the session before
-   following the link, and compare Kernel jobs, reservations, and paid/guest usage
-   before and after the refusal. Payment or an LBX account is unnecessary for J04.
+   register a separate fresh test user. For a runtime-enabled product hidden in
+   Portal and a visible product without an offer, submit valid input in Kernel,
+   verify the actual `403` and read the access message and account hint.
+   Follow each marked link and verify the
+   [REV-1 destination](#rev-1-portal-destination). Cover the two product links
+   and the catalog retry behavior in the component suites. Check the session
+   before following the link, and compare Kernel jobs, reservations, and
+   paid/guest usage before and after the refusal. Payment or an LBX account is
+   unnecessary for J04.
 2. Run a controlled temporary access failure in the local pair. Keep Portal
    sign-in and delegation available and withhold the internal snapshot response
    for a fresh user or expired snapshot using a local fault control. Confirm
@@ -200,11 +195,12 @@ checks that the prepared environment cannot run.
    If the local pair or fault control is unavailable, record what remains
    unverified and keep the corresponding acceptance item pending.
 
-## REV-1 follow-up — Resolve the destination in Portal
+## REV-1 Portal destination
 
-Mark the Kernel product link as coming from a paid-start denial. Portal uses
-its existing product-detail catalog read to resolve the destination. Only the
-explicit product-not-found response on this entry triggers the account fallback.
-The localized account notice explains that purchase is unavailable and where to
-check existing access. The marker and notice have presentation scope. Both
-ordinary product links and the purchase admission rules keep their existing paths.
+For a link marked with `from=paid-start-denied`, use the existing product-detail
+catalog request. Only `404 catalog_product_not_found` triggers a redirect to the
+localized account with `purchaseUnavailable=1`. The notice says that purchase is
+unavailable and directs users to **My products** to check existing access.
+A visible product without an offer stays on its card. A temporary catalog error
+keeps the retry action. Ordinary product links and purchase admission keep their
+existing behavior.
