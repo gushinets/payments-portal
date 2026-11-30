@@ -11,8 +11,10 @@ from uuid import uuid4
 import pytest
 
 from app.cli import billing_purchases as cli
+from app.core.errors import AppError
 from app.domains.billing.contracts import BillingRefused
 from app.domains.billing.operator_contracts import ResolutionRequest
+from app.domains.billing.purchase_resolution_contracts import MAX_EVIDENCE_BYTES
 from app.domains.catalog.mapping_evidence import MappingRefused
 from app.composition.mapping_operator import resolve_operator_principal
 from app.core.settings import Settings
@@ -53,6 +55,41 @@ def arguments(request: ResolutionRequest) -> list[str]:
 def test_billing_recovery_cli_has_no_unsafe_command(command: str) -> None:
     with pytest.raises(SystemExit):
         cli.parser().parse_args([command, "--user-id", str(uuid4()), "--purchase-id", str(uuid4())])
+
+
+@pytest.mark.parametrize(
+    ("contents", "error"),
+    [
+        (None, "purchase_resolution_evidence_unreadable"),
+        (b"x" * (MAX_EVIDENCE_BYTES + 1), "purchase_resolution_evidence_too_large"),
+        (b'{"outcome":"no_external_effect"}', "purchase_resolution_evidence_invalid"),
+    ],
+)
+def test_local_resolution_rejects_unsupported_evidence_file(
+    tmp_path: Path,
+    contents: bytes | None,
+    error: str,
+) -> None:
+    path = tmp_path / "private-evidence.json"
+    if contents is not None:
+        path.write_bytes(contents)
+    argv = [
+        "resolve-purchase",
+        "--user-id",
+        str(uuid4()),
+        "--purchase-id",
+        str(uuid4()),
+        "--evidence-file",
+        str(path),
+        "--expected-digest",
+        "sha256:" + "a" * 64,
+        "--reason",
+        "test",
+        "--reference",
+        "test",
+    ]
+    with pytest.raises(AppError, match=error):
+        cli.purchase_resolution_request(cli.parser().parse_args(argv))
 
 
 @pytest.mark.parametrize("field", ["reason", "reference", "expected_observation_id", "expected_reconciliation_fence"])
@@ -241,11 +278,15 @@ def test_billing_recovery_cli_runbook_parser_and_settings_contract() -> None:
     assert set(next(action.choices for action in wrapper._actions if action.dest == "action")) == set(actions)
     wrapper_options = {option for action in wrapper._actions for option in action.option_strings}
     for name, parser in actions.items():
-        assert f"`{name}`" in text
+        published = name != "resolve-purchase"  # ANY-821 documents the local command at rollout.
+        if published:
+            assert f"`{name}`" in text
         for action in parser._actions:
             for option in action.option_strings:
                 if option not in {"-h", "--help"}:
-                    assert option in text and option in wrapper_options
+                    assert option in wrapper_options
+                    if published:
+                        assert option in text
     for field in (
         "billing_worker_enabled",
         "billing_worker_urgent_concurrency",

@@ -157,15 +157,12 @@ def foreign_customer(db: Session, user_id: UUID, account_id: str) -> bool:
     )
 
 
-def customer_operation(db: Session, customer_id: UUID) -> ExternalCreateOperation | None:
-    return db.scalar(
-        select(ExternalCreateOperation)
-        .where(
-            ExternalCreateOperation.customer_id == customer_id,
-            ExternalCreateOperation.operation_kind == ExternalCreateOperationKind.CUSTOMER,
-        )
-        .with_for_update()
+def customer_operation(db: Session, customer_id: UUID, *, lock: bool = True) -> ExternalCreateOperation | None:
+    statement = select(ExternalCreateOperation).where(
+        ExternalCreateOperation.customer_id == customer_id,
+        ExternalCreateOperation.operation_kind == ExternalCreateOperationKind.CUSTOMER,
     )
+    return db.scalar(statement.with_for_update() if lock else statement)
 
 
 def recovery_work(db: Session, operation_id: UUID, *, lock: bool = False) -> BillingWorkItem | None:

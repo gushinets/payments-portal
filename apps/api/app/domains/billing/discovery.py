@@ -14,6 +14,7 @@ from app.domains.billing import work
 from app.domains.billing.background_recovery import INVENTORY, INVENTORY_SECONDS
 from app.domains.billing.contracts import BillingRefused
 from app.domains.billing.customers import lock_user
+from app.domains.billing.purchase_resolution_audit import audited_terminal_subscription
 from app.domains.billing.paid_access import apply_paid_source, resolve_access_end
 from app.domains.billing.paid_policy import MeteringPolicy, CandidateConclusion, PrimaryCandidate, first_primary
 from app.domains.billing.reconciliation_contracts import RECONCILIATION_READ_SCHEMAS, ReconciliationResult
@@ -183,7 +184,6 @@ def select_primaries(
         ):
             raise InventoryStale()
         scope = billing_reconciliation.scope(db, cause.user_id, product.product_id)
-        local = paid_access.subscriptions(db, cause.user_id, product.product_id)
         if (scope.primary_subscription_id, scope.primary_retired_at) != (
             product.primary_subscription_id,
             product.primary_retired_at,
@@ -191,6 +191,11 @@ def select_primaries(
             continue  # A concurrent choice/retirement cannot become first admission.
         if not product.complete:
             continue
+        local = [
+            sub
+            for sub in paid_access.subscriptions(db, cause.user_id, product.product_id)
+            if not audited_terminal_subscription(db, sub)
+        ]
         sources = {
             source.subject.subscription_id: source
             for source in result.sources

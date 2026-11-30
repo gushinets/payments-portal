@@ -12,7 +12,13 @@ from app.domains.billing.work_contracts import WorkClaim
 from app.domains.catalog.publication import SessionFactory
 from app.domains.identity.services.auth import as_utc
 from app.domains.purchases import service
-from app.domains.purchases.contracts import FinancialOperation, Purchase, PurchaseInventoryIncomplete, PurchaseRefused
+from app.domains.purchases.contracts import (
+    FinancialOperation,
+    FinancialRequestDocument,
+    Purchase,
+    PurchaseInventoryIncomplete,
+    PurchaseRefused,
+)
 from app.infrastructure.persistence.billing_work import ensure_recovery
 from app.infrastructure.queries import purchases as queries
 from app.infrastructure.queries.billing_customers import BillingRowLockBusy, customer_operation, recovery_work
@@ -30,6 +36,31 @@ from app.models import (
 
 class FinancialPointBoundElsewhere(PurchaseInventoryIncomplete):
     """A provider candidate already has a permanent local owner."""
+
+
+FINANCIAL_HINT_SCHEMA = "financial-create:v1"
+
+
+def frozen_financial_request(operation: ExternalCreateOperation, purchase: Purchase) -> FinancialRequestDocument:
+    hint = operation.recovery_hint_document
+    if (
+        operation.unknown_since is None
+        or operation.unknown_recovery_deadline_at is None
+        or operation.send_fence is None
+        or operation.recovery_hint_schema_version != FINANCIAL_HINT_SCHEMA
+        or not isinstance(hint, dict)
+        or hint.get("purchase_intent_id") != str(purchase.id)
+        or hint.get("accepted_fingerprint") != purchase.accepted.offer.fingerprint
+        or not isinstance(hint.get("request"), dict)
+    ):
+        raise PurchaseRefused("purchase_history_unproven", 409)
+    return hint["request"]
+
+
+def pending_financial_request(operation: ExternalCreateOperation, purchase: Purchase) -> FinancialRequestDocument:
+    if operation.operation_state not in {State.POSSIBLE_SEND, State.UNKNOWN, State.MANUAL_REVIEW}:
+        raise PurchaseRefused("purchase_history_unproven", 409)
+    return frozen_financial_request(operation, purchase)
 
 
 def lock_original_customer(
@@ -67,8 +98,6 @@ def retain_original_point(
     recovery_operation: FinancialOperation | None = None,
 ) -> bool:
     """Check the owned point and its producer fences. Return whether IDs conflict."""
-    from app.domains.purchases.financial import _original_request
-
     with factory() as db:
         row = service._locked(db, purchase)
         operations = {op.create_operation_id: op for op in queries.operations(db, purchase.id, lock=True)}
@@ -92,7 +121,7 @@ def retain_original_point(
             raise PurchaseRefused("purchase_pending", 409)
         lock_original_customer(db, row, purchase, customer)
         if expected.bound_id is None:
-            request = _original_request(op, purchase)
+            request = pending_financial_request(op, purchase)
             if point.kind == Kind.SUBSCRIPTION:
                 agreement = next(item for item in operations.values() if item.operation_kind == Kind.AGREEMENT)
                 original_agreement = next(item for item in purchase.operations if item.kind == Kind.AGREEMENT)

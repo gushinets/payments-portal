@@ -27,9 +27,15 @@ from app.domains.purchases.contracts import (
     Purchase,
     PurchaseRefused,
 )
-from app.domains.purchases.financial_points import lock_original_customer
+from app.domains.purchases.financial_points import (
+    FINANCIAL_HINT_SCHEMA,
+    lock_original_customer,
+    pending_financial_request,
+)
+from app.domains.billing.purchase_resolution_audit import require_available_object
 from app.domains.purchases.preparation import record_first_binding
 from app.domains.purchases.service import _locked, _operation, _verify_original_consent, read_point_history
+from app.infrastructure.persistence.billing_work import ensure_recovery
 from app.infrastructure.queries import purchases as queries
 from app.infrastructure.queries.billing_customers import (
     customer_operation,
@@ -41,6 +47,7 @@ from app.domains.billing.work_contracts import WorkClaim
 from app.domains.billing.operator_contracts import OriginalOperationProof, ReviewResolution
 from app.models import (
     BillingWorkItem,
+    BillingWorkState,
     ExternalCreateOperation,
     ExternalCreateOperationKind as Kind,
     ExternalCreateOperationState as State,
@@ -50,7 +57,7 @@ from app.models import (
 )
 
 RECOVERY_WINDOW = timedelta(hours=2)
-FINANCIAL_HINT_SCHEMA = "financial-create:v1"
+PREPARATION_INCIDENT = "purchase_inventory_incomplete"
 
 
 class _ConflictingReceipt(Exception):
@@ -279,6 +286,17 @@ def financial_pending(
         if work and op.operation_state == State.BOUND:
             work.work_state = "pending"
             work.next_attempt_at = utc_now()
+        if (
+            work is None
+            and op.operation_state == State.PENDING
+            and op.unknown_since is None
+            and failure_facts
+            and failure_facts.get("code") == PREPARATION_INCIDENT
+        ):
+            ensure_recovery(db, str(op.create_operation_id), as_utc(database_now(db)))
+            work = recovery_work(db, op.create_operation_id)
+            assert work is not None
+            work.work_state = BillingWorkState.DONE
         if work and failure_facts:
             work.payload_document = {**work.payload_document, "last_failure": failure_facts}
         from app.domains.billing.paid_access import reduce_paid_access
@@ -320,23 +338,6 @@ def changed_unsent_terms(factory: SessionFactory, purchase: Purchase) -> None:
         db.commit()
 
 
-def _original_request(operation: ExternalCreateOperation, purchase: Purchase) -> FinancialRequestDocument:
-    hint = operation.recovery_hint_document
-    if (
-        operation.operation_state not in {State.POSSIBLE_SEND, State.UNKNOWN, State.MANUAL_REVIEW}
-        or operation.unknown_since is None
-        or operation.unknown_recovery_deadline_at is None
-        or operation.send_fence is None
-        or operation.recovery_hint_schema_version != FINANCIAL_HINT_SCHEMA
-        or not isinstance(hint, dict)
-        or hint.get("purchase_intent_id") != str(purchase.id)
-        or hint.get("accepted_fingerprint") != purchase.accepted.offer.fingerprint
-        or not isinstance(hint.get("request"), dict)
-    ):
-        raise PurchaseRefused("purchase_history_unproven", 409)
-    return hint["request"]
-
-
 def original_request(
     factory: SessionFactory,
     purchase: Purchase,
@@ -357,7 +358,7 @@ def original_request(
             return False
         if operation.send_fence != expected.fence:
             raise PurchaseRefused("billing_review_stale" if resolution is not None else "purchase_pending", 409)
-        if _original_request(operation, purchase) != command:
+        if pending_financial_request(operation, purchase) != command:
             raise PurchaseRefused("purchase_history_unproven", 409)
         if resolution is None and any(
             case.reason_code != "external_create_outcome_unknown:" + operation.operation_kind.value
@@ -391,7 +392,7 @@ def _bind_financial(
             return False  # Discard the stale candidate; caller uses claimed reconciliation.
         if op.send_fence != expected.fence:
             raise PurchaseRefused("billing_review_stale" if resolution is not None else "purchase_pending", 409)
-        if proof.request_digest != digest(_original_request(op, purchase)):
+        if proof.request_digest != digest(pending_financial_request(op, purchase)):
             raise PurchaseRefused("purchase_history_unproven", 409)
         now = as_utc(database_now(db))
         if (
@@ -401,6 +402,7 @@ def _bind_financial(
             raise PurchaseRefused("purchase_history_unproven", 409)
         customer, customer_create = lock_original_customer(db, row, purchase, proof.customer)
         customer_admission_reviews(db, customer, customer_create)
+        require_available_object(db, row.external_billing_account_id, op.operation_kind, str(provider_id))
         if work_claim is not None:
             from app.domains.billing.background_recovery import pause_expired_recovery
             from app.domains.billing.work import verify_operation_claim

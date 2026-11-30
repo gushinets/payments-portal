@@ -26,6 +26,7 @@ from app.domains.catalog.publication import SessionFactory
 from app.domains.identity.services.auth import as_utc
 from app.infrastructure.persistence.billing_work import coalesce
 from app.infrastructure.queries import billing_reconciliation, billing_work as queries, purchases
+from app.infrastructure.queries.billing_work import subscription_key as key
 from app.models import (
     BillingStateObservation,
     BillingStateObservationKind,
@@ -61,10 +62,6 @@ def reconciliation_outcome(factory: SessionFactory, observation_id: UUID) -> tup
         return outcome, as_utc(observation.observed_at)
 
 
-def key(subscription: ExternalSubscription) -> str:
-    return f"{subscription.external_billing_account_id}:{subscription.subscription_id}"
-
-
 def enroll_subscription(
     db: Session,
     subscription: ExternalSubscription,
@@ -72,6 +69,8 @@ def enroll_subscription(
     hint: bool = False,
     payload: ReconciliationQueuePayload | None = None,
 ) -> None:
+    if purchases.purchase_is_resolved(db, subscription.purchase_intent_id, lock=True):
+        return
     coalesce(
         db,
         kind=RECONCILIATION,
@@ -428,7 +427,7 @@ def expire_trust(factory: SessionFactory, claim: WorkClaim) -> None:
         user = lock_user(db, initial.user_id)
         # Follow the same business lock order as authoritative apply.
         purchase = purchases.owned(db, initial.user_id, initial.purchase_intent_id, lock=True)
-        if purchase is None:
+        if purchase is None or purchases.purchase_is_resolved(db, purchase.purchase_intent_id):
             raise BillingRefused("subscription_provenance_unproven", 409)
         purchases.operations(db, purchase.purchase_intent_id, lock=True)
         scope = billing_reconciliation.scope(db, initial.user_id, initial.product_id)

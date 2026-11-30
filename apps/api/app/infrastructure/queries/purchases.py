@@ -7,6 +7,7 @@ from uuid import UUID
 
 from sqlalchemy import and_, select, text
 from sqlalchemy.orm import Session
+from app.models.enums import RESOLVED_PURCHASE_STATES
 
 from app.core.time import utc_now
 from app.infrastructure.queries.legal import list_active_required_documents
@@ -61,8 +62,8 @@ def confirmation_lookup(db: Session, user_id: UUID, key: str, product_id: str) -
     return [purchase for purchase, _ in rows if purchase is not None], rows[0].occupied
 
 
-def hold(db: Session, user_id: UUID, product_id: str) -> BillingPurchaseScopeHold | None:
-    return db.get(BillingPurchaseScopeHold, (user_id, product_id))
+def hold(db: Session, user_id: UUID, product_id: str, *, lock: bool = False) -> BillingPurchaseScopeHold | None:
+    return db.get(BillingPurchaseScopeHold, (user_id, product_id), with_for_update=lock)
 
 
 def owned(db: Session, user_id: UUID, purchase_id: UUID, *, lock: bool = False) -> PurchaseIntent | None:
@@ -70,6 +71,13 @@ def owned(db: Session, user_id: UUID, purchase_id: UUID, *, lock: bool = False) 
         PurchaseIntent.user_id == user_id, PurchaseIntent.purchase_intent_id == purchase_id
     )
     return db.scalar(query.with_for_update() if lock else query)
+
+
+def purchase_is_resolved(db: Session, purchase_id: UUID | None, *, lock: bool = False) -> bool:
+    if purchase_id is None:
+        return False
+    statement = select(PurchaseIntent.state).where(PurchaseIntent.purchase_intent_id == purchase_id)
+    return db.scalar(statement.with_for_update() if lock else statement) in RESOLVED_PURCHASE_STATES
 
 
 def operations(db: Session, purchase_id: UUID, *, lock: bool = False) -> list[ExternalCreateOperation]:

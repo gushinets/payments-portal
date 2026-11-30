@@ -3,7 +3,9 @@
 from uuid import UUID
 
 from app.core.settings import Settings
-from app.domains.billing.operator_review import case_digest
+from app.domains.billing.operator_review import case_digest, digest
+from app.domains.billing.purchase_resolution_audit import purchase_audit
+from app.domains.billing.purchase_resolution_state import resolution_state, scoped_purchase
 from app.domains.catalog.publication import SessionFactory
 from app.domains.identity.services.auth import as_utc
 from app.domains.purchases import service
@@ -76,11 +78,22 @@ def inspect_evidence(factory: SessionFactory, configuration: Settings, user_id: 
             db, purchase.id, purchase.customer_id, sub.subscription_id if sub else None, include_paid_diagnostics=True
         )
         now = as_utc(billing_reconciliation.database_now(db))
+        try:
+            scoped_purchase(db, configuration, user_id, purchase_id, lock=False)
+            audit = purchase_audit(db, purchase_id)
+            if audit:
+                terminal_resolution = {"saved_result": audit.result.model_dump(mode="json")}
+            else:
+                snapshot = resolution_state(db, configuration, row, lock=False).snapshot.model_dump(mode="json")
+                terminal_resolution = {"expected_digest": digest(snapshot), **snapshot}
+        except PurchaseRefused as error:
+            terminal_resolution = {"error": error.code}
         return {
             "purchase_intent_id": str(purchase.id),
             "state": purchase.state,
             "reason": purchase.reason,
             "scope_held": purchase.held,
+            "terminal_resolution": terminal_resolution,
             "operations": [
                 {
                     "create_operation_id": str(op.id),
