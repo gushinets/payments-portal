@@ -10,6 +10,7 @@ from app.models import (
     BillingProductAccessScope,
     BillingStateObservation,
     BillingStateObservationKind,
+    ExternalBillingCustomer,
     ExternalSubscription,
     ManualReviewCase,
 )
@@ -27,12 +28,11 @@ def subscription(db: Session, subscription_id: UUID, *, lock: bool = False) -> E
     return db.scalar(statement)
 
 
-def scope(db: Session, user_id: UUID, product_id: str) -> BillingProductAccessScope | None:
-    return db.scalar(
-        select(BillingProductAccessScope)
-        .where(BillingProductAccessScope.user_id == user_id, BillingProductAccessScope.product_id == product_id)
-        .with_for_update()
+def scope(db: Session, user_id: UUID, product_id: str, *, lock: bool = True) -> BillingProductAccessScope | None:
+    statement = select(BillingProductAccessScope).where(
+        BillingProductAccessScope.user_id == user_id, BillingProductAccessScope.product_id == product_id
     )
+    return db.scalar(statement.with_for_update() if lock else statement)
 
 
 def _primary_selections() -> Select[tuple[UUID | None]]:
@@ -92,3 +92,13 @@ def customer_subscriptions(db: Session, customer_id: UUID) -> list[ExternalSubsc
             .execution_options(populate_existing=True)
         )
     )
+
+
+def has_live_customer_lease(db: Session, customer: ExternalBillingCustomer, now: datetime) -> bool:
+    statement = select(ExternalSubscription.subscription_id).where(
+        ExternalSubscription.customer_id == customer.customer_id,
+        ExternalSubscription.external_billing_account_id == customer.external_billing_account_id,
+        ExternalSubscription.user_id == customer.user_id,
+        ExternalSubscription.reconciliation_lease_expires_at > now,
+    )
+    return bool(db.scalar(select(statement.exists())))

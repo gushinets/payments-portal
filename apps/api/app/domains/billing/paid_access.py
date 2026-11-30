@@ -45,6 +45,14 @@ def resolve_access_end(
     return as_utc(datetime.fromisoformat(basis.evidence_document["access_end_at"])), basis.observation_id
 
 
+def retire_primary(scope: BillingProductAccessScope, subscription_id: UUID, now: datetime) -> bool:
+    if scope.primary_subscription_id != subscription_id:
+        return False
+    scope.primary_subscription_id = None
+    scope.primary_retired_at = now
+    return True
+
+
 def apply_paid_source(
     db: Session,
     scope: BillingProductAccessScope,
@@ -65,8 +73,7 @@ def apply_paid_source(
     if not primary:
         return
     if subscription.lifecycle_status == Lifecycle.ENDED:
-        scope.primary_subscription_id = None
-        scope.primary_retired_at = now
+        retire_primary(scope, subscription.subscription_id, now)
     if decision == PaidDecision.DENY:
         scope.effective_access_document = None
         scope.effective_access_until = None
@@ -328,8 +335,8 @@ def _dependency_blocked(db: Session, subscription: ExternalSubscription) -> bool
     )
 
 
-def reduce_paid_access(db: Session, user_id: UUID) -> int:
+def reduce_paid_access(db: Session, user_id: UUID, *, cause: BillingStateObservation | None = None) -> int:
     """Finish the caller's restrictions once, under its existing user lock."""
     from app.infrastructure.queries.billing_reconciliation import database_now
 
-    return commit_paid_state(db, db.get(User, user_id), None, as_utc(database_now(db)))
+    return commit_paid_state(db, db.get(User, user_id), cause, as_utc(database_now(db)))

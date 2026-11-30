@@ -7,6 +7,7 @@ import asyncio
 import json
 import sys
 from collections.abc import Mapping
+from pathlib import Path
 from uuid import UUID
 
 from pydantic import ValidationError
@@ -16,10 +17,16 @@ from starlette.concurrency import run_in_threadpool
 from app.composition.billing_operator import reconcile_purchase, resolve_review
 from app.composition.mapping_operator import resolve_operator_principal
 from app.composition.purchases import recover_financial
+from app.composition.purchase_resolution import resolve_purchase
 from app.composition.sources import source_resources
 from app.core.errors import AppError
 from app.core.settings import Settings
 from app.domains.billing.operator_contracts import ResolutionRequest
+from app.domains.billing.purchase_resolution_contracts import (
+    MAX_EVIDENCE_BYTES,
+    PurchaseResolutionEvidence,
+    PurchaseResolutionRequest,
+)
 from app.domains.billing.operator_diagnostics import inspect_evidence, inspect_operation
 from app.domains.billing.access_invalidation import inspect_delivery
 from app.infrastructure.sentry import Operation, report_exception
@@ -34,10 +41,15 @@ def parser() -> argparse.ArgumentParser:
         action = commands.add_parser(command, help="Inspect/retry parked local backend invalidation delivery")
         action.add_argument("--user-id", required=True, type=UUID)
         action.add_argument("--recipient-id", required=True)
-    for command in ("inspect", "recover", "reconcile", "resolve-review"):
+    for command in ("inspect", "recover", "reconcile", "resolve-review", "resolve-purchase"):
         action = commands.add_parser(command)
         action.add_argument("--user-id", required=True, type=UUID)
         action.add_argument("--purchase-id", required=True, type=UUID)
+        if command == "resolve-purchase":
+            action.add_argument("--expected-digest", required=True)
+            action.add_argument("--evidence-file", required=True, type=Path)
+            action.add_argument("--reason", required=True)
+            action.add_argument("--reference", required=True)
         if command == "resolve-review":
             action.add_argument(
                 "--resolution", required=True, choices=("restore-original", "bind-original", "select-primary")
@@ -55,6 +67,29 @@ def parser() -> argparse.ArgumentParser:
 
 def resolution_request(arguments: argparse.Namespace) -> ResolutionRequest:
     return ResolutionRequest.model_validate({key: value for key, value in vars(arguments).items() if key != "command"})
+
+
+def purchase_resolution_request(arguments: argparse.Namespace) -> PurchaseResolutionRequest:
+    try:
+        if not arguments.evidence_file.is_file():
+            raise OSError("evidence must be a regular file")
+        with arguments.evidence_file.open("rb") as source:
+            data = source.read(MAX_EVIDENCE_BYTES + 1)
+    except OSError:
+        raise AppError("purchase_resolution_evidence_unreadable") from None
+    if len(data) > MAX_EVIDENCE_BYTES:
+        raise AppError("purchase_resolution_evidence_too_large")
+    try:
+        return PurchaseResolutionRequest(
+            user_id=arguments.user_id,
+            purchase_id=arguments.purchase_id,
+            expected_digest=arguments.expected_digest,
+            reason=arguments.reason,
+            reference=arguments.reference,
+            evidence=PurchaseResolutionEvidence.model_validate_json(data),
+        )
+    except ValidationError:
+        raise AppError("purchase_resolution_evidence_invalid") from None
 
 
 async def _run(arguments: argparse.Namespace, configuration: Settings, principal: str) -> Mapping[str, object]:
@@ -77,6 +112,10 @@ async def _run(arguments: argparse.Namespace, configuration: Settings, principal
         return await run_in_threadpool(
             inspect_evidence, SessionLocal, configuration, arguments.user_id, arguments.purchase_id
         )
+    if arguments.command == "resolve-purchase":
+        command = await run_in_threadpool(purchase_resolution_request, arguments)
+        result = await run_in_threadpool(resolve_purchase, SessionLocal, configuration, command, principal)
+        return result.model_dump(mode="json")
     request = resolution_request(arguments) if arguments.command == "resolve-review" else None
     async with source_resources(configuration) as sources:
         if request is not None:
