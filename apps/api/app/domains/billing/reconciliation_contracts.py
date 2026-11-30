@@ -8,6 +8,7 @@ from typing import TYPE_CHECKING
 from uuid import UUID
 
 from app.domains.billing.contracts import BillingRefused, CustomerOpen
+from app.domains.billing.financial_point import FinancialPoint
 from app.domains.billing.paid_cycles import CalendarEvidence
 from app.domains.billing.work_contracts import WorkAttemptOutcome
 from app.domains.identity.services.auth import as_utc
@@ -72,7 +73,9 @@ class ReconciliationSubject:
     lease_expires_at: datetime
     claimed_at: datetime
 
-    def accepts_read(self, subscription: "ExternalSubscription", proof: "SubscriptionProof", now: datetime) -> bool:
+    def accepts_read(
+        self, subscription: "ExternalSubscription", started_at: datetime, finished_at: datetime, now: datetime
+    ) -> bool:
         """Check a source read against the current locked subscription lease."""
         lease_expires_at = subscription.reconciliation_lease_expires_at
         return (
@@ -80,8 +83,8 @@ class ReconciliationSubject:
             and subscription.reconciliation_fencing_token == self.fence
             and lease_expires_at is not None
             and as_utc(lease_expires_at) > now
-            and self.claimed_at <= proof.read_started_at <= proof.read_finished_at <= now
-            and proof.read_finished_at < self.lease_expires_at
+            and self.claimed_at <= started_at <= finished_at <= now
+            and finished_at < self.lease_expires_at
         )
 
 
@@ -104,6 +107,7 @@ class SubscriptionProof:
     existing_allowance_only: bool = False
     preserved_close_day: date | None = None
     reencoded_close_restricted_cycle: CalendarEvidence | None = None
+    point_fact: FinancialPoint | None = None
 
     def document(self) -> dict[str, object]:
         """Redacted JSON evidence shared by preparation and authoritative apply."""
@@ -121,6 +125,7 @@ class SubscriptionProof:
             "read_finished_at": self.read_finished_at.isoformat(),
             "cycle": self.cycle.model_dump(mode="json") if self.cycle else None,
             "access_end_at": self.access_end_at.isoformat() if self.access_end_at else None,
+            "point_fact": self.point_fact.model_dump(mode="json") if self.point_fact else None,
         }
 
 
