@@ -1,5 +1,6 @@
 import "@testing-library/jest-dom/vitest";
 import { act, cleanup, fireEvent, screen, waitFor } from "@testing-library/react";
+import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { EmailVerificationClient } from "@/features/email-verification";
 import ruMessages from "@/messages/ru.json";
@@ -135,6 +136,47 @@ describe("email verification session loading", () => {
       }
     }
   );
+
+  it("blocks resend before a replacement storage event and allows it for the loaded session", async () => {
+    const user = userEvent.setup();
+    const unverifiedUser = {
+      tenant_id: "anytoolai", region: "ru", user_id: "11111111-1111-4111-8111-111111111111",
+      email: "old@example.com", email_verified: false
+    };
+    const replacementUser = {
+      ...unverifiedUser, user_id: "22222222-2222-4222-8222-222222222222", email: "replacement@example.com"
+    };
+    const resendName = ruMessages.EmailVerification.pending.resend;
+    window.history.replaceState(null, "", "/ru/verify-email");
+    window.localStorage.setItem(sessionStorageKey, "token-a");
+    fetchMock
+      .mockResolvedValueOnce(jsonResponse({ authenticated: true, user: unverifiedUser }))
+      .mockResolvedValue(jsonResponse({ status: "accepted" }, 202));
+    renderEmailVerificationClient();
+    const resend = await screen.findByRole("button", { name: resendName });
+
+    window.localStorage.setItem(sessionStorageKey, "token-b");
+    await user.click(resend);
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+
+    fetchMock.mockResolvedValueOnce(jsonResponse({ authenticated: true, user: replacementUser }));
+    await act(async () => {
+      window.dispatchEvent(new StorageEvent("storage", {
+        key: sessionStorageKey, oldValue: "token-a", newValue: "token-b", storageArea: window.localStorage
+      }));
+    });
+    expect(fetchMock).toHaveBeenLastCalledWith(
+      expect.stringContaining("/api/auth/session"),
+      expect.objectContaining({ headers: expect.objectContaining({ Authorization: "Bearer token-b" }) })
+    );
+
+    await user.click(screen.getByRole("button", { name: resendName }));
+    expect(await screen.findByText(ruMessages.EmailVerification.pending.accepted)).toBeVisible();
+    expect(fetchMock).toHaveBeenLastCalledWith(
+      expect.stringContaining("/api/auth/email-verification/request"),
+      expect.objectContaining({ headers: expect.objectContaining({ Authorization: "Bearer token-b" }) })
+    );
+  });
 
   it("refreshes the session after an external login without losing the fragment token", async () => {
     window.history.replaceState(
@@ -431,6 +473,36 @@ describe("pending email verification", () => {
     vi.unstubAllGlobals();
   });
 
+  it("keeps the resend button focused and ignores repeat activation while sending", async () => {
+    const user = userEvent.setup();
+    const resendRequest = Promise.withResolvers<Response>();
+    window.localStorage.setItem(sessionStorageKey, "token-a");
+    fetchMock.mockReturnValueOnce(resendRequest.promise);
+    renderWithIntl(<EmailVerificationPending languageTag="ru" expectedSessionToken="token-a" />, {
+      locale: "ru",
+      messages: { EmailVerification: ruMessages.EmailVerification }
+    });
+
+    const resend = screen.getByRole("button", { name: ruMessages.EmailVerification.pending.resend });
+    await user.tab();
+    expect(resend).toHaveFocus();
+    await user.keyboard("{Enter}");
+
+    expect(resend).toHaveFocus();
+    expect(resend).not.toBeDisabled();
+    expect(resend).toHaveAttribute("aria-disabled", "true");
+    fireEvent.click(resend);
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+
+    await act(async () => {
+      resendRequest.resolve(jsonResponse({ status: "accepted" }, 202));
+    });
+
+    expect(screen.getByText(ruMessages.EmailVerification.pending.accepted)).toBeVisible();
+    expect(resend).toHaveFocus();
+    expect(resend).toHaveAttribute("aria-disabled", "false");
+  });
+
   it("does not clear a newer bearer after a stale resend 401", async () => {
     const sessionChangedListener = vi.fn();
     let resolveResend: (response: Response) => void = () => undefined;
@@ -443,7 +515,7 @@ describe("pending email verification", () => {
     fetchMock.mockReturnValueOnce(resendRequest);
 
     try {
-      renderWithIntl(<EmailVerificationPending languageTag="ru" />, {
+      renderWithIntl(<EmailVerificationPending languageTag="ru" expectedSessionToken="token-a" />, {
         locale: "ru",
         messages: {
           EmailVerification: ruMessages.EmailVerification

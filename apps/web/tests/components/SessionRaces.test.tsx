@@ -282,7 +282,7 @@ describe("adjacent mutation lifetime guards", () => {
   it.each(["resend", "verify"])("%s cannot clear a bearer after unmount", async (operation) => {
     const pending = deferred(); window.localStorage.setItem(sessionStorageKey, "new-token");
     fetchMock.mockImplementation(async (url) => String(url).endsWith("/session") ? json({ authenticated: true, user }) : pending.promise);
-    const view = operation === "resend" ? renderWithIntl(<EmailVerificationPending languageTag="ru" />, { locale: "ru", messages: { EmailVerification: ruMessages.EmailVerification } }) : renderEntry("verification");
+    const view = operation === "resend" ? renderWithIntl(<EmailVerificationPending languageTag="ru" expectedSessionToken="new-token" />, { locale: "ru", messages: { EmailVerification: ruMessages.EmailVerification } }) : renderEntry("verification");
     const button = await screen.findByRole("button", { name: operation === "resend" ? ruMessages.EmailVerification.pending.resend : ruMessages.EmailVerification.verify.action });
     fireEvent.click(button);
     await waitFor(() => expect(fetchMock.mock.calls.some(([url]) => !String(url).endsWith("/session"))).toBe(true));

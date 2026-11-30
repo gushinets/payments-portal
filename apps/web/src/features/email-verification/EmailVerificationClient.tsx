@@ -33,7 +33,7 @@ type VerificationState =
   | { status: "loading" }
   | { status: "signed_out" }
   | { status: "session_error"; messageKey: EmailVerificationErrorMessageKey }
-  | { status: "authenticated"; user: SessionUserResponse }
+  | { status: "authenticated"; sessionToken: string; user: SessionUserResponse }
   | { status: "verified" };
 
 export function EmailVerificationClient({
@@ -98,6 +98,7 @@ export function EmailVerificationClient({
         if (acceptResult(currentRefreshId, sessionToken)) {
           setVerificationState({
             status: "authenticated",
+            sessionToken,
             user: session.user
           });
         }
@@ -163,7 +164,7 @@ export function EmailVerificationClient({
       if (!operation.isCurrent()) return;
       window.localStorage.setItem(sessionStorageKey, response.token);
       notifySessionChanged();
-      setVerificationState({ status: "authenticated", user: response.user });
+      setVerificationState({ status: "authenticated", sessionToken: response.token, user: response.user });
     } catch (requestError) {
       if (operation.isCurrent()) {
         setAuthError(authT(authErrorMessageKey(requestError)));
@@ -331,7 +332,7 @@ export function EmailVerificationClient({
     return (
       <section className="page-section compact auth-page-section">
         <div className="form-panel auth-page-panel">
-          <EmailVerificationPending languageTag={languageTag} />
+          <EmailVerificationPending languageTag={languageTag} expectedSessionToken={verificationState.sessionToken} />
           <p className="card-copy">{t("verify.missingToken")}</p>
         </div>
       </section>

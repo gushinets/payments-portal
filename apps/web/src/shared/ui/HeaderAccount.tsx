@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useEffectEvent, useLayoutEffect, useRef, useState } from "react";
 import { LogIn, UserRound } from "lucide-react";
 import { useTranslations } from "next-intl";
 import type { SessionUserResponse } from "@/generated/api-contracts/types.gen";
@@ -22,6 +22,19 @@ import { authErrorMessageKey } from "./auth-errors";
 
 const telegramLoginUrl = process.env.NEXT_PUBLIC_TELEGRAM_LOGIN_URL ?? "";
 
+enum HeaderModalKind {
+  Closed,
+  AuthForm,
+  EmailVerification
+}
+
+type HeaderModal =
+  | { kind: HeaderModalKind.Closed }
+  | { kind: HeaderModalKind.AuthForm; initialMode: AuthMode }
+  | { kind: HeaderModalKind.EmailVerification; sessionToken: string };
+
+const closedModal: HeaderModal = { kind: HeaderModalKind.Closed };
+
 export function HeaderAccount({ languageTag }: { languageTag: string }) {
   const { beginAuth, cancel: cancelOperation } = useSessionOperation();
   const t = useTranslations("Auth");
@@ -31,12 +44,59 @@ export function HeaderAccount({ languageTag }: { languageTag: string }) {
   const [loaded, setLoaded] = useState(false);
   const [sessionLoadError, setSessionLoadError] = useState(false);
   const [sessionLoadAttempt, setSessionLoadAttempt] = useState(0);
-  const [modalOpen, setModalOpen] = useState(false);
-  const [initialAuthMode, setInitialAuthMode] = useState<AuthMode>("login");
+  const [modal, setModal] = useState<HeaderModal>(closedModal);
   const [notice, setNotice] = useState("");
   const [error, setError] = useState("");
   const [loading, setLoading] = useState(false);
-  const [verificationPending, setVerificationPending] = useState(false);
+  const dialog = useRef<HTMLDivElement>(null);
+  const dialogCloseButton = useRef<HTMLButtonElement>(null);
+  const accountButton = useRef<HTMLButtonElement>(null);
+  const accountLink = useRef<HTMLAnchorElement>(null);
+  const restoreAccountFocus = useRef(false);
+
+  const closeVerificationWhen = useEffectEvent((shouldClose: (sessionToken: string) => boolean) => {
+    if (modal.kind === HeaderModalKind.EmailVerification && shouldClose(modal.sessionToken)) {
+      const focused = document.activeElement;
+      restoreAccountFocus.current = focused !== null && (
+        focused === dialogCloseButton.current || dialog.current?.contains(focused) === true
+      );
+    }
+    setModal((current) =>
+      current.kind === HeaderModalKind.EmailVerification && shouldClose(current.sessionToken)
+        ? closedModal
+        : current
+    );
+  });
+
+  useLayoutEffect(() => {
+    if (modal.kind === HeaderModalKind.EmailVerification && document.activeElement === document.body) {
+      dialog.current?.focus({ preventScroll: true });
+    }
+  }, [modal.kind]);
+
+  useLayoutEffect(() => {
+    if (!restoreAccountFocus.current) return;
+
+    function cancelFocusRestore() {
+      restoreAccountFocus.current = false;
+    }
+
+    if (modal.kind !== HeaderModalKind.Closed || document.activeElement !== document.body) {
+      cancelFocusRestore();
+      return;
+    }
+
+    const action = accountLink.current ?? accountButton.current;
+    if (action) {
+      cancelFocusRestore();
+      action.focus();
+      return;
+    }
+
+    // A replacement account may still be loading when the dialog disappears.
+    document.addEventListener("focusin", cancelFocusRestore, { once: true });
+    return () => document.removeEventListener("focusin", cancelFocusRestore);
+  }, [modal.kind, loaded, sessionLoadError]);
 
   useEffect(() => {
     let cancelled = false;
@@ -55,6 +115,7 @@ export function HeaderAccount({ languageTag }: { languageTag: string }) {
     async function loadHeaderSession() {
       const currentRefreshId = ++refreshId;
       const token = window.localStorage.getItem(sessionStorageKey);
+      closeVerificationWhen((sessionToken) => sessionToken !== token);
       if (token !== loadedToken) {
         loadedToken = token;
         sessionUserRef.current = null;
@@ -77,6 +138,9 @@ export function HeaderAccount({ languageTag }: { languageTag: string }) {
           setSessionUser(payload.user);
           setSessionLoadError(false);
           setLoaded(true);
+          if (payload.user.email_verified) {
+            closeVerificationWhen((sessionToken) => sessionToken === token);
+          }
         }
       } catch (requestError) {
         if (!acceptResult(currentRefreshId, token)) return;
@@ -116,17 +180,15 @@ export function HeaderAccount({ languageTag }: { languageTag: string }) {
   function closeAuthModal() {
     cancelOperation();
     setLoading(false);
-    setModalOpen(false);
+    setModal(closedModal);
   }
 
   function openAuthModal(nextMode: AuthMode = "login") {
     cancelOperation();
     setLoading(false);
-    setInitialAuthMode(nextMode);
     setNotice("");
     setError("");
-    setVerificationPending(false);
-    setModalOpen(true);
+    setModal({ kind: HeaderModalKind.AuthForm, initialMode: nextMode });
   }
 
   async function authenticate(values: AuthFormSubmitValues) {
@@ -144,11 +206,9 @@ export function HeaderAccount({ languageTag }: { languageTag: string }) {
       setSessionUser(payload.user);
       setSessionLoadError(false);
       setLoaded(true);
-      if (payload.user.email_verified) {
-        setModalOpen(false);
-      } else {
-        setVerificationPending(true);
-      }
+      setModal(payload.user.email_verified
+        ? closedModal
+        : { kind: HeaderModalKind.EmailVerification, sessionToken: payload.token });
     } catch (requestError) {
       if (operation.isCurrent()) {
         setError(t(authErrorMessageKey(requestError)));
@@ -162,6 +222,7 @@ export function HeaderAccount({ languageTag }: { languageTag: string }) {
     <>
       {sessionLoadError ? (
         <button
+          ref={accountButton}
           className="btn-secondary nav-account"
           type="button"
           onClick={retrySessionLoad}
@@ -175,13 +236,14 @@ export function HeaderAccount({ languageTag }: { languageTag: string }) {
           {t("header.account")}
         </button>
       ) : sessionUser ? (
-        <Link className="btn-secondary nav-account" href="/account">
+        <Link ref={accountLink} className="btn-secondary nav-account" href="/account">
           <UserRound size={15} aria-hidden="true" />
           <span className="nav-account-email">{sessionUser.email}</span>
           <small>{t("header.accountArea")}</small>
         </Link>
       ) : (
         <button
+          ref={accountButton}
           className="btn-primary nav-account"
           type="button"
           onClick={() => openAuthModal("login")}
@@ -191,27 +253,30 @@ export function HeaderAccount({ languageTag }: { languageTag: string }) {
         </button>
       )}
 
-      {modalOpen ? (
+      {modal.kind !== HeaderModalKind.Closed ? (
         <>
           <button
+            ref={dialogCloseButton}
             className="auth-modal-overlay"
             type="button"
             aria-label={t("header.closeDialogAriaLabel")}
             onClick={closeAuthModal}
           />
           <div
+            ref={dialog}
             className="form-panel auth-modal-panel auth-header-modal"
             role="dialog"
             aria-modal="true"
             aria-label={t("header.dialogAriaLabel")}
+            tabIndex={modal.kind === HeaderModalKind.EmailVerification ? -1 : undefined}
           >
-            {verificationPending ? (
-              <EmailVerificationPending languageTag={languageTag} />
+            {modal.kind === HeaderModalKind.EmailVerification ? (
+              <EmailVerificationPending languageTag={languageTag} expectedSessionToken={modal.sessionToken} />
             ) : (
               <AuthForm
                 title={t("dialogTitle")}
                 badgeIcon={<UserRound size={12} aria-hidden="true" />}
-                initialMode={initialAuthMode}
+                initialMode={modal.initialMode}
                 modeOrder={["login", "register"]}
                 notice={notice}
                 error={error}

@@ -14,9 +14,11 @@ import { useSessionOperation } from "@/shared/session/use-session-operation";
 import { transportErrorMessageKey } from "./transport-error";
 
 export function EmailVerificationPending({
-  languageTag
+  languageTag,
+  expectedSessionToken
 }: {
   languageTag: string;
+  expectedSessionToken: string;
 }) {
   const { begin: beginOperation } = useSessionOperation();
   const t = useTranslations("EmailVerification");
@@ -25,15 +27,16 @@ export function EmailVerificationPending({
   const [loading, setLoading] = useState(false);
 
   async function resend() {
+    if (loading) return;
+
     const operation = beginOperation();
     const sessionToken = operation.token;
-    setNotice("");
-    setError("");
-
-    if (!sessionToken) {
-      setError(t("errors.signInRequired"));
+    if (sessionToken !== expectedSessionToken) {
       return;
     }
+
+    setNotice("");
+    setError("");
 
     setLoading(true);
     try {
@@ -79,7 +82,7 @@ export function EmailVerificationPending({
       <button
         className="btn-secondary"
         type="button"
-        disabled={loading}
+        aria-disabled={loading}
         onClick={() => void resend()}
       >
         {loading ? t("pending.resending") : t("pending.resend")}
