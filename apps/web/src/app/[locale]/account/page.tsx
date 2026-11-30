@@ -1,6 +1,6 @@
 import type { Metadata } from "next";
 import { NextIntlClientProvider } from "next-intl";
-import { getMessages } from "next-intl/server";
+import { getMessages, getTranslations } from "next-intl/server";
 
 import { AccountClient } from "@/features/account";
 import { LANGUAGE_TAG_BY_ROUTE_LOCALE } from "@/generated/locales";
@@ -11,12 +11,17 @@ export async function generateMetadata(): Promise<Metadata> {
   return createLocalizedMetadata(await getCurrentRouteLocale(), "/account");
 }
 
-export default async function AccountPage({ searchParams }: { searchParams: Promise<{ purchase?: string | string[] }> }) {
+export default async function AccountPage({ searchParams }: {
+  searchParams: Promise<{ purchase?: string | string[]; purchaseUnavailable?: string | string[] }>;
+}) {
   const [messages, locale, query] = await Promise.all([
     getMessages(),
     getCurrentRouteLocale(),
     searchParams
   ]);
+  const purchaseNotice = query.purchaseUnavailable === "1"
+    ? (await getTranslations("Account"))("purchaseUnavailable")
+    : null;
 
   return (
     <NextIntlClientProvider
@@ -28,6 +33,9 @@ export default async function AccountPage({ searchParams }: { searchParams: Prom
         EmailVerification: messages.EmailVerification
       }}
     >
+      {purchaseNotice ? <div className="page-section catalog-purchase-notice">
+        <p className="notice" role="status">{purchaseNotice}</p>
+      </div> : null}
       <AccountClient languageTag={LANGUAGE_TAG_BY_ROUTE_LOCALE[locale]} initialPurchaseId={typeof query.purchase === "string" ? query.purchase : undefined} />
     </NextIntlClientProvider>
   );

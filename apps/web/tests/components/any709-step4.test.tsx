@@ -1,4 +1,5 @@
 import { act, cleanup, fireEvent, screen, waitFor } from "@testing-library/react";
+import type { ComponentProps } from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { ProductBilling } from "@/features/billing";
 import { ProductDetailContent } from "@/features/catalog/ProductDetailContent";
@@ -12,6 +13,13 @@ import { renderWithIntl } from "../setup/render-with-intl";
 const { mount, dispose } = vi.hoisted(() => ({ mount: vi.fn(), dispose: vi.fn() }));
 // Test-only SDK substitution; all Portal endpoint adapters/transport remain real.
 vi.mock("@/features/billing/official-widget-sdk", () => ({ mountOfficialWidget: mount }));
+const replace = vi.hoisted(() => vi.fn());
+vi.mock("@/i18n/navigation", () => ({
+  Link: ({ href, ...props }: ComponentProps<"a"> & { href: string }) => (
+    <a href={href.startsWith("/") ? `/ru${href}` : href} {...props} />
+  ),
+  useRouter: () => ({ replace })
+}));
 const messages = { Purchase: ru.Purchase, Billing: ru.Billing, CatalogPreview: ru.CatalogPreview };
 const fetcher = vi.fn<typeof fetch>();
 let owned: PurchaseIntentResponse | null;
@@ -96,6 +104,30 @@ it.each(["UNMAPPED", "OFFER_INCOMPLETE", "OFFER_UNSUPPORTED"] as const)(
   }
 );
 
+it("opens the localized account when the product requested after a paid denial is hidden", async () => {
+  catalog.mockResolvedValueOnce(json({ detail: { code: "catalog_product_not_found" } }, 404));
+  renderWithIntl(<ProductDetailContent productId="proposal_ai" redirectUnavailablePurchase>{null}</ProductDetailContent>, { locale: "ru", messages });
+
+  await waitFor(() => expect(replace).toHaveBeenCalledWith({
+    pathname: "/account",
+    query: { purchaseUnavailable: "1" }
+  }));
+  expect(catalog).toHaveBeenCalledTimes(1);
+  expect(confirm).not.toHaveBeenCalled();
+});
+
+it.each([
+  [404, false, { detail: { code: "catalog_product_not_found" } }, ru.CatalogPreview.notFound],
+  [503, true, { detail: { code: "catalog_unavailable" } }, ru.CatalogPreview.failed],
+  [200, true, { ...simulatedProduct, availability: "UNMAPPED", offer: null }, ru.CatalogPreview.unmapped],
+] as const)("keeps the existing catalog outcome for status %s from marked entry %s", async (status, marked, payload, message) => {
+  catalog.mockResolvedValueOnce(json(payload, status));
+  renderWithIntl(<ProductDetailContent productId="proposal_ai" redirectUnavailablePurchase={marked}>{null}</ProductDetailContent>, { locale: "ru", messages });
+
+  expect(await screen.findByText(message)).toBeVisible();
+  expect(replace).not.toHaveBeenCalled();
+});
+
 it("enables new Buy after the current offer loads", async () => {
   let resolve!: (response: Response) => void;
   catalog.mockImplementationOnce(() => new Promise<Response>((done) => { resolve = done; }));
@@ -124,6 +156,7 @@ async function accept() {
 }
 
 beforeEach(() => {
+  replace.mockClear();
   window.localStorage.clear();
   window.sessionStorage.clear();
   window.localStorage.setItem(sessionStorageKey, "synthetic-portal-session");
