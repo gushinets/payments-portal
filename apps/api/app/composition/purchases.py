@@ -46,7 +46,15 @@ from app.composition.purchase_inventory import collect_inventory
 from app.infrastructure.preflight import PreflightBudget, PreflightDeadlineExceeded
 from app.integrations.lbx._transport import customer_diagnostics
 from app.integrations.lbx.current_offer import current_billing_date
-from app.integrations.lbx.errors import LbxCreateNotSent, LbxError, LbxScopeMismatch
+from app.integrations.lbx.errors import (
+    LbxAttemptsExhausted,
+    LbxCreateNotSent,
+    LbxError,
+    LbxRateLimited,
+    LbxScopeMismatch,
+    LbxTimeout,
+    LbxUnavailable,
+)
 from app.integrations.lbx.financial import (
     NewAgreement,
     NewSubscription,
@@ -182,8 +190,21 @@ async def _prepare(
                     if kind == Kind.SUBSCRIPTION
                     else None,
                 )
-            except PurchaseInventoryIncomplete:
-                await run_in_threadpool(financial.financial_pending, factory, purchase, operation)
+            except (
+                PurchaseInventoryIncomplete,
+                LbxAttemptsExhausted,
+                LbxRateLimited,
+                LbxTimeout,
+                LbxUnavailable,
+                PreflightDeadlineExceeded,
+            ):
+                await run_in_threadpool(
+                    financial.financial_pending,
+                    factory,
+                    purchase,
+                    operation,
+                    failure_facts={"code": financial.PREPARATION_INCIDENT},
+                )
                 raise
             except (LbxScopeMismatch, PurchaseRefused) as error:
                 if isinstance(error, PurchaseRefused) and error.code == "purchase_not_prepared":

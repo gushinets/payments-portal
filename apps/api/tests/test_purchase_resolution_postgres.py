@@ -1,0 +1,831 @@
+"""Audited local resolution, transactional fences and ordinary replacement admission."""
+
+import json
+import copy
+import subprocess
+from datetime import UTC, date, datetime, timedelta
+from pathlib import Path
+from uuid import uuid4
+
+import httpx
+import pytest
+from alembic import command
+from sqlalchemy import select, text, update
+from sqlalchemy.engine import URL
+from sqlalchemy.orm import Session, sessionmaker
+from starlette.concurrency import run_in_threadpool
+
+from app.cli import billing_purchases
+from app.composition import purchase_resolution
+from app.composition.backend_consumers import initialize_backend_consumers
+from app.composition.purchases import advance_purchase
+from app.composition.reconciliation import reconcile_subscription
+from app.domains.billing import background_recovery, work
+from app.domains.billing.contracts import BillingRefused
+from app.domains.billing.financial_point import FinancialPoint, FinancialPointFact
+from app.domains.billing.operator_diagnostics import inspect_evidence
+from app.domains.billing.purchase_resolution_contracts import PurchaseResolutionRequest
+from app.domains.billing.reconciliation import claim_reconciliation, read_source_time
+from app.domains.billing.reconciliation_evidence import retain_canonical_point
+from app.domains.billing.work_contracts import WorkLane
+from app.domains.purchases import financial, service
+from app.domains.purchases.contracts import Purchase, PurchaseRefused
+from app.infrastructure.queries import billing_background, billing_work
+from app.integrations.lbx.errors import LbxUnavailable
+from app.integrations.lbx.financial import NewAgreement
+from app.models import (
+    AccessInvalidationOutbox,
+    BillingProductAccessScope,
+    BillingStateObservation,
+    BillingWorkItem,
+    BillingWorkKind as Work,
+    BillingWorkState,
+    ExternalBillingCustomer,
+    ExternalCreateOperationKind as Kind,
+    ExternalCreateOperationState as State,
+    ExternalSubscription,
+    ManualReviewCase,
+    PurchaseIntent,
+    PurchaseIntentState as Intent,
+    PurchasedAllowance,
+)
+from apps.api.tests.support.any709_step1 import step1_settings
+from apps.api.tests.factories.original_operation import original_proof
+from apps.api.tests.support.any709_step3 import PurchaseTransport
+from apps.api.tests.support.backend_consumers import backend_consumer
+from apps.api.tests.support.postgres import alembic_test_config
+from apps.api.tests.test_any709_step3_postgres import TOKEN, accept
+from apps.api.tests.test_billing_background_recovery_postgres import (
+    anyio_backend as anyio_backend,
+    background_scenario as background_scenario,
+    original,
+    synthetic_prepare,
+)
+from apps.api.tests.test_billing_worker_postgres import historical_link
+from apps.api.tests.test_paid_access_rebase_postgres import effective, run_inventory
+from apps.api.tests.test_paid_access_reconciliation_postgres import Scenario
+from scripts import repo
+
+pytestmark = [pytest.mark.postgres, pytest.mark.anyio]
+PRINCIPAL = "os-euid:1000"
+
+
+def request_for(
+    factory: sessionmaker[Session],
+    purchase: Purchase,
+    transport: PurchaseTransport,
+    *,
+    agreement: bool,
+    sub: bool,
+) -> PurchaseResolutionRequest:
+    inspect = inspect_evidence(factory, step1_settings(), purchase.user_id, purchase.id)["terminal_resolution"]
+    now = datetime.now(UTC)
+    timestamps = {
+        "point_read_at": (now - timedelta(microseconds=10)).isoformat(),
+        "provider_customer_id": "345",
+    }
+    agreement_op, sub_op = purchase.operations
+    evidence = {
+        "schema_version": "any821-purchase-evidence:v1",
+        "scope": inspect["scope"],
+        "drained_at": (now - timedelta(microseconds=100)).isoformat(),
+        "agreement": {"operation_id": str(agreement_op.id), "kind": "agreement", "outcome": "not_sent"},
+        "subscription": {"operation_id": str(sub_op.id), "kind": "subscription", "outcome": "not_sent"},
+    }
+    if agreement:
+        point = transport.agreements[0]
+        identity = str(point["agreement_id"])
+        evidence["agreement"].update(
+            **timestamps,
+            outcome="external_terminal",
+            provider_object_id=identity,
+            seller_id=21,
+            agreement_number=agreement_op.key,
+            is_offer=False,
+            create_date=point["create_date"],
+            close_date=now.date().isoformat(),
+            confirmation={
+                "confirmed_at": now.isoformat(),
+                "meaning": "closed_irreversibly",
+                "reference": "synthetic-agreement",
+            },
+            discovered_ids=[identity],
+        )
+    if sub:
+        point = transport.subscriptions[0]
+        identity = str(point["subscription_id"])
+        evidence["subscription"].update(
+            **timestamps,
+            outcome="external_terminal",
+            provider_object_id=identity,
+            agreement_id=str(point["agreement_id"]),
+            lifecycle="ended",
+            tariff_id=point["tariff_id"],
+            period_id=point["period_id"],
+            period_type=point["period_type"],
+            period_length=point["period_length"],
+            is_demo=False,
+            is_offer_agrm=False,
+            currency_symbol="RUB",
+            total_price="100",
+            service={
+                "tariff_service_id": 1001,
+                "multiplicator": "1",
+                "price": "100",
+                "periodic_service": 1,
+                "bulk_service": False,
+            },
+            confirmation={
+                "confirmed_at": now.isoformat(),
+                "meaning": "cannot_reactivate_or_bill",
+                "reference": "synthetic-subscription",
+            },
+            discovered_ids=[identity],
+        )
+    return PurchaseResolutionRequest(
+        user_id=purchase.user_id,
+        purchase_id=purchase.id,
+        expected_digest=inspect["expected_digest"],
+        reason="Test drained financial interruption",
+        reference="ANY-821-local-fixture",
+        evidence=evidence,
+    )
+
+
+def never_sent_after_attempt(factory: sessionmaker[Session], purchase: Purchase) -> Purchase:
+    agreement = purchase.operations[0]
+    request = NewAgreement(
+        user_id=345, organization_id=21, agreement_number=agreement.key, create_date=date(2026, 10, 27)
+    )
+    claimed = financial.claim_financial(
+        factory,
+        purchase,
+        agreement,
+        request.request_document(),
+        configuration=step1_settings(),
+        token=TOKEN,
+    )
+    financial.proven_not_sent(factory, purchase, claimed)
+    return service.read_purchase(factory, purchase.user_id, purchase.id)
+
+
+@pytest.mark.parametrize("mode", ["neither", "agreement", "both"])
+async def test_resolve_original_operations_via_local_launcher(
+    background_scenario: tuple,
+    postgres_session_factory: sessionmaker[Session],
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+    capsys: pytest.CaptureFixture[str],
+    mode: str,
+) -> None:
+    transport, sources, purchase = background_scenario
+    factory, config = postgres_session_factory, step1_settings()
+    if mode == "neither":
+        purchase = never_sent_after_attempt(factory, purchase)
+    elif mode == "agreement":
+        transport.fail_create = "/agreements"
+        purchase = await advance_purchase(sources, config, factory=factory, token=TOKEN, purchase_id=purchase.id)
+    else:
+        purchase = synthetic_prepare(factory, transport, purchase, uncertain=False)
+    request = request_for(factory, purchase, transport, agreement=mode != "neither", sub=mode == "both")
+    before = [original(factory, op.id) for op in purchase.operations]
+    evidence_file = tmp_path / "resolution.json"
+    evidence_file.write_text(request.evidence.model_dump_json())
+
+    def forbidden(*args: object, **kwargs: object) -> None:
+        pytest.fail("The local launcher initialized a provider client or attempted HTTP")
+
+    from app.core import database
+
+    monkeypatch.setattr(database, "SessionLocal", factory)
+    monkeypatch.setattr(billing_purchases, "source_resources", forbidden)
+    monkeypatch.setattr(httpx.AsyncClient, "send", forbidden)
+    monkeypatch.setattr(billing_purchases, "Settings", lambda: config)
+    monkeypatch.setattr(billing_purchases, "resolve_operator_principal", lambda: PRINCIPAL)
+
+    def launch(command: list[str], **kwargs: object) -> subprocess.CompletedProcess:
+        assert command[1:3] == ["-m", "app.cli.billing_purchases"]
+        return subprocess.CompletedProcess(command, billing_purchases.main(command[3:]))
+
+    monkeypatch.setattr(repo, "direct_api_environment", lambda: {})
+    monkeypatch.setattr(repo.subprocess, "run", launch)
+    argv = [
+        "billing-purchase",
+        "resolve-purchase",
+        "--evidence-file",
+        str(evidence_file),
+        "--user-id",
+        str(purchase.user_id),
+        "--purchase-id",
+        str(purchase.id),
+        "--expected-digest",
+        request.expected_digest,
+        "--reason",
+        request.reason,
+        "--reference",
+        request.reference,
+    ]
+    arguments = repo.build_parser().parse_args(argv)
+    with pytest.raises(SystemExit) as status:
+        await run_in_threadpool(arguments.func, arguments)
+    output = capsys.readouterr()
+    assert status.value.code == 0, output.err
+    result = json.loads(output.out)
+    assert result["operator_principal"] == PRINCIPAL
+    assert result["state"] == (
+        Intent.RESOLVED_NO_EXTERNAL_EFFECT if mode == "neither" else Intent.RESOLVED_EXTERNAL_TERMINAL
+    )
+    saved = service.read_purchase(factory, purchase.user_id, purchase.id)
+    assert not saved.held and saved.state == result["state"]
+    assert [original(factory, op.id) for op in saved.operations] == before
+    assert all(old.fence != new.fence for old, new in zip(purchase.operations, saved.operations, strict=True))
+    assert purchase_resolution.resolve_purchase(factory, config, request, PRINCIPAL).model_dump(mode="json") == {
+        key: value for key, value in result.items() if key != "operator_principal"
+    }
+    for changed, principal in (
+        (request.model_copy(update={"reference": "another reference"}), PRINCIPAL),
+        (request, "os-euid:1001"),
+    ):
+        with pytest.raises(PurchaseRefused, match="purchase_resolution_replay_mismatch"):
+            purchase_resolution.resolve_purchase(factory, config, changed, principal)
+
+
+@pytest.mark.parametrize("fault_owner", ["audit", "reducer"])
+async def test_resolution_rolls_back_after_real_flush(
+    background_scenario: tuple,
+    postgres_session_factory: sessionmaker[Session],
+    monkeypatch: pytest.MonkeyPatch,
+    fault_owner: str,
+) -> None:
+    transport, sources, purchase = background_scenario
+    factory = postgres_session_factory
+    purchase = synthetic_prepare(factory, transport, purchase, uncertain=False)
+    if fault_owner == "reducer":
+        transport.subscriptions[0].update(
+            state=2,
+            last_tariffication_period_start="2026-10-01",
+            last_tariffication_period_end="2026-10-31",
+        )
+        with factory() as db:
+            sub_id = db.scalar(select(ExternalSubscription.subscription_id))
+        await run_inventory(
+            Scenario(factory, step1_settings(paid_access_clock_skew_seconds=10), transport, sources, sub_id)
+        )
+        assert effective(factory)[1]["grants"]
+    request = request_for(factory, purchase, transport, agreement=True, sub=True)
+    original_save = purchase_resolution._save_audit
+    original_reduce = purchase_resolution.paid_access.reduce_paid_access
+
+    def fail_after_audit(*args: object) -> None:
+        original_save(*args)
+        raise RuntimeError("audit fault after flush")
+
+    def fail_after_reduce(db: Session, user_id: object, **kwargs: object) -> None:
+        original_reduce(db, user_id, **kwargs)
+        db.flush()
+        raise RuntimeError("reducer fault after flush")
+
+    before = inspect_evidence(factory, step1_settings(), purchase.user_id, purchase.id)
+    before_access = effective(factory)
+    if fault_owner == "audit":
+        monkeypatch.setattr(purchase_resolution, "_save_audit", fail_after_audit)
+    else:
+        monkeypatch.setattr(purchase_resolution.paid_access, "reduce_paid_access", fail_after_reduce)
+    with pytest.raises(RuntimeError, match="fault after flush"):
+        purchase_resolution.resolve_purchase(factory, step1_settings(), request, PRINCIPAL)
+    assert inspect_evidence(factory, step1_settings(), purchase.user_id, purchase.id) == before
+    assert effective(factory) == before_access
+    with factory() as db:
+        assert not db.scalars(
+            select(ManualReviewCase).where(ManualReviewCase.evidence_schema_version.like("any821-%"))
+        ).all()
+
+
+@pytest.mark.parametrize("kind", ["original_work", "shared_inventory", "source_lease"])
+async def test_resolution_refuses_running_work_and_live_leases(
+    background_scenario: tuple,
+    postgres_session_factory: sessionmaker[Session],
+    kind: str,
+) -> None:
+    transport, _, purchase = background_scenario
+    factory = postgres_session_factory
+    purchase = synthetic_prepare(factory, transport, purchase, uncertain=False)
+    request = request_for(factory, purchase, transport, agreement=True, sub=True)
+    with factory() as db:
+        if kind == "source_lease":
+            sub = db.scalar(select(ExternalSubscription))
+            sub.reconciliation_lease_owner = "test-active"
+            sub.reconciliation_lease_expires_at = datetime.now(UTC) + timedelta(minutes=1)
+        else:
+            if kind == "shared_inventory":
+                background_recovery.hint_inventory(db, db.get(ExternalBillingCustomer, purchase.customer_id))
+                db.flush()
+                selected = db.scalar(
+                    select(BillingWorkItem).where(BillingWorkItem.work_kind == Work.CUSTOMER_INVENTORY)
+                )
+            else:
+                selected = db.scalar(
+                    select(BillingWorkItem).where(
+                        BillingWorkItem.scope_reference == str(purchase.operations[0].id),
+                        BillingWorkItem.work_kind == Work.EXTERNAL_CREATE_RECOVERY,
+                    )
+                )
+            selected.work_state = BillingWorkState.RUNNING
+        db.commit()
+    with pytest.raises(PurchaseRefused, match="purchase_resolution_busy"):
+        purchase_resolution.resolve_purchase(factory, step1_settings(), request, PRINCIPAL)
+    assert service.read_purchase(factory, purchase.user_id, purchase.id).held
+
+
+@pytest.mark.parametrize("busy", ["reconciliation_work", "reconciliation_lease", "financial_work"])
+async def test_resolution_requires_other_products_for_the_customer_to_be_drained(
+    background_scenario: tuple,
+    postgres_session_factory: sessionmaker[Session],
+    busy: str,
+) -> None:
+    transport, _, purchase = background_scenario
+    factory, config = postgres_session_factory, step1_settings()
+    purchase = synthetic_prepare(factory, transport, purchase, uncertain=False)
+    sibling = historical_link(
+        factory, purchase, transport, "brief_decoder", 1, uncertain_subscription=busy == "financial_work"
+    )
+    assert (
+        sibling.customer_id == purchase.customer_id
+        and sibling.accepted.selection.product_id != purchase.accepted.selection.product_id
+    )
+    if busy == "financial_work":
+        reference = str(next(op.id for op in sibling.operations if op.kind == Kind.SUBSCRIPTION))
+        kind = Work.EXTERNAL_CREATE_RECOVERY
+    else:
+        with factory() as db:
+            sub_id = db.scalar(
+                select(ExternalSubscription.subscription_id).where(
+                    ExternalSubscription.purchase_intent_id == sibling.id
+                )
+            )
+            assert sub_id is not None
+        reference = str(sub_id)
+        kind = Work.SUBSCRIPTION_RECONCILIATION
+    claim = None
+    if busy == "reconciliation_lease":
+        claim_reconciliation(factory, config, sub_id, io_timeout_seconds=60)
+    else:
+        now = read_source_time(factory)
+        with factory() as db:
+            db.execute(update(BillingWorkItem).values(next_attempt_at=now + timedelta(days=1)))
+            job = db.scalar(
+                select(BillingWorkItem).where(
+                    BillingWorkItem.work_kind == kind,
+                    BillingWorkItem.scope_reference == reference,
+                )
+            )
+            assert job is not None
+            job.next_attempt_at = now - timedelta(seconds=1)
+            job.priority = 1
+            db.commit()
+        claim = work.claim_work(factory, config, WorkLane.URGENT)
+        assert claim is not None and (claim.kind, claim.reference) == (kind, reference)
+
+    request = request_for(factory, purchase, transport, agreement=True, sub=True)
+    before = inspect_evidence(factory, config, purchase.user_id, purchase.id)
+    sibling_before = inspect_evidence(factory, config, sibling.user_id, sibling.id)
+    with pytest.raises(PurchaseRefused, match="purchase_resolution_busy"):
+        purchase_resolution.resolve_purchase(factory, config, request, PRINCIPAL)
+    assert inspect_evidence(factory, config, purchase.user_id, purchase.id) == before
+    assert inspect_evidence(factory, config, sibling.user_id, sibling.id) == sibling_before
+    if claim:
+        with factory() as db:
+            assert work.verify_claim(db, claim) is not None
+
+
+@pytest.mark.parametrize("prior_failure", [False, True], ids=["first_bind", "successful_retry"])
+async def test_resolution_ignores_a_preparation_failure_after_successful_binding(
+    background_scenario: tuple,
+    postgres_session_factory: sessionmaker[Session],
+    prior_failure: bool,
+) -> None:
+    transport, _, purchase = background_scenario
+    factory, config = postgres_session_factory, step1_settings()
+    if prior_failure:
+        purchase = never_sent_after_attempt(factory, purchase)
+    operation = purchase.operations[0]
+    expected = NewAgreement(
+        user_id=345,
+        organization_id=21,
+        agreement_number=operation.key,
+        create_date=date(2026, 10, 27),
+    )
+    claimed = financial.claim_financial(
+        factory,
+        purchase,
+        operation,
+        expected.request_document(),
+        configuration=config,
+        token=TOKEN,
+    )
+    assert claimed.may_send
+    transport.agreements.append({**expected.request_document(), "agreement_id": 456})
+    current = service.read_purchase(factory, purchase.user_id, purchase.id)
+    assert financial.bind_financial(
+        factory,
+        current,
+        claimed,
+        456,
+        proof=original_proof(factory, current, claimed, transport),
+    )
+    current = service.read_purchase(factory, purchase.user_id, purchase.id)
+    assert current.state == Intent.PREPARING
+    assert tuple(op.state for op in current.operations) == (State.BOUND, State.PENDING)
+    before = inspect_evidence(factory, config, current.user_id, current.id)
+    assert before["terminal_resolution"]["operations"][0]["last_failure_code"] == (
+        "lbx_create_not_sent" if prior_failure else None
+    )
+    request = request_for(factory, current, transport, agreement=True, sub=False)
+    with pytest.raises(PurchaseRefused, match="purchase_resolution_ineligible"):
+        purchase_resolution.resolve_purchase(factory, config, request, PRINCIPAL)
+    assert inspect_evidence(factory, config, current.user_id, current.id) == before
+
+
+async def test_resolution_refuses_old_confirmation_after_incomplete_tariff(
+    background_scenario: tuple,
+    postgres_session_factory: sessionmaker[Session],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    transport, sources, purchase = background_scenario
+    factory, config = postgres_session_factory, step1_settings()
+    purchase = synthetic_prepare(factory, transport, purchase, uncertain=False)
+    request = request_for(factory, purchase, transport, agreement=True, sub=True)
+    with factory() as db:
+        sub_id = db.scalar(select(ExternalSubscription.subscription_id))
+    transport.subscriptions[0].update(
+        state=2, last_tariffication_period_start="2026-10-01", last_tariffication_period_end="2026-10-31"
+    )
+
+    async def unavailable(**kwargs: object) -> None:
+        raise LbxUnavailable()
+
+    client = sources.require_lbx()
+    monkeypatch.setattr(client, "get_tariff", unavailable)
+    await reconcile_subscription(client, sources.billing, config, factory=factory, subscription_id=sub_id)
+    inspected = inspect_evidence(factory, config, purchase.user_id, purchase.id)["terminal_resolution"]
+    point = inspected["subscription"]["latest_live_point"]
+    assert point["provider_object_id"] == "567"
+    assert datetime.fromisoformat(point["point_read_at"]) >= request.evidence.subscription.confirmation.confirmed_at
+    request = request.model_copy(update={"expected_digest": inspected["expected_digest"]})
+    with pytest.raises(PurchaseRefused, match="purchase_resolution_terminal_confirmation_stale"):
+        purchase_resolution.resolve_purchase(factory, config, request, PRINCIPAL)
+    assert service.read_purchase(factory, purchase.user_id, purchase.id).held
+
+
+@pytest.mark.parametrize(
+    "change",
+    [
+        "healthy",
+        "digest",
+        "customer_id",
+        "account_id",
+        "user_id",
+        "purchase_id",
+        "product_id",
+        "operation_id",
+        "provider_customer_id",
+        "future",
+        "identities",
+        "not_sent",
+        "live",
+        "unrelated",
+    ],
+)
+async def test_resolution_requires_exact_eligible_and_current_evidence(
+    background_scenario: tuple,
+    postgres_session_factory: sessionmaker[Session],
+    change: str,
+) -> None:
+    transport, _, purchase = background_scenario
+    factory, config = postgres_session_factory, step1_settings()
+    if change != "healthy":
+        purchase = synthetic_prepare(factory, transport, purchase, uncertain=True)
+    if change == "unrelated":
+        with factory() as db:
+            db.add(
+                ManualReviewCase(
+                    reason_code="unrelated",
+                    scope_kind="purchase_intent",
+                    scope_reference=str(purchase.id),
+                    evidence_schema_version="test-review:v1",
+                    evidence_document={},
+                    case_state="open",
+                )
+            )
+            db.commit()
+    request = request_for(
+        factory, purchase, transport, agreement=change != "healthy", sub=change not in {"healthy", "not_sent"}
+    )
+    data = request.model_dump(mode="json")
+    evidence = data["evidence"]
+    expected = {
+        "healthy": "purchase_resolution_ineligible",
+        "digest": "purchase_resolution_stale",
+        "future": "purchase_resolution_evidence_time_invalid",
+        "identities": "purchase_resolution_identity_conflict",
+        "not_sent": "purchase_resolution_not_sent_unproven",
+        "unrelated": "purchase_resolution_unrelated_review",
+    }
+    if change == "digest":
+        data["expected_digest"] = "sha256:" + "0" * 64
+    elif change in {"customer_id", "account_id", "user_id", "purchase_id", "product_id"}:
+        evidence["scope"][change] = str(uuid4())
+        expected[change] = "purchase_resolution_scope_mismatch"
+    elif change in {"operation_id", "provider_customer_id"}:
+        evidence["subscription"][change] = str(uuid4()) if change == "operation_id" else "346"
+        expected[change] = "purchase_resolution_scope_mismatch"
+    elif change == "future":
+        evidence["subscription"]["confirmation"]["confirmed_at"] = (
+            datetime.now(UTC) + timedelta(minutes=1)
+        ).isoformat()
+    elif change == "identities":
+        evidence["subscription"]["discovered_ids"].append("890")
+    elif change == "live":
+        from pydantic import ValidationError
+
+        evidence["subscription"]["lifecycle"] = "active"
+        with pytest.raises(ValidationError):
+            PurchaseResolutionRequest.model_validate(data)
+        return
+    before = inspect_evidence(factory, config, purchase.user_id, purchase.id)
+    with pytest.raises(PurchaseRefused, match=expected[change]):
+        purchase_resolution.resolve_purchase(factory, config, PurchaseResolutionRequest.model_validate(data), PRINCIPAL)
+    assert inspect_evidence(factory, config, purchase.user_id, purchase.id) == before
+
+
+async def test_resolved_unbound_id_refuses_first_binding_for_a_new_purchase(
+    background_scenario: tuple,
+    postgres_session_factory: sessionmaker[Session],
+) -> None:
+    transport, sources, purchase = background_scenario
+    factory, config = postgres_session_factory, step1_settings()
+    transport.fail_create = "/agreements"
+    purchase = await advance_purchase(sources, config, factory=factory, token=TOKEN, purchase_id=purchase.id)
+    assert purchase.operations[0].bound_id is None
+    request = request_for(factory, purchase, transport, agreement=True, sub=False)
+    purchase_resolution.resolve_purchase(factory, config, request, PRINCIPAL)
+    with factory() as db:
+        for item in db.scalars(
+            select(BillingWorkItem).where(BillingWorkItem.scope_reference == str(purchase.operations[0].id))
+        ):
+            db.delete(item)
+        db.commit()
+        assert purchase.operations[0].id not in {
+            op.create_operation_id
+            for op in billing_background.missing_operations(db, config, account=purchase.account_id)
+        }
+    assert not background_recovery._repair_operation(factory, config, purchase.operations[0].id)
+    new = await accept(sources, factory, key="different-after-unbound-retirement")
+    op = new.operations[0]
+    frozen = NewAgreement(user_id=345, organization_id=21, agreement_number=op.key, create_date=date(2026, 10, 27))
+    claimed = financial.claim_financial(
+        factory,
+        new,
+        op,
+        frozen.request_document(),
+        configuration=config,
+        token=TOKEN,
+    )
+    snapshot = service.read_purchase(factory, new.user_id, new.id)
+    proof = original_proof(factory, snapshot, claimed, transport)
+    with pytest.raises(PurchaseRefused, match="purchase_financial_object_retired"):
+        financial.bind_financial(factory, snapshot, claimed, 456, proof=proof)
+    assert service.read_purchase(factory, new.user_id, new.id).operations[0].bound_id is None
+    assert financial.bind_financial(factory, snapshot, claimed, 457, proof=proof)
+
+
+async def test_resolution_accepts_two_never_sent_operations_after_real_read_failure(
+    background_scenario: tuple,
+    postgres_session_factory: sessionmaker[Session],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    transport, sources, purchase = background_scenario
+    factory, config = postgres_session_factory, step1_settings()
+
+    async def unavailable(**kwargs: object) -> None:
+        raise LbxUnavailable()
+
+    monkeypatch.setattr(sources.require_lbx(), "discover_agreements", unavailable)
+    start = len(transport.requests)
+    with pytest.raises(LbxUnavailable):
+        await advance_purchase(sources, config, factory=factory, token=TOKEN, purchase_id=purchase.id)
+    assert all(item.method == "GET" for item in transport.requests[start:])
+    saved = service.read_purchase(factory, purchase.user_id, purchase.id)
+    assert saved.state == Intent.AWAITING_EXTERNAL_RESULT
+    assert all(op.state == "pending" and op.bound_id is None for op in saved.operations)
+    request = request_for(factory, saved, transport, agreement=False, sub=False)
+    result = purchase_resolution.resolve_purchase(factory, config, request, PRINCIPAL)
+    assert result.state == Intent.RESOLVED_NO_EXTERNAL_EFFECT
+    assert not service.read_purchase(factory, saved.user_id, saved.id).held
+
+
+async def test_resolution_retires_only_owned_primary_and_replacement_gets_first_access(
+    background_scenario: tuple,
+    postgres_session_factory: sessionmaker[Session],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    transport, sources, purchase = background_scenario
+    factory = postgres_session_factory
+    config = step1_settings(paid_access_clock_skew_seconds=10, backend_consumers=(backend_consumer(),))
+    initialize_backend_consumers(config, factory)
+    purchase = synthetic_prepare(factory, transport, purchase, uncertain=False)
+    unrelated = historical_link(factory, purchase, transport, "brief_decoder", 1)
+    for point in transport.subscriptions:
+        point.update(state=2, last_tariffication_period_start="2026-10-01", last_tariffication_period_end="2026-10-31")
+    with factory() as db:
+        sub = db.scalar(select(ExternalSubscription).where(ExternalSubscription.purchase_intent_id == purchase.id))
+        sub_id = sub.subscription_id
+    await run_inventory(Scenario(factory, config, transport, sources, sub_id))
+    revision, access = effective(factory)
+    assert {item["product_id"] for item in access["grants"]} == {
+        purchase.accepted.selection.product_id,
+        "brief_decoder",
+    }
+    old_claim = claim_reconciliation(factory, config, sub_id, io_timeout_seconds=10)
+    old_point_at = read_source_time(factory)
+    with factory() as db:
+        db.get(ExternalSubscription, sub_id).reconciliation_lease_expires_at = old_point_at - timedelta(seconds=1)
+        db.commit()
+    request = request_for(factory, purchase, transport, agreement=True, sub=True)
+
+    with factory() as db:
+        sub = db.get(ExternalSubscription, sub_id)
+        fence = sub.reconciliation_fencing_token
+        allowance_ids = set(db.scalars(select(PurchasedAllowance.allowance_id)))
+        shared = db.scalar(select(BillingWorkItem).where(BillingWorkItem.work_kind == Work.CUSTOMER_INVENTORY))
+        shared_version = (shared.work_item_id, shared.enqueue_generation, shared.work_state)
+    result = purchase_resolution.resolve_purchase(factory, config, request, PRINCIPAL)
+    assert result.retired_primary_subscription_id == sub_id
+    updated, access = effective(factory)
+    assert updated == result.access_revision and updated > revision
+    assert {item["product_id"] for item in access["grants"]} == {"brief_decoder"}
+    assert service.read_purchase(factory, unrelated.user_id, unrelated.id).held
+    with pytest.raises(BillingRefused, match="purchase_scope_released"):
+        retain_canonical_point(
+            factory,
+            old_claim,
+            old_point_at,
+            FinancialPoint(
+                kind=Kind.SUBSCRIPTION,
+                provider_object_id="567",
+                fact=FinancialPointFact.SUBSCRIPTION_NON_ENDED,
+                point_read_at=old_point_at,
+            ),
+        )
+
+    with factory() as db:
+        sub = db.get(ExternalSubscription, sub_id)
+        assert sub.lifecycle_status == "active" and sub.reconciliation_fencing_token == fence + 1
+        assert set(db.scalars(select(PurchasedAllowance.allowance_id))) == allowance_ids
+        scope = db.scalar(
+            select(BillingProductAccessScope).where(
+                BillingProductAccessScope.product_id == purchase.accepted.selection.product_id
+            )
+        )
+        assert scope.primary_subscription_id is None and scope.primary_retired_at is not None
+        shared = db.get(BillingWorkItem, shared_version[0])
+        assert (shared.work_item_id, shared.enqueue_generation, shared.work_state) == shared_version
+        assert updated in set(db.scalars(select(AccessInvalidationOutbox.pending_revision)))
+        cause = db.scalar(
+            select(BillingStateObservation).where(
+                BillingStateObservation.subscription_id == sub_id,
+                BillingStateObservation.result_classification == "original_purchase_resolved",
+            )
+        )
+        assert cause.resulting_access_revision == updated
+        assert cause.evidence_document["review_case_id"] == str(result.review_case_id)
+        original_work = list(
+            db.scalars(
+                select(BillingWorkItem).where(
+                    BillingWorkItem.scope_reference.in_([str(sub_id), *(str(op.id) for op in purchase.operations)])
+                )
+            )
+        )
+        assert original_work and all(item.work_state == BillingWorkState.COMPLETED for item in original_work)
+        for item in original_work:
+            db.delete(item)
+        db.commit()
+    assert not any(background_recovery._repair_operation(factory, config, op.id) for op in purchase.operations)
+    work.enroll_batch(factory, config)
+    with factory() as db:
+        assert all(
+            sub.subscription_id != sub_id
+            for sub in billing_work.missing_subscriptions(
+                db,
+                purchase.account_id,
+                config.instance_tenant_id,
+                config.instance_region,
+                100,
+            )
+        )
+        assert all(
+            op.purchase_intent_id != purchase.id
+            for op in billing_background.missing_operations(
+                db,
+                config,
+                account=purchase.account_id,
+            )
+        )
+        assert db.scalar(select(BillingWorkItem).where(BillingWorkItem.scope_reference == str(sub_id))) is None
+
+    # The provider fixture has ended; the old durable projection still says ACTIVE.
+    transport.subscriptions[0]["state"] = 3
+    transport.agreements[0]["close_date"] = datetime.now(UTC).date().isoformat()
+    current_offer = copy.deepcopy(transport.offer)
+    current_offer.tariff_id = 702
+    current_offer.bodies = {
+        name: body.replace(b'"tariff_id":701', b'"tariff_id":702') for name, body in current_offer.bodies.items()
+    }
+    respond = transport.offer.respond
+
+    def both_tariffs(request: httpx.Request) -> httpx.Response:
+        if "/tariffs/702" in request.url.path:
+            return current_offer.respond(request)
+        return respond(request)
+
+    monkeypatch.setattr(transport.offer, "respond", both_tariffs)
+    replacement = await accept(sources, factory, key="replacement-original")
+    replacement = await advance_purchase(sources, config, factory=factory, token=TOKEN, purchase_id=replacement.id)
+    assert replacement.state == Intent.LINKED
+    new_operation_ids = [op.bound_id for op in replacement.operations]
+    assert all(identity is not None for identity in new_operation_ids)
+    assert set(new_operation_ids).isdisjoint(op.bound_id for op in purchase.operations)
+    transport.subscriptions[-1].update(
+        state=2, last_tariffication_period_start="2026-10-01", last_tariffication_period_end="2026-10-31"
+    )
+    with factory() as db:
+        replacement_sub_id = db.scalar(
+            select(ExternalSubscription.subscription_id).where(
+                ExternalSubscription.purchase_intent_id == replacement.id
+            )
+        )
+        # Simulate a historical row with no exact audit: its ACTIVE projection must still compete.
+        audit = db.get(ManualReviewCase, result.review_case_id)
+        audit_schema = audit.evidence_schema_version
+        audit.evidence_schema_version = "historical-fixture:v1"
+        db.commit()
+    await run_inventory(Scenario(factory, config, transport, sources, replacement_sub_id))
+    assert {item["product_id"] for item in effective(factory)[1]["grants"]} == {"brief_decoder"}
+    with factory() as db:
+        db.get(ManualReviewCase, result.review_case_id).evidence_schema_version = audit_schema
+        db.commit()
+    await run_inventory(Scenario(factory, config, transport, sources, replacement_sub_id))
+    with factory() as db:
+        assert db.get(ExternalSubscription, sub_id).lifecycle_status == "active"
+        scope = db.scalar(
+            select(BillingProductAccessScope).where(
+                BillingProductAccessScope.product_id == replacement.accepted.selection.product_id
+            )
+        )
+        assert scope.primary_subscription_id == replacement_sub_id
+    assert {item["product_id"] for item in effective(factory)[1]["grants"]} == {
+        replacement.accepted.selection.product_id,
+        unrelated.accepted.selection.product_id,
+    }
+    assert purchase_resolution.resolve_purchase(factory, config, request, PRINCIPAL) == result
+    assert service.read_purchase(factory, replacement.user_id, replacement.id).held
+
+
+async def test_purchase_resolution_migration_preserves_history_and_guards_downgrade(
+    background_scenario: tuple,
+    postgres_session_factory: sessionmaker[Session],
+    database_test_url: URL,
+) -> None:
+    transport, _, purchase = background_scenario
+    factory = postgres_session_factory
+    purchase = synthetic_prepare(factory, transport, purchase, uncertain=False)
+    with alembic_test_config(database_test_url) as config:
+        command.downgrade(config, "20261123_0014")
+        with factory() as db:
+            db.get(PurchaseIntent, purchase.id).state = Intent.RESOLVED_NO_EXTERNAL_EFFECT
+            db.commit()
+        command.upgrade(config, "20261130_0015")
+        command.downgrade(config, "20261123_0014")
+        command.upgrade(config, "20261130_0015")
+        with factory() as db:
+            row = db.get(PurchaseIntent, purchase.id)
+            assert row.state == Intent.RESOLVED_NO_EXTERNAL_EFFECT
+            row.state = Intent.LINKED
+            db.commit()
+        before = [original(factory, op.id) for op in purchase.operations]
+        request = request_for(factory, purchase, transport, agreement=True, sub=True)
+        result = purchase_resolution.resolve_purchase(factory, step1_settings(), request, PRINCIPAL)
+        with pytest.raises(RuntimeError, match="Audited original-object history"):
+            command.downgrade(config, "20261123_0014")
+        with factory() as db:
+            assert db.scalar(text("SELECT version_num FROM alembic_version")) == "20261130_0015"
+        assert [original(factory, op.id) for op in purchase.operations] == before
+        assert purchase_resolution.resolve_purchase(factory, step1_settings(), request, PRINCIPAL) == result
+        # An incompatible audit prevents downgrade even when all purchase state values are old.
+        with factory() as db:
+            db.get(PurchaseIntent, purchase.id).state = Intent.RESOLVED_NO_EXTERNAL_EFFECT
+            db.commit()
+        with pytest.raises(RuntimeError, match="Audited original-object history"):
+            command.downgrade(config, "20261123_0014")
+        with factory() as db:
+            assert db.scalar(text("SELECT version_num FROM alembic_version")) == "20261130_0015"

@@ -3,6 +3,7 @@
 from uuid import UUID
 
 from sqlalchemy import Text, and_, cast, or_, select
+from sqlalchemy.engine import ScalarResult
 from sqlalchemy.orm import Session
 
 from app.models import (
@@ -106,4 +107,31 @@ def work(db: Session, references: tuple[str, ...]) -> list[BillingWorkItem]:
             .order_by(BillingWorkItem.work_item_id)
             .limit(101)
         )
+    )
+
+
+def exact_cases(db: Session, scope_kind: str, reference: str, schema: str) -> list[ManualReviewCase]:
+    return list(
+        db.scalars(
+            select(ManualReviewCase)
+            .where(
+                ManualReviewCase.scope_kind == scope_kind,
+                ManualReviewCase.scope_reference == reference,
+                ManualReviewCase.evidence_schema_version == schema,
+            )
+            .limit(2)
+        )
+    )
+
+
+def resolution_observations(
+    db: Session, subscription_id: UUID, schemas: tuple[str, ...]
+) -> ScalarResult[BillingStateObservation]:
+    return db.scalars(
+        select(BillingStateObservation)
+        .where(
+            BillingStateObservation.subscription_id == subscription_id,
+            BillingStateObservation.evidence_schema_version.in_(schemas),
+        )
+        .execution_options(yield_per=100)
     )
