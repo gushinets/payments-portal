@@ -43,6 +43,21 @@ def _compatible_instance_end(value: str | None, cutoff: datetime) -> bool:
     return value in EMPTY_CALENDAR or normalize_access_end(value) == cutoff
 
 
+def _parse_calendar_value(value: str) -> date | datetime:
+    return date.fromisoformat(value) if len(value) == 10 else datetime.fromisoformat(value)
+
+
+def _same_subscription_start(current: str | None, previous: str | None) -> bool:
+    if current == previous:
+        return True
+    if current is None or previous is None or current in EMPTY_CALENDAR or previous in EMPTY_CALENDAR:
+        return False
+    try:
+        return _parse_calendar_value(current) == _parse_calendar_value(previous)
+    except ValueError:
+        return False
+
+
 def preserve_reencoded_close(
     proof: SubscriptionProof, period: CommercialPeriod, latest: BillingStateObservation | None
 ) -> SubscriptionProof:
@@ -74,7 +89,9 @@ def preserve_reencoded_close(
         or previous.calendar.subscription_end_date != cutoff
         or not _compatible_instance_end(previous.calendar.subscription_instance_end_date, cutoff)
         or (proof.cycle or normalize_calendar(calendar, period)) != cycle
-        or calendar.get("subscription_start_date") != previous.calendar.subscription_start_date
+        or not _same_subscription_start(
+            calendar.get("subscription_start_date"), previous.calendar.subscription_start_date
+        )
     ):
         return proof
     close_day = previous.preserved_close_day or previous.calendar.subscription_end_date.date()
@@ -128,7 +145,7 @@ def normalize_calendar(calendar: dict[str, str | None], period: CommercialPeriod
         return None
     try:
         if len(start) == 10 and len(end) == 10 and anchor not in EMPTY_CALENDAR:
-            parsed_anchor = date.fromisoformat(anchor) if len(anchor) == 10 else datetime.fromisoformat(anchor)
+            parsed_anchor = _parse_calendar_value(anchor)
             calendar_anchor = monthly_instance_start_date(parsed_anchor, period)
             if calendar_anchor is not None:
                 # Epoch is missing evidence, including equivalent midnight spellings.

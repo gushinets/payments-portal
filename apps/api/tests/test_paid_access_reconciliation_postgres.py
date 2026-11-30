@@ -325,15 +325,17 @@ async def test_monthly_date_cycle_keeps_allowance_with_optional_or_equivalent_in
 
 
 @pytest.mark.parametrize(
-    ("issued", "missing_instance_end", "reencode_instance_start"),
+    ("issued", "missing_instance_end", "reencode_instance_start", "reencode_subscription_start"),
     [
-        pytest.param(True, None, False, id="both-present-first-day-preserve"),
-        pytest.param(False, None, False, id="both-present-last-day-no-issuance"),
-        pytest.param(True, "current", False, id="current-first-day-preserve"),
-        pytest.param(False, "current", False, id="current-last-day-no-issuance"),
-        pytest.param(True, "previous", False, id="previous-first-day-preserve"),
-        pytest.param(False, "previous", False, id="previous-last-day-no-issuance"),
-        pytest.param(True, "current", True, id="equivalent-instance-start-space-to-t"),
+        pytest.param(True, None, False, False, id="both-present-first-day-preserve"),
+        pytest.param(False, None, False, False, id="both-present-last-day-no-issuance"),
+        pytest.param(True, "current", False, False, id="current-first-day-preserve"),
+        pytest.param(False, "current", False, False, id="current-last-day-no-issuance"),
+        pytest.param(True, "previous", False, False, id="previous-first-day-preserve"),
+        pytest.param(False, "previous", False, False, id="previous-last-day-no-issuance"),
+        pytest.param(True, "current", True, False, id="equivalent-instance-start-space-to-t"),
+        pytest.param(True, None, True, True, id="equivalent-subscription-start-first-day-preserve"),
+        pytest.param(False, None, False, True, id="equivalent-subscription-start-last-day-no-issuance"),
     ],
 )
 async def test_reencoded_close_preserves_calendar_allowance_decision(
@@ -342,6 +344,7 @@ async def test_reencoded_close_preserves_calendar_allowance_decision(
     issued: bool,
     missing_instance_end: str | None,
     reencode_instance_start: bool,
+    reencode_subscription_start: bool,
 ) -> None:
     scenario = paid_source
     factory = scenario.factory
@@ -356,10 +359,14 @@ async def test_reencoded_close_preserves_calendar_allowance_decision(
     monkeypatch.setattr(billing_reconciliation, "database_now", lambda db: now)
     monkeypatch.setattr(paid_read, "database_now", lambda db: now)
     point = scenario.transport.subscriptions[0]
-    raw_start = f"{year}-11-26 00:00:00" if issued else f"{year}-11-26"
+    instance_start = f"{year}-11-26 00:00:00" if issued else f"{year}-11-26"
+    subscription_start = instance_start
+    if reencode_subscription_start and not issued:
+        # A zoned start before the cycle still passes ordinary calendar validation on the last-day reread.
+        subscription_start = f"{year}-11-25 23:00:00+03:00"
     point.update(
-        subscription_start_date=raw_start,
-        subscription_instance_start_date=raw_start,
+        subscription_start_date=subscription_start,
+        subscription_instance_start_date=instance_start,
         last_tariffication_period_start=f"{year}-11-26",
         last_tariffication_period_end=f"{year}-12-25",
     )
@@ -390,18 +397,22 @@ async def test_reencoded_close_preserves_calendar_allowance_decision(
     if missing_instance_end == "current":
         point.pop("subscription_instance_end_date")
     if reencode_instance_start:
-        point["subscription_instance_start_date"] = raw_start.replace(" ", "T")
+        point["subscription_instance_start_date"] = instance_start.replace(" ", "T")
+    if reencode_subscription_start:
+        point["subscription_start_date"] = subscription_start.replace(" ", "T")
     for _ in range(2):
         now += timedelta(minutes=1)
         result = await reconcile(scenario)
         after = paid_read.read_access_snapshot(factory, scenario.config, user_id, consumer)
         assert result.proof.access_end_at == first.proof.access_end_at == close_at
         assert result.proof.calendar["subscription_end_date"] == reencoded_end
+        assert result.proof.calendar["subscription_start_date"] == point["subscription_start_date"]
         assert result.proof.calendar["subscription_instance_start_date"] == point["subscription_instance_start_date"]
         assert after.document.grants == before.document.grants
         assert after.document.allowances == before.document.allowances
         assert persisted(factory)[4] == allowance_ids
         assert after.revision == before.revision
+        assert result.proof.existing_allowance_only
 
     if not issued:
         new_end = f"{year}-12-26T00:30:00+03:00"
@@ -409,6 +420,61 @@ async def test_reencoded_close_preserves_calendar_allowance_decision(
         result = await reconcile(scenario)
         after = paid_read.read_access_snapshot(factory, scenario.config, user_id, consumer)
         assert result.proof.access_end_at == datetime.fromisoformat(new_end)
+        (new_allowance,) = after.document.allowances
+        assert persisted(factory)[4] == (UUID(new_allowance.allowance_id),)
+
+
+@pytest.mark.parametrize("issued", [True, False], ids=["issued-first-day", "unissued-last-day"])
+async def test_reencoded_close_does_not_reuse_allowance_decision_after_subscription_start_changes(
+    paid_source: Scenario, monkeypatch: pytest.MonkeyPatch, issued: bool
+) -> None:
+    scenario = paid_source
+    factory = scenario.factory
+    year = datetime.now(UTC).year + 1
+    original_end = f"{year}-11-26T01:00:00+03:00" if issued else f"{year}-12-25T23:30:00+03:00"
+    reencoded_end = f"{year}-11-25T22:00:00Z" if issued else f"{year}-12-26T00:30:00+04:00"
+    cutoff = datetime.fromisoformat(original_end)
+    now = cutoff - timedelta(minutes=30)
+    monkeypatch.setattr(billing_reconciliation, "database_now", lambda db: now)
+    monkeypatch.setattr(paid_read, "database_now", lambda db: now)
+    point = scenario.transport.subscriptions[0]
+    point.update(
+        subscription_start_date=f"{year}-11-25T20:00:00Z",
+        subscription_instance_start_date=f"{year}-11-26",
+        last_tariffication_period_start=f"{year}-11-26",
+        last_tariffication_period_end=f"{year}-12-25",
+    )
+    with factory() as db:
+        user_id = db.get(ExternalSubscription, scenario.subscription_id).user_id
+    consumer = backend_consumer()
+    if issued:
+        await reconcile(scenario)
+
+    point.update(subscription_end_date=original_end, subscription_instance_end_date=original_end)
+    first = await reconcile(scenario)
+    before = paid_read.read_access_snapshot(factory, scenario.config, user_id, consumer)
+    allowance_ids = persisted(factory)[4]
+    assert first.proof.calendar_complete and first.proof.existing_allowance_only
+    assert len(before.document.allowances) == len(allowance_ids) == int(issued)
+
+    # Shift the subscription start by a day and re-encode the same cutoff across midnight.
+    point.update(
+        subscription_start_date=f"{year}-11-24T20:00:00Z",
+        subscription_end_date=reencoded_end,
+        subscription_instance_end_date=reencoded_end,
+    )
+    now += timedelta(minutes=1)
+    second = await reconcile(scenario)
+    after = paid_read.read_access_snapshot(factory, scenario.config, user_id, consumer)
+    assert second.proof.access_end_at == first.proof.access_end_at == cutoff
+    assert not second.proof.existing_allowance_only
+    assert after.document.grants == before.document.grants
+    assert after.revision > before.revision
+    if issued:
+        assert not second.proof.calendar_complete and not after.document.allowances
+        assert persisted(factory)[4] == allowance_ids
+    else:
+        assert second.proof.calendar_complete and second.proof.cycle == first.proof.cycle
         (new_allowance,) = after.document.allowances
         assert persisted(factory)[4] == (UUID(new_allowance.allowance_id),)
 
