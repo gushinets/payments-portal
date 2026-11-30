@@ -2,7 +2,7 @@
 
 from collections.abc import AsyncIterator
 from dataclasses import dataclass
-from datetime import UTC, datetime, timedelta
+from datetime import UTC, date, datetime, timedelta
 from uuid import UUID
 
 import httpx
@@ -185,7 +185,7 @@ async def test_paid_writer_first_noop_empty_and_same_cycle_recovery(paid_source:
 
 
 @pytest.mark.parametrize("close_day", ["11-26", "11-27", "12-25"])
-@pytest.mark.parametrize("closure", ["date", "local_time", "offset", "blocked"])
+@pytest.mark.parametrize("closure", ["date", "local_time", "offset", "blocked", "timestamp_cycle"])
 async def test_scheduled_monthly_close_preserves_issued_allowance(
     paid_source: Scenario, monkeypatch: pytest.MonkeyPatch, closure: str, close_day: str
 ) -> None:
@@ -197,11 +197,16 @@ async def test_scheduled_monthly_close_preserves_issued_allowance(
     monkeypatch.setattr(billing_reconciliation, "database_now", lambda db: now)
     monkeypatch.setattr(paid_read, "database_now", lambda db: now)
     point = scenario.transport.subscriptions[0]
+    timestamp_cycle = closure == "timestamp_cycle"
+    zoned_close = closure in {"offset", "timestamp_cycle"}
+    cycle_start = f"{year}-11-26T00:00:00+03:00" if timestamp_cycle else f"{year}-11-26"
+    cycle_end = f"{year}-12-26T00:00:00+03:00" if timestamp_cycle else f"{year}-12-25"
+    instance_start = cycle_start if timestamp_cycle else f"{year}-11-26 00:00:00"
     point.update(
-        subscription_start_date=f"{year}-11-26 00:00:00",
-        subscription_instance_start_date=f"{year}-11-26 00:00:00",
-        last_tariffication_period_start=f"{year}-11-26",
-        last_tariffication_period_end=f"{year}-12-25",
+        subscription_start_date=instance_start,
+        subscription_instance_start_date=instance_start,
+        last_tariffication_period_start=cycle_start,
+        last_tariffication_period_end=cycle_end,
     )
     with factory() as db:
         user_id = db.get(ExternalSubscription, scenario.subscription_id).user_id
@@ -213,11 +218,12 @@ async def test_scheduled_monthly_close_preserves_issued_allowance(
 
     if closure == "date":
         raw_end = close_at.date().isoformat()
-    elif closure == "offset":
+    elif zoned_close:
         raw_end = close_at.isoformat()
     else:
         raw_end = close_at.replace(tzinfo=None).isoformat(" ")
-    point.update(subscription_end_date=raw_end, subscription_instance_end_date=raw_end)
+    instance_end = close_at.astimezone(UTC).strftime("%Y-%m-%dT%H:%M:%SZ") if timestamp_cycle else raw_end
+    point.update(subscription_end_date=raw_end, subscription_instance_end_date=instance_end)
     result = await reconcile(scenario)
     scheduled = paid_read.read_access_snapshot(factory, scenario.config, user_id, consumer)
     assert scheduled.document.allowances == (original,)
@@ -225,12 +231,16 @@ async def test_scheduled_monthly_close_preserves_issued_allowance(
     # A date alone on the nominal last day still uses the standard calendar.
     assert result.proof.existing_allowance_only == (closure != "date" or close_day != "12-25")
     assert "existing_allowance_only" not in result.proof.document()
+    if timestamp_cycle:
+        point.pop("subscription_instance_end_date")
+        now += timedelta(minutes=15)
     await reconcile(scenario)
     repeated = paid_read.read_access_snapshot(factory, scenario.config, user_id, consumer)
-    assert repeated.revision == scheduled.revision and repeated.document == scheduled.document
+    assert repeated.document == scheduled.document
+    assert repeated.revision == scheduled.revision
     assert persisted(factory)[4] == (UUID(original.allowance_id),)
 
-    if closure == "offset":
+    if zoned_close:
         cutoff = close_at.astimezone(UTC) - timedelta(seconds=10)
         assert scheduled.document.grants[0].valid_until == cutoff.isoformat()
         now = cutoff - timedelta(seconds=20)
@@ -316,6 +326,77 @@ async def test_scheduled_monthly_close_requires_an_issued_allowance_for_the_prov
     state = persisted(scenario.factory)
     assert state[2][1]["grants"] and not state[2][1]["allowances"]
     assert state[4] == previous_ids
+
+
+@pytest.mark.parametrize("period", ["first", "same", "later"])
+@pytest.mark.parametrize("instance_end", ["missing", "different"])
+async def test_date_only_scheduled_close_with_incomplete_instance_end(
+    paid_source: Scenario, period: str, instance_end: str
+) -> None:
+    scenario = paid_source
+    point = scenario.transport.subscriptions[0]
+    point.update(
+        subscription_start_date="2026-11-26 00:00:00",
+        subscription_instance_start_date="2026-11-26 00:00:00",
+        last_tariffication_period_start="2026-11-26",
+        last_tariffication_period_end="2026-12-25",
+    )
+    if period != "first":
+        await reconcile(scenario)
+    original = persisted(scenario.factory)
+    assert len(original[4]) == (0 if period == "first" else 1)
+
+    close = date(2026, 11, 27)
+    if period == "later":
+        point.update(
+            last_tariffication_period_start="2026-12-26",
+            last_tariffication_period_end="2027-01-25",
+        )
+        close = date(2026, 12, 27)
+    point.update(subscription_end_date=close.isoformat(), subscription_instance_end_date=close.isoformat())
+    await reconcile(scenario)
+    confirmed = persisted(scenario.factory)
+    assert confirmed[2][1]["grants"] and confirmed[2][1]["grants"][0]["valid_until"] is None
+    expected_allowances = original[2][1]["allowances"] if period == "same" else []
+    assert confirmed[2][1]["allowances"] == expected_allowances
+    assert confirmed[4] == original[4]
+
+    if instance_end == "missing":
+        point.pop("subscription_instance_end_date")
+    else:
+        point["subscription_instance_end_date"] = (close + timedelta(days=1)).isoformat()
+    await reconcile(scenario)
+    degraded = persisted(scenario.factory)
+    assert degraded[4] == original[4]
+    assert degraded[2] == confirmed[2]
+
+
+@pytest.mark.parametrize("precision", ["date", "timestamp"])
+async def test_nominal_monthly_end_permits_first_allowance(
+    paid_source: Scenario, monkeypatch: pytest.MonkeyPatch, precision: str
+) -> None:
+    scenario = paid_source
+    year = datetime.now(UTC).year + 1
+    start = datetime.fromisoformat(f"{year}-11-26T00:00:00+03:00")
+    next_start = start.replace(month=12)
+    monkeypatch.setattr(billing_reconciliation, "database_now", lambda db: start + timedelta(days=1))
+    if precision == "timestamp":
+        raw_start, raw_end = start.isoformat(), next_start.isoformat()
+    else:
+        raw_start, raw_end = start.date().isoformat(), (next_start.date() - timedelta(days=1)).isoformat()
+    scenario.transport.subscriptions[0].update(
+        subscription_start_date=raw_start,
+        subscription_instance_start_date=raw_start,
+        last_tariffication_period_start=raw_start,
+        last_tariffication_period_end=raw_end,
+        subscription_end_date=raw_end,
+        subscription_instance_end_date=raw_end,
+    )
+    await reconcile(scenario)
+    state = persisted(scenario.factory)
+    (issued,) = state[4]
+    (published,) = state[2][1]["allowances"]
+    assert published["allowance_id"] == str(issued)
 
 
 @pytest.mark.parametrize("negative", ["block", "ended_3_1", "closed_unavailable", "commercial", "identity"])

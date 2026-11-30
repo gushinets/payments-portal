@@ -89,33 +89,36 @@ def _calendar_use(
         return None
 
     subscription_end = parsed.get("subscription_end_date")
-    close_day = subscription_end.date() if isinstance(subscription_end, datetime) else subscription_end
-    # The paid calendar is inclusive. A date alone on its final day follows the standard path.
-    scheduled_close = (
+    date_cycle = cycle is not None and cycle.precision == CalendarPrecision.DATE
+    timestamp_cycle = cycle is not None and cycle.precision == CalendarPrecision.TIMESTAMP
+    early_close = False
+    if (
         cycle is not None
-        and cycle.precision == CalendarPrecision.DATE
-        and (period.unit, period.length, period.anchor) == ("month", 1, "instance_start")
         and subscription_end is not None
-        and subscription_end == parsed.get("subscription_instance_end_date")
-        and close_day is not None
-        and cycle_start <= close_day <= cycle_end
-        and (close_day < cycle_end or isinstance(subscription_end, datetime))
-    )
+        and (period.unit, period.length, period.anchor) == ("month", 1, "instance_start")
+    ):
+        if date_cycle:
+            close_day = subscription_end.date() if isinstance(subscription_end, datetime) else subscription_end
+            # The paid calendar is inclusive. A date alone on its final day follows the standard path.
+            early_close = cycle_start <= close_day <= cycle_end and (
+                close_day < cycle_end or isinstance(subscription_end, datetime)
+            )
+        elif timestamp_cycle and isinstance(subscription_end, datetime) and subscription_end.utcoffset() is not None:
+            early_close = cycle_start <= subscription_end < cycle_end
+    instance_end = parsed.get("subscription_instance_end_date")
+    # A zoned subscription end supplies the cutoff when the instance end is absent.
+    compatible_close = early_close and (subscription_end == instance_end or (timestamp_cycle and instance_end is None))
     # Keep the existing all-date completeness policy; the new start-order proof
     # is required only when interpreting the observed naive-midnight form.
-    monthly_midnight = (
-        cycle is not None
-        and cycle.precision == CalendarPrecision.DATE
-        and any(
-            isinstance(value, datetime) and monthly_instance_start_date(value, period) is not None
-            for value in (parsed.get("subscription_start_date"), parsed.get("subscription_instance_start_date"))
-        )
+    monthly_midnight = date_cycle and any(
+        isinstance(value, datetime) and monthly_instance_start_date(value, period) is not None
+        for value in (parsed.get("subscription_start_date"), parsed.get("subscription_instance_start_date"))
     )
     for prefix in ("subscription", "subscription_instance"):
         start, end = parsed.get(prefix + "_start_date"), parsed.get(prefix + "_end_date")
         calendar_start = monthly_instance_start_date(start, period) if start is not None and monthly_midnight else None
         if start is not None and end is not None:
-            scheduled_start = monthly_instance_start_date(start, period) if scheduled_close else None
+            scheduled_start = monthly_instance_start_date(start, period) if compatible_close and date_cycle else None
             comparable_times = (
                 isinstance(start, datetime)
                 and isinstance(end, datetime)
@@ -143,13 +146,13 @@ def _calendar_use(
         ):
             return None
         if (
-            not scheduled_close
+            not compatible_close
             and end
             and (isinstance(end, datetime) or isinstance(cycle_end, datetime))
             and not _calendar_ordered(cycle_end, end)
         ):
             return None
-    return _CalendarUse.EXISTING_ALLOWANCE_ONLY if scheduled_close else _CalendarUse.STANDARD
+    return _CalendarUse.EXISTING_ALLOWANCE_ONLY if early_close else _CalendarUse.STANDARD
 
 
 def normalize_subscription(
