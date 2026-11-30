@@ -30,7 +30,7 @@ type AccountState =
   | { status: "loading" }
   | { status: "signed_out" }
   | { status: "session_error"; token: string }
-  | { status: "authenticated"; user: SessionUserResponse };
+  | { status: "authenticated"; sessionToken: string; user: SessionUserResponse };
 
 export function AccountClient({ languageTag, initialPurchaseId, children, requireVerifiedEmailForChildren = false }: { languageTag: string; initialPurchaseId?: string; children?: ReactNode; requireVerifiedEmailForChildren?: boolean }) {
   const t = useTranslations("Account");
@@ -75,7 +75,7 @@ export function AccountClient({ languageTag, initialPurchaseId, children, requir
           acceptResult(currentRefreshId, token) &&
           session.authenticated
         ) {
-          setAccountState({ status: "authenticated", user: session.user });
+          setAccountState({ status: "authenticated", sessionToken: token, user: session.user });
         }
       } catch (requestError) {
         if (!acceptResult(currentRefreshId, token)) {
@@ -152,7 +152,7 @@ export function AccountClient({ languageTag, initialPurchaseId, children, requir
       if (!operation.isCurrent()) return;
       window.localStorage.setItem(sessionStorageKey, response.token);
       notifySessionChanged();
-      setAccountState({ status: "authenticated", user: response.user });
+      setAccountState({ status: "authenticated", sessionToken: response.token, user: response.user });
       setNotice(
         values.mode === "register"
           ? authT("notices.registered")
@@ -301,7 +301,7 @@ export function AccountClient({ languageTag, initialPurchaseId, children, requir
             {notice ? <div className="notice">{notice}</div> : null}
           </div>
           {!accountState.user.email_verified ? (
-            <EmailVerificationPending languageTag={languageTag} />
+            <EmailVerificationPending languageTag={languageTag} expectedSessionToken={accountState.sessionToken} />
           ) : null}
           <div className="account-summary-actions">
             <button

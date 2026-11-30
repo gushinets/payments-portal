@@ -14,9 +14,11 @@ import { useSessionOperation } from "@/shared/session/use-session-operation";
 import { transportErrorMessageKey } from "./transport-error";
 
 export function EmailVerificationPending({
-  languageTag
+  languageTag,
+  expectedSessionToken
 }: {
   languageTag: string;
+  expectedSessionToken: string;
 }) {
   const { begin: beginOperation } = useSessionOperation();
   const t = useTranslations("EmailVerification");
@@ -27,13 +29,12 @@ export function EmailVerificationPending({
   async function resend() {
     const operation = beginOperation();
     const sessionToken = operation.token;
-    setNotice("");
-    setError("");
-
-    if (!sessionToken) {
-      setError(t("errors.signInRequired"));
+    if (sessionToken !== expectedSessionToken) {
       return;
     }
+
+    setNotice("");
+    setError("");
 
     setLoading(true);
     try {

@@ -193,6 +193,41 @@ describe("direct account authentication and session", () => {
     }
   );
 
+  it("blocks resend before a replacement storage event and allows it for the loaded session", async () => {
+    const user = userEvent.setup();
+    const unverifiedUser = { ...accountUser, email_verified: false };
+    const replacementUser = {
+      ...unverifiedUser, user_id: "22222222-2222-4222-8222-222222222222", email: "replacement@example.com"
+    };
+    const resendName = ruMessages.EmailVerification.pending.resend;
+    window.localStorage.setItem(sessionStorageKey, "token-a");
+    fetchMock
+      .mockResolvedValueOnce(jsonResponse({ authenticated: true, user: unverifiedUser }))
+      .mockResolvedValue(jsonResponse({ status: "accepted" }, 202));
+    renderAccountClient();
+    expect(await screen.findByText(unverifiedUser.email)).toBeVisible();
+
+    window.localStorage.setItem(sessionStorageKey, "token-b");
+    await user.click(screen.getByRole("button", { name: resendName }));
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+    expect(screen.getByText(unverifiedUser.email)).toBeVisible();
+
+    fetchMock.mockResolvedValueOnce(jsonResponse({ authenticated: true, user: replacementUser }));
+    await act(async () => {
+      window.dispatchEvent(new StorageEvent("storage", {
+        key: sessionStorageKey, oldValue: "token-a", newValue: "token-b", storageArea: window.localStorage
+      }));
+    });
+
+    expect(screen.getByText(replacementUser.email)).toBeVisible();
+    await user.click(screen.getByRole("button", { name: resendName }));
+    expect(await screen.findByText(ruMessages.EmailVerification.pending.accepted)).toBeVisible();
+    expect(fetchMock).toHaveBeenLastCalledWith(
+      expect.stringContaining("/api/auth/email-verification/request"),
+      expect.objectContaining({ headers: expect.objectContaining({ Authorization: "Bearer token-b" }) })
+    );
+  });
+
   it("synchronizes login and logout events after mounting", async () => {
     renderAccountClient();
 

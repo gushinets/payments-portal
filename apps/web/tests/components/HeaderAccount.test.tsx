@@ -1,5 +1,5 @@
 import "@testing-library/jest-dom/vitest";
-import { act, cleanup, fireEvent, screen, waitFor } from "@testing-library/react";
+import { act, cleanup, fireEvent, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import userEvent from "@testing-library/user-event";
 import ruMessages from "@/messages/ru.json";
@@ -21,7 +21,10 @@ function jsonResponse(payload: unknown, status = 200): Response {
 }
 
 function renderHeaderAccount() {
-  return renderWithIntl(<HeaderAccount languageTag="ru" />, {
+  return renderWithIntl(<>
+    <HeaderAccount languageTag="ru" />
+    <button type="button">Другое действие</button>
+  </>, {
     locale: "ru",
     messages: {
       Auth: ruMessages.Auth,
@@ -37,6 +40,12 @@ const unverifiedUser = {
   user_id: "11111111-1111-4111-8111-111111111111",
   email: "modal@example.com",
   email_verified: false
+};
+const replacementToken = "replacement-token";
+const replacementUser = {
+  ...unverifiedUser,
+  user_id: "22222222-2222-4222-8222-222222222222",
+  email: "new@example.com"
 };
 
 async function openPendingVerification() {
@@ -55,6 +64,17 @@ async function openPendingVerification() {
   expect(await screen.findByRole("heading", { name: ruMessages.EmailVerification.pending.title })).toBeVisible();
   await waitFor(() => expect(fetchMock).toHaveBeenCalledTimes(2));
   return user;
+}
+
+const verificationFocusControls = [
+  ruMessages.EmailVerification.pending.resend,
+  ruMessages.Auth.header.closeDialogAriaLabel
+];
+
+function focusVerificationControl(name: string) {
+  const button = screen.getByRole("button", { name });
+  button.focus();
+  expect(button).toHaveFocus();
 }
 
 describe("header account session", () => {
@@ -127,8 +147,9 @@ describe("header account session", () => {
     if (!emailVerified) expect(screen.getByRole("heading", { name: ruMessages.EmailVerification.pending.title })).toBeVisible();
   });
 
-  it("closes the email verification dialog and overlay on logout in another tab", async () => {
+  it.each(verificationFocusControls)("closes the email verification dialog on logout with focus on %s", async (control) => {
     await openPendingVerification();
+    focusVerificationControl(control);
 
     act(() => {
       window.localStorage.removeItem(sessionStorageKey);
@@ -137,42 +158,57 @@ describe("header account session", () => {
       }));
     });
 
-    expect(screen.getByRole("button", { name: "Войти" })).toBeVisible();
+    const signIn = screen.getByRole("button", { name: "Войти" });
+    expect(signIn).toBeVisible();
+    expect(signIn).toHaveFocus();
     expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
     expect(screen.queryByRole("button", { name: ruMessages.Auth.header.closeDialogAriaLabel })).not.toBeInTheDocument();
   });
 
-  it("closes the email verification dialog before the replacement account loads", async () => {
+  it.each(verificationFocusControls.flatMap((control) =>
+    ["is left alone", "moves to another control", "moves and then blurs"].map((focus) => ({ control, focus }))
+  ))(
+    "closes the dialog before the replacement account loads with focus on $control when focus $focus",
+    async ({ control, focus }) => {
+      const user = await openPendingVerification();
+      focusVerificationControl(control);
+      const replacementSession = Promise.withResolvers<Response>();
+      fetchMock.mockReturnValueOnce(replacementSession.promise);
+
+      act(() => {
+        window.localStorage.setItem(sessionStorageKey, replacementToken);
+        window.dispatchEvent(new StorageEvent("storage", {
+          key: sessionStorageKey, oldValue: modalToken, newValue: replacementToken, storageArea: window.localStorage
+        }));
+      });
+
+      expect(fetchMock).toHaveBeenCalledTimes(3);
+      expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
+      expect(screen.queryByRole("button", { name: ruMessages.Auth.header.closeDialogAriaLabel })).not.toBeInTheDocument();
+      expect(screen.getByRole("button", { name: ruMessages.Auth.header.account })).toBeDisabled();
+      const otherAction = screen.getByRole("button", { name: "Другое действие" });
+      if (focus !== "is left alone") {
+        await user.tab();
+        expect(otherAction).toHaveFocus();
+        if (focus === "moves and then blurs") otherAction.blur();
+      }
+
+      await act(async () => {
+        replacementSession.resolve(jsonResponse({ authenticated: true, user: replacementUser }));
+      });
+
+      const accountLink = screen.getByRole("link", { name: /new@example.com/ });
+      expect(accountLink).toBeVisible();
+      const expectedFocus = focus === "is left alone" ? accountLink
+        : focus === "moves to another control" ? otherAction : document.body;
+      expect(expectedFocus).toHaveFocus();
+      expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
+    }
+  );
+
+  it.each(verificationFocusControls)("closes the email verification dialog after verification with focus on %s", async (control) => {
     await openPendingVerification();
-    const nextToken = "replacement-token";
-    const nextUser = {
-      ...unverifiedUser,
-      user_id: "22222222-2222-4222-8222-222222222222",
-      email: "new@example.com"
-    };
-    const replacementSession = Promise.withResolvers<Response>();
-    fetchMock.mockReturnValueOnce(replacementSession.promise);
-
-    act(() => {
-      window.localStorage.setItem(sessionStorageKey, nextToken);
-      window.dispatchEvent(new StorageEvent("storage", {
-        key: sessionStorageKey, oldValue: modalToken, newValue: nextToken, storageArea: window.localStorage
-      }));
-    });
-
-    expect(fetchMock).toHaveBeenCalledTimes(3);
-    const dialogCountWhileLoading = screen.queryAllByRole("dialog").length;
-    await act(async () => {
-      replacementSession.resolve(jsonResponse({ authenticated: true, user: nextUser }));
-    });
-
-    expect(screen.getByRole("link", { name: /new@example.com/ })).toBeVisible();
-    expect(dialogCountWhileLoading).toBe(0);
-    expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
-  });
-
-  it("closes the email verification dialog when the current session becomes verified", async () => {
-    await openPendingVerification();
+    focusVerificationControl(control);
     fetchMock.mockResolvedValueOnce(jsonResponse({
       authenticated: true, user: { ...unverifiedUser, email_verified: true }
     }));
@@ -183,6 +219,34 @@ describe("header account session", () => {
 
     expect(fetchMock).toHaveBeenCalledTimes(3);
     expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: ruMessages.Auth.header.closeDialogAriaLabel })).not.toBeInTheDocument();
+    expect(screen.getByRole("link", { name: /modal@example.com/ })).toHaveFocus();
+  });
+
+  it("does not resend from the old dialog before the replacement storage event", async () => {
+    const user = await openPendingVerification();
+    fetchMock.mockImplementation(async (url) => String(url).endsWith("/api/auth/session")
+      ? jsonResponse({ authenticated: true, user: replacementUser })
+      : jsonResponse({ status: "accepted" }, 202));
+
+    window.localStorage.setItem(sessionStorageKey, replacementToken);
+    const dialog = screen.getByRole("dialog");
+    await user.click(within(dialog).getByRole("button", { name: ruMessages.EmailVerification.pending.resend }));
+
+    expect(fetchMock).not.toHaveBeenCalledWith(
+      expect.stringContaining("/api/auth/email-verification/request"),
+      expect.anything()
+    );
+    expect(dialog).toBeVisible();
+
+    await act(async () => {
+      window.dispatchEvent(new StorageEvent("storage", {
+        key: sessionStorageKey, oldValue: modalToken, newValue: replacementToken, storageArea: window.localStorage
+      }));
+    });
+
+    expect(screen.getByRole("link", { name: /new@example.com/ })).toBeVisible();
+    expect(dialog).not.toBeInTheDocument();
   });
 
   it("keeps the dialog and lets the same unverified session resend the email after a refresh", async () => {
