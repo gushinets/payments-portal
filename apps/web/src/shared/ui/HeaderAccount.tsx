@@ -22,6 +22,19 @@ import { authErrorMessageKey } from "./auth-errors";
 
 const telegramLoginUrl = process.env.NEXT_PUBLIC_TELEGRAM_LOGIN_URL ?? "";
 
+enum HeaderModalKind {
+  Closed,
+  AuthForm,
+  EmailVerification
+}
+
+type HeaderModal =
+  | { kind: HeaderModalKind.Closed }
+  | { kind: HeaderModalKind.AuthForm; initialMode: AuthMode }
+  | { kind: HeaderModalKind.EmailVerification; sessionToken: string };
+
+const closedModal: HeaderModal = { kind: HeaderModalKind.Closed };
+
 export function HeaderAccount({ languageTag }: { languageTag: string }) {
   const { beginAuth, cancel: cancelOperation } = useSessionOperation();
   const t = useTranslations("Auth");
@@ -31,12 +44,10 @@ export function HeaderAccount({ languageTag }: { languageTag: string }) {
   const [loaded, setLoaded] = useState(false);
   const [sessionLoadError, setSessionLoadError] = useState(false);
   const [sessionLoadAttempt, setSessionLoadAttempt] = useState(0);
-  const [modalOpen, setModalOpen] = useState(false);
-  const [initialAuthMode, setInitialAuthMode] = useState<AuthMode>("login");
+  const [modal, setModal] = useState<HeaderModal>(closedModal);
   const [notice, setNotice] = useState("");
   const [error, setError] = useState("");
   const [loading, setLoading] = useState(false);
-  const [verificationPending, setVerificationPending] = useState(false);
 
   useEffect(() => {
     let cancelled = false;
@@ -55,6 +66,11 @@ export function HeaderAccount({ languageTag }: { languageTag: string }) {
     async function loadHeaderSession() {
       const currentRefreshId = ++refreshId;
       const token = window.localStorage.getItem(sessionStorageKey);
+      setModal((current) =>
+        current.kind === HeaderModalKind.EmailVerification && current.sessionToken !== token
+          ? closedModal
+          : current
+      );
       if (token !== loadedToken) {
         loadedToken = token;
         sessionUserRef.current = null;
@@ -77,6 +93,13 @@ export function HeaderAccount({ languageTag }: { languageTag: string }) {
           setSessionUser(payload.user);
           setSessionLoadError(false);
           setLoaded(true);
+          if (payload.user.email_verified) {
+            setModal((current) =>
+              current.kind === HeaderModalKind.EmailVerification && current.sessionToken === token
+                ? closedModal
+                : current
+            );
+          }
         }
       } catch (requestError) {
         if (!acceptResult(currentRefreshId, token)) return;
@@ -116,17 +139,15 @@ export function HeaderAccount({ languageTag }: { languageTag: string }) {
   function closeAuthModal() {
     cancelOperation();
     setLoading(false);
-    setModalOpen(false);
+    setModal(closedModal);
   }
 
   function openAuthModal(nextMode: AuthMode = "login") {
     cancelOperation();
     setLoading(false);
-    setInitialAuthMode(nextMode);
     setNotice("");
     setError("");
-    setVerificationPending(false);
-    setModalOpen(true);
+    setModal({ kind: HeaderModalKind.AuthForm, initialMode: nextMode });
   }
 
   async function authenticate(values: AuthFormSubmitValues) {
@@ -144,11 +165,9 @@ export function HeaderAccount({ languageTag }: { languageTag: string }) {
       setSessionUser(payload.user);
       setSessionLoadError(false);
       setLoaded(true);
-      if (payload.user.email_verified) {
-        setModalOpen(false);
-      } else {
-        setVerificationPending(true);
-      }
+      setModal(payload.user.email_verified
+        ? closedModal
+        : { kind: HeaderModalKind.EmailVerification, sessionToken: payload.token });
     } catch (requestError) {
       if (operation.isCurrent()) {
         setError(t(authErrorMessageKey(requestError)));
@@ -191,7 +210,7 @@ export function HeaderAccount({ languageTag }: { languageTag: string }) {
         </button>
       )}
 
-      {modalOpen ? (
+      {modal.kind !== HeaderModalKind.Closed ? (
         <>
           <button
             className="auth-modal-overlay"
@@ -205,13 +224,13 @@ export function HeaderAccount({ languageTag }: { languageTag: string }) {
             aria-modal="true"
             aria-label={t("header.dialogAriaLabel")}
           >
-            {verificationPending ? (
+            {modal.kind === HeaderModalKind.EmailVerification ? (
               <EmailVerificationPending languageTag={languageTag} />
             ) : (
               <AuthForm
                 title={t("dialogTitle")}
                 badgeIcon={<UserRound size={12} aria-hidden="true" />}
-                initialMode={initialAuthMode}
+                initialMode={modal.initialMode}
                 modeOrder={["login", "register"]}
                 notice={notice}
                 error={error}
