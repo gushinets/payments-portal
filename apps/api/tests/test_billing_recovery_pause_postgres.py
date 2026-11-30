@@ -303,7 +303,8 @@ async def test_deadline_revokes_inflight_automatic_binding(
         release.set()
         assert await pending  # Intentional pause is acknowledged without an extra worker error.
         current = service.read_purchase(factory, purchase.user_id, purchase.id)
-        assert next(op for op in current.operations if op.id == operation.id).state == "manual_review"
+        operation = next(op for op in current.operations if op.id == operation.id)
+        assert operation.state == "manual_review" and operation.point_history is None
         assert job(factory, recovery.RECOVERY, operation.id).work_state == "paused"
     finally:
         release.set()

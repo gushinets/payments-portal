@@ -5,6 +5,7 @@ from collections.abc import Awaitable, Callable
 
 from app.core.settings import Settings
 from app.core.time import utc_now
+from app.domains.billing.financial_point import FinancialPointFact as Fact
 from app.domains.billing.reconciliation_contracts import (
     CommercialProof,
     IdentityProof,
@@ -30,8 +31,15 @@ from app.integrations.lbx.financial import (
     prove_effective_terms,
     subscription_lifecycle,
 )
+from app.integrations.lbx.financial_points import (
+    RetainPoint,
+    is_non_ended_original_subscription,
+    is_open_original_agreement,
+    subscription_identity,
+)
 from app.integrations.lbx.selected_offer import PERIOD_ANCHORS
 from app.models import (
+    ExternalCreateOperationKind as Kind,
     ExternalSubscriptionFinancialAccessStatus as Financial,
     ExternalSubscriptionLifecycleStatus as Lifecycle,
 )
@@ -60,7 +68,6 @@ def normalize_subscription(
     """Independent identity, commercial, lifecycle and calendar conclusions."""
     now = utc_now()
     reasons: list[str] = []
-    identity = IdentityProof.INCOMPLETE
     closed = False
     agreement_calendar_complete = True
     if agreement is not None:
@@ -69,36 +76,8 @@ def normalize_subscription(
         except LbxResponseInvalid:
             agreement_calendar_complete = False
             reasons.append("agreement_calendar_incomplete")
-    # Authenticated point URLs select canonical resources. Retain original-key,
-    # owner, seller and relationship proof; do not compare returned self-IDs.
-    customer_pairs = [(user.outer_id, subject.customer.outer_key)] if user is not None else []
-    relationship_pairs: list[tuple[object, object]] = []
-    if agreement is not None:
-        relationship_pairs.extend(
-            (
-                (agreement.user_id, int(subject.customer.provider_id)),
-                (agreement.agreement_number, subject.agreement_key),
-                (agreement.organization_id, subject.purchase.accepted.seller_id),
-            )
-        )
-    if subscription is not None:
-        relationship_pairs.append((subscription.agreement_id, int(subject.agreement_id)))
-    pairs = customer_pairs + relationship_pairs
-    if any(value is not None and value != wanted for value, wanted in pairs):
-        identity = IdentityProof.CONFLICT
-        if any(value is not None and value != wanted for value, wanted in customer_pairs):
-            reasons.extend(("customer_identity_conflict", "customer_original_key_mismatch"))
-        if any(value is not None and value != wanted for value, wanted in relationship_pairs):
-            reasons.append("subscription_identity_conflict")
-    elif all(value is not None for value, _ in pairs) and (
-        len(pairs) == 5
-        or (len(pairs) == 4 and subscription is None and isinstance(subject, ReconciliationSubject) and closed)
-    ):
-        # A retained canonical binding plus complete customer/agreement owner
-        # proof suffices only for an agreement-based negative, never first bind.
-        identity = IdentityProof.MATCH
-    if identity == IdentityProof.INCOMPLETE:
-        reasons.append("ownership_incomplete")
+    identity, identity_reasons = subscription_identity(subject, user, agreement, subscription, closed=closed)
+    reasons.extend(identity_reasons)
 
     commercial = CommercialProof.INCOMPLETE
     accepted = subject.purchase.accepted
@@ -278,6 +257,7 @@ async def read_subscription_proof(
     *,
     budget: PreflightBudget,
     check_agreement_inventory: bool = False,
+    retain_point: RetainPoint | None = None,
 ) -> SubscriptionProof:
     started = utc_now()
     user, agreement, tariff, subscription = None, None, None, None
@@ -296,17 +276,31 @@ async def read_subscription_proof(
         agreement = await timely_point(
             lambda: client.get_agreement(agreement_id=int(subject.agreement_id), budget=budget), budget
         )
-        reads.append("agreement")
     except (LbxError, PreflightDeadlineExceeded) as error:
         failures.append("agreement:" + error.code)
+    else:
+        reads.append("agreement")
+        if retain_point is not None and user is not None and user.outer_id == subject.customer.outer_key:
+            original = next(op for op in subject.purchase.operations if op.kind == Kind.AGREEMENT)
+            if is_open_original_agreement(
+                agreement,
+                user_id=int(subject.customer.provider_id),
+                seller_id=subject.purchase.accepted.seller_id,
+                number=subject.agreement_key,
+                original_date=original.agreement_create_date,
+            ):
+                await retain_point(subject.agreement_id, Fact.AGREEMENT_OPEN)
     try:
         subscription = await timely_point(
             lambda: client.get_subscription(subscription_id=int(subject.provider_subscription_id), budget=budget),
             budget,
         )
-        reads.append("subscription")
     except (LbxError, PreflightDeadlineExceeded) as error:
         failures.append("subscription:" + error.code)
+    else:
+        reads.append("subscription")
+        if retain_point is not None and is_non_ended_original_subscription(subject, user, agreement, subscription):
+            await retain_point(subject.provider_subscription_id, Fact.SUBSCRIPTION_NON_ENDED)
     try:
         tariff = await timely_point(
             lambda: client.get_tariff(tariff_id=subject.purchase.accepted.selection.tariff_id, budget=budget), budget

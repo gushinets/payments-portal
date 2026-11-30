@@ -18,6 +18,8 @@ class InventoryCandidateProof:
     purchase: Purchase
     provider_id: str | None
     proof: SubscriptionProof | None
+    # The caller has already checked the provider customer's original key in this attempt.
+    customer_verified: bool
 
 
 @dataclass(frozen=True)

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from functools import partial
 from uuid import UUID
 
 from starlette.concurrency import run_in_threadpool
@@ -14,6 +15,7 @@ from app.composition.purchase_recovery import (
     recover_financial as recover_financial,
     find_financial as _find_financial,
     recover_one as _recover_one,
+    retain_financial_point,
 )
 from app.composition.sources import SourceResources
 from app.composition.reconciliation import reconcile_bound_purchase
@@ -170,7 +172,16 @@ async def _prepare(
                 await run_in_threadpool(block_admission, factory, inventory, purchase)
                 raise
             try:
-                found = await _find_financial(client, purchase, operation, customer, budget=budget)
+                found = await _find_financial(
+                    client,
+                    purchase,
+                    operation,
+                    customer,
+                    budget=budget,
+                    retain_agreement=partial(retain_financial_point, factory, purchase, customer)
+                    if kind == Kind.SUBSCRIPTION
+                    else None,
+                )
             except PurchaseInventoryIncomplete:
                 await run_in_threadpool(financial.financial_pending, factory, purchase, operation)
                 raise

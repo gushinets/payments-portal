@@ -2,6 +2,8 @@
 
 from collections import Counter
 from collections.abc import Awaitable, Callable
+from datetime import datetime
+from functools import partial
 from typing import Any
 
 from starlette.concurrency import run_in_threadpool
@@ -13,7 +15,8 @@ from app.core.settings import Settings
 from app.domains.billing.discovery import DiscoveredCandidate, ProductDiscovery, scope_versions
 from app.domains.billing.paid_policy import CandidateConclusion as Conclusion, PaidDecision, paid_decision
 from app.domains.billing.background_recovery import customer_snapshot
-from app.domains.billing.contracts import CustomerOpen
+from app.domains.billing.contracts import BillingRefused, CustomerOpen
+from app.domains.billing.financial_point import FinancialPoint, FinancialPointFact
 from app.domains.billing.customer_conflicts import record_customer_conflict
 from app.domains.billing.reconciliation_contracts import (
     CommercialProof,
@@ -24,6 +27,7 @@ from app.domains.billing.work_contracts import WorkClaim
 from app.domains.catalog.publication import SessionFactory
 from app.domains.purchases import financial, service
 from app.domains.purchases.contracts import Purchase, PurchaseInventoryIncomplete
+from app.domains.purchases.financial_points import FinancialPointBoundElsewhere, retain_original_point
 from app.domains.purchases.inventory import same_purchase
 from app.domains.purchases.inventory_contracts import InventoryCandidateProof, InventoryResult, InventoryStale
 from app.infrastructure.preflight import (
@@ -43,6 +47,7 @@ from app.integrations.lbx.errors import (
     LbxProviderRejected,
 )
 from app.integrations.lbx.financial import Subscription, agreement_is_closed, subscription_lifecycle
+from app.integrations.lbx.financial_points import is_open_original_agreement
 from app.integrations.lbx.reconciliation import MAX_RELEVANT_SUBSCRIPTIONS, timely_point
 from app.models import ExternalCreateOperationKind as Kind, ExternalCreateOperationState as State
 from app.models import ExternalSubscriptionLifecycleStatus as Lifecycle, PurchaseIntentState
@@ -179,6 +184,7 @@ async def collect_inventory(
             if user.outer_id != current.outer_key:
                 await delegate(record_customer_conflict, factory, current, work_claim, provider_id=current.provider_id)
                 raise LbxScopeMismatch()
+        customer_verified = reuse is None or reuse.customer_verified
         rows = await timely_point(
             lambda: client.discover_subscriptions(user_id=int(current.provider_id), budget=budget), budget
         )
@@ -256,16 +262,30 @@ async def collect_inventory(
                             complete = False
                             continue
                         agreement = next(op for op in owner.operations if op.kind == Kind.AGREEMENT)
-                        proof = await read_subscription_proof(
-                            client,
-                            SubscriptionCandidateSubject(
-                                owner, current, agreement.bound_id, agreement.key, str(candidate.subscription_id)
-                            ),
-                            configuration,
-                            factory=factory,
-                            budget=budget,
-                            delegate=delegate,
-                        )
+                        try:
+                            proof = await read_subscription_proof(
+                                client,
+                                SubscriptionCandidateSubject(
+                                    owner, current, agreement.bound_id, agreement.key, str(candidate.subscription_id)
+                                ),
+                                configuration,
+                                factory=factory,
+                                budget=budget,
+                                delegate=delegate,
+                                retain_point=partial(
+                                    _retain_candidate_point, factory, owner, current, work_claim, delegate
+                                ),
+                            )
+                        except (LbxScopeMismatch, FinancialPointBoundElsewhere):
+                            conflicts.add(owner.id)
+                            complete = False
+                            continue
+                        except BillingRefused as error:
+                            if error.code != "billing_busy":
+                                raise
+                            complete = False
+                            product_complete[owner.accepted.selection.product_id] = False
+                            continue
                     else:
                         proof = None
                     if proof is not None:
@@ -324,6 +344,30 @@ async def collect_inventory(
             if agreement.user_id != int(current.provider_id):
                 complete = False
                 continue
+            if owner is not None and customer_verified:
+                original = next(op for op in owner.operations if op.kind == Kind.AGREEMENT)
+                if is_open_original_agreement(
+                    agreement,
+                    user_id=int(current.provider_id),
+                    seller_id=owner.accepted.seller_id,
+                    number=original.key,
+                    original_date=original.agreement_create_date,
+                ):
+                    agreement_point = FinancialPoint(
+                        kind=Kind.AGREEMENT,
+                        provider_object_id=str(point.agreement_id),
+                        fact=FinancialPointFact.AGREEMENT_OPEN,
+                        point_read_at=await delegate(read_source_time, factory),
+                    )
+                    try:
+                        await _retain_candidate_point(
+                            factory, owner, current, work_claim, delegate, started, agreement_point
+                        )
+                    except BillingRefused as error:
+                        if error.code != "billing_busy":
+                            raise
+                        complete = False
+                        product_complete[owner.accepted.selection.product_id] = False
             ended = agreement_is_closed(agreement)
             if not ended:
                 try:
@@ -411,6 +455,22 @@ async def collect_inventory(
         products=products,
         sources=tuple(sources),
     )
+
+
+async def _retain_candidate_point(
+    factory: SessionFactory,
+    purchase: Purchase,
+    customer: CustomerOpen,
+    work_claim: WorkClaim | None,
+    delegate: Callable[..., Awaitable[Any]],
+    read_started_at: datetime,
+    point: FinancialPoint,
+) -> None:
+    if point.point_read_at < read_started_at:
+        raise InventoryStale()
+    operation = next(op for op in purchase.operations if op.kind == point.kind)
+    if await delegate(retain_original_point, factory, purchase, operation, customer, point, work_claim=work_claim):
+        raise LbxScopeMismatch()
 
 
 async def _candidate_point[T](read: Callable[[], Awaitable[T]], budget: PreflightBudget) -> T | None:
