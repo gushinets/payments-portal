@@ -48,7 +48,7 @@ const replacementUser = {
   email: "new@example.com"
 };
 
-async function openPendingVerification() {
+async function openPendingVerification(control?: string) {
   const user = userEvent.setup();
   fetchMock
     .mockResolvedValueOnce(jsonResponse({
@@ -63,19 +63,19 @@ async function openPendingVerification() {
 
   expect(await screen.findByRole("heading", { name: ruMessages.EmailVerification.pending.title })).toBeVisible();
   await waitFor(() => expect(fetchMock).toHaveBeenCalledTimes(2));
+  if (control) {
+    const button = screen.getByRole("button", { name: control });
+    button.focus();
+    expect(button).toHaveFocus();
+  }
   return user;
 }
 
-const verificationFocusControls = [
-  ruMessages.EmailVerification.pending.resend,
-  ruMessages.Auth.header.closeDialogAriaLabel
+const verificationFocusScenarios = [
+  { focusSource: "keyboard login" },
+  { focusSource: "Resend", control: ruMessages.EmailVerification.pending.resend },
+  { focusSource: "Close dialog", control: ruMessages.Auth.header.closeDialogAriaLabel }
 ];
-
-function focusVerificationControl(name: string) {
-  const button = screen.getByRole("button", { name });
-  button.focus();
-  expect(button).toHaveFocus();
-}
 
 describe("header account session", () => {
   beforeEach(() => {
@@ -124,6 +124,7 @@ describe("header account session", () => {
       expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
     } else {
       expect(screen.getByRole("heading", { name: ruMessages.EmailVerification.pending.title })).toBeVisible();
+      expect(screen.getByRole("dialog")).toHaveFocus();
       expect(screen.getByRole("dialog").querySelector("form")).toBeNull();
     }
   });
@@ -147,9 +148,8 @@ describe("header account session", () => {
     if (!emailVerified) expect(screen.getByRole("heading", { name: ruMessages.EmailVerification.pending.title })).toBeVisible();
   });
 
-  it.each(verificationFocusControls)("closes the email verification dialog on logout with focus on %s", async (control) => {
-    await openPendingVerification();
-    focusVerificationControl(control);
+  it.each(verificationFocusScenarios)("closes the email verification dialog on logout after $focusSource", async ({ control }) => {
+    await openPendingVerification(control);
 
     act(() => {
       window.localStorage.removeItem(sessionStorageKey);
@@ -165,13 +165,12 @@ describe("header account session", () => {
     expect(screen.queryByRole("button", { name: ruMessages.Auth.header.closeDialogAriaLabel })).not.toBeInTheDocument();
   });
 
-  it.each(verificationFocusControls.flatMap((control) =>
-    ["is left alone", "moves to another control", "moves and then blurs"].map((focus) => ({ control, focus }))
+  it.each(verificationFocusScenarios.flatMap((scenario) =>
+    ["is left alone", "moves to another control", "moves and then blurs"].map((focus) => ({ ...scenario, focus }))
   ))(
-    "closes the dialog before the replacement account loads with focus on $control when focus $focus",
+    "closes the dialog before the replacement account loads after $focusSource when focus $focus",
     async ({ control, focus }) => {
-      const user = await openPendingVerification();
-      focusVerificationControl(control);
+      const user = await openPendingVerification(control);
       const replacementSession = Promise.withResolvers<Response>();
       fetchMock.mockReturnValueOnce(replacementSession.promise);
 
@@ -206,9 +205,8 @@ describe("header account session", () => {
     }
   );
 
-  it.each(verificationFocusControls)("closes the email verification dialog after verification with focus on %s", async (control) => {
-    await openPendingVerification();
-    focusVerificationControl(control);
+  it.each(verificationFocusScenarios)("closes the email verification dialog after verification following $focusSource", async ({ control }) => {
+    await openPendingVerification(control);
     fetchMock.mockResolvedValueOnce(jsonResponse({
       authenticated: true, user: { ...unverifiedUser, email_verified: true }
     }));

@@ -69,6 +69,12 @@ export function HeaderAccount({ languageTag }: { languageTag: string }) {
   });
 
   useLayoutEffect(() => {
+    if (modal.kind === HeaderModalKind.EmailVerification && document.activeElement === document.body) {
+      dialog.current?.focus({ preventScroll: true });
+    }
+  }, [modal.kind]);
+
+  useLayoutEffect(() => {
     if (!restoreAccountFocus.current) return;
 
     function cancelFocusRestore() {
@@ -262,6 +268,7 @@ export function HeaderAccount({ languageTag }: { languageTag: string }) {
             role="dialog"
             aria-modal="true"
             aria-label={t("header.dialogAriaLabel")}
+            tabIndex={modal.kind === HeaderModalKind.EmailVerification ? -1 : undefined}
           >
             {modal.kind === HeaderModalKind.EmailVerification ? (
               <EmailVerificationPending languageTag={languageTag} expectedSessionToken={modal.sessionToken} />

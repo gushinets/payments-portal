@@ -27,6 +27,8 @@ export function EmailVerificationPending({
   const [loading, setLoading] = useState(false);
 
   async function resend() {
+    if (loading) return;
+
     const operation = beginOperation();
     const sessionToken = operation.token;
     if (sessionToken !== expectedSessionToken) {
@@ -80,7 +82,7 @@ export function EmailVerificationPending({
       <button
         className="btn-secondary"
         type="button"
-        disabled={loading}
+        aria-disabled={loading}
         onClick={() => void resend()}
       >
         {loading ? t("pending.resending") : t("pending.resend")}

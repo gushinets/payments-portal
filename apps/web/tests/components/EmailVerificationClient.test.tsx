@@ -473,6 +473,36 @@ describe("pending email verification", () => {
     vi.unstubAllGlobals();
   });
 
+  it("keeps the resend button focused and ignores repeat activation while sending", async () => {
+    const user = userEvent.setup();
+    const resendRequest = Promise.withResolvers<Response>();
+    window.localStorage.setItem(sessionStorageKey, "token-a");
+    fetchMock.mockReturnValueOnce(resendRequest.promise);
+    renderWithIntl(<EmailVerificationPending languageTag="ru" expectedSessionToken="token-a" />, {
+      locale: "ru",
+      messages: { EmailVerification: ruMessages.EmailVerification }
+    });
+
+    const resend = screen.getByRole("button", { name: ruMessages.EmailVerification.pending.resend });
+    await user.tab();
+    expect(resend).toHaveFocus();
+    await user.keyboard("{Enter}");
+
+    expect(resend).toHaveFocus();
+    expect(resend).not.toBeDisabled();
+    expect(resend).toHaveAttribute("aria-disabled", "true");
+    fireEvent.click(resend);
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+
+    await act(async () => {
+      resendRequest.resolve(jsonResponse({ status: "accepted" }, 202));
+    });
+
+    expect(screen.getByText(ruMessages.EmailVerification.pending.accepted)).toBeVisible();
+    expect(resend).toHaveFocus();
+    expect(resend).toHaveAttribute("aria-disabled", "false");
+  });
+
   it("does not clear a newer bearer after a stale resend 401", async () => {
     const sessionChangedListener = vi.fn();
     let resolveResend: (response: Response) => void = () => undefined;
