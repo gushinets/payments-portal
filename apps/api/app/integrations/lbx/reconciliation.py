@@ -91,6 +91,7 @@ def _calendar_use(
     subscription_end = parsed.get("subscription_end_date")
     date_cycle = cycle is not None and cycle.precision == CalendarPrecision.DATE
     timestamp_cycle = cycle is not None and cycle.precision == CalendarPrecision.TIMESTAMP
+    close_day: date | None = None
     early_close = False
     if (
         cycle is not None
@@ -106,8 +107,7 @@ def _calendar_use(
         elif timestamp_cycle and isinstance(subscription_end, datetime) and subscription_end.utcoffset() is not None:
             early_close = cycle_start <= subscription_end < cycle_end
     instance_end = parsed.get("subscription_instance_end_date")
-    # A zoned subscription end supplies the cutoff when the instance end is absent.
-    compatible_close = early_close and (subscription_end == instance_end or (timestamp_cycle and instance_end is None))
+    compatible_close = early_close and (instance_end is None or subscription_end == instance_end)
     # Keep the existing all-date completeness policy; the new start-order proof
     # is required only when interpreting the observed naive-midnight form.
     monthly_midnight = date_cycle and any(
@@ -124,10 +124,9 @@ def _calendar_use(
                 and isinstance(end, datetime)
                 and (start.utcoffset() is None) == (end.utcoffset() is None)
             )
-            if scheduled_start is not None and not comparable_times:
-                # The supported monthly start gives a calendar day at mixed precision.
-                end_day = end.date() if isinstance(end, datetime) else end
-                interval_ordered = scheduled_start <= end_day
+            if scheduled_start is not None and close_day is not None and not comparable_times:
+                # Equivalent instants use the subscription end's day for the date cycle.
+                interval_ordered = scheduled_start <= close_day
             else:
                 interval_ordered = _calendar_ordered(
                     start, end, strict=isinstance(start, datetime) or isinstance(end, datetime)

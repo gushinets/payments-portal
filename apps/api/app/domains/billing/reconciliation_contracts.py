@@ -1,7 +1,8 @@
 """Provider-neutral proof handed from Integration to shared Application apply."""
 
+from collections.abc import Callable
 from dataclasses import asdict, dataclass
-from datetime import datetime
+from datetime import date, datetime
 from enum import StrEnum
 from typing import TYPE_CHECKING
 from uuid import UUID
@@ -17,7 +18,8 @@ from app.models import (
 )
 
 if TYPE_CHECKING:
-    from app.models import ExternalSubscription
+    from app.domains.catalog.commercial_offer import CommercialPeriod
+    from app.models import BillingStateObservation, ExternalSubscription
 
 RECONCILIATION_SCHEMA = "subscription-reconciliation:v2"
 RECONCILIATION_READ_SCHEMAS = ("subscription-reconciliation:v1", RECONCILIATION_SCHEMA)
@@ -98,11 +100,15 @@ class SubscriptionProof:
     cycle: CalendarEvidence | None = None
     access_end_at: datetime | None = None
     existing_allowance_only: bool = False
+    preserved_close_day: date | None = None
 
     def document(self) -> dict[str, object]:
         """Redacted JSON evidence shared by preparation and authoritative apply."""
         fields = asdict(self)
         fields.pop("existing_allowance_only")
+        fields.pop("preserved_close_day")
+        if self.preserved_close_day is not None:
+            fields["preserved_close_day"] = self.preserved_close_day.isoformat()
         return {
             **fields,
             "read_started_at": self.read_started_at.isoformat(),
@@ -110,6 +116,9 @@ class SubscriptionProof:
             "cycle": self.cycle.model_dump(mode="json") if self.cycle else None,
             "access_end_at": self.access_end_at.isoformat() if self.access_end_at else None,
         }
+
+
+type RetainCalendar = Callable[[SubscriptionProof, CommercialPeriod, BillingStateObservation | None], SubscriptionProof]
 
 
 @dataclass(frozen=True)

@@ -29,6 +29,7 @@ from app.domains.purchases.inventory_contracts import InventoryStale
 from app.infrastructure.preflight import PreflightAdmission, PreflightBudget, PreflightDeadlineExceeded
 from app.domains.billing.work_contracts import WorkClaim
 from app.domains.billing.operator_contracts import ReviewResolution
+from app.integrations.lbx.calendar import preserve_reencoded_close
 from app.integrations.lbx.client import LbxServerClient
 from app.integrations.lbx.reconciliation import read_subscription_proof as read_lbx_subscription_proof
 
@@ -158,6 +159,7 @@ async def reconcile_subscription(
         resolution=resolution,
         clock_skew_seconds=configuration.paid_access_clock_skew_seconds,
         metering_policy=MeteringPolicy.for_environment(configuration.app_env),
+        retain_calendar=preserve_reencoded_close,
     )
 
 

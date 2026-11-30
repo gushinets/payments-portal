@@ -24,6 +24,7 @@ from app.domains.billing.reconciliation_contracts import (
     ReconciliationSubject,
     ReconciliationResult,
     ReconciliationWakeupHandled,
+    RetainCalendar,
     SubscriptionProof,
 )
 from app.domains.catalog.publication import SessionFactory
@@ -203,6 +204,7 @@ def apply_reconciliation(
     resolution: ReviewResolution | None = None,
     clock_skew_seconds: int | None = None,
     metering_policy: MeteringPolicy = MeteringPolicy.NONPRODUCTION,
+    retain_calendar: RetainCalendar | None = None,
 ) -> ReconciliationResult:
     """Recheck permanent provenance and current fences before any fact changes."""
     with factory() as db:
@@ -276,11 +278,11 @@ def apply_reconciliation(
                 raise BillingRefused("billing_work_stale", 409)
             else:
                 inventory_attempt = InventoryAttempt.from_claim(queue_row, work_claim, subject.fence)
-        latest = (
-            db.get(BillingStateObservation, current.latest_observation_id) if current.latest_observation_id else None
-        )
+        latest = db.get(BillingStateObservation, current.latest_observation_id) if current.latest_observation_id else None
         if latest is not None and as_utc(latest.observed_at) > proof.read_started_at:
             raise BillingRefused("subscription_reconciliation_stale", 409)
+        if retain_calendar is not None:
+            proof = retain_calendar(proof, purchase.accepted.offer.period, latest)
         service._verify_original_consent(db, row, purchase.accepted)
         due = effective_deadline(scope)
         if due is not None and due <= now:

@@ -1,11 +1,31 @@
 """Lossless LBX calendar normalization. Naive timestamps never acquire a zone."""
 
+from dataclasses import replace
 from datetime import UTC, date, datetime, time
 
-from app.domains.billing.paid_cycles import CalendarEvidence, CalendarPrecision
-from app.domains.catalog.commercial_offer import CommercialPeriod
+from pydantic import AwareDatetime, BaseModel, ValidationError
 
+from app.domains.billing.paid_cycles import CalendarEvidence, CalendarPrecision
+from app.domains.billing.reconciliation_contracts import (
+    RECONCILIATION_READ_SCHEMAS,
+    CommercialProof,
+    SubscriptionProof,
+)
+from app.domains.catalog.commercial_offer import CommercialPeriod
 from app.integrations.lbx.financial import EMPTY_CALENDAR
+from app.models import BillingStateObservation, BillingStateObservationKind
+
+
+class _ObservedCloseCalendar(BaseModel):
+    subscription_start_date: str | None
+    subscription_end_date: AwareDatetime
+    subscription_instance_end_date: str | None = None
+
+
+class _ObservedClose(BaseModel):
+    calendar: _ObservedCloseCalendar
+    cycle: CalendarEvidence | None
+    preserved_close_day: date | None = None
 
 
 def normalize_access_end(value: str | None) -> datetime | None:
@@ -17,6 +37,57 @@ def normalize_access_end(value: str | None) -> datetime | None:
     except ValueError:
         return None
     return parsed.astimezone(UTC) if parsed.utcoffset() is not None else None
+
+
+def _compatible_instance_end(value: str | None, cutoff: datetime) -> bool:
+    return value in EMPTY_CALENDAR or normalize_access_end(value) == cutoff
+
+
+def preserve_reencoded_close(
+    proof: SubscriptionProof, period: CommercialPeriod, latest: BillingStateObservation | None
+) -> SubscriptionProof:
+    """Keep the proven calendar day when both reads name the same exact close."""
+    cutoff = proof.access_end_at
+    if (
+        latest is None
+        or not proof.complete
+        or proof.commercial != CommercialProof.MATCH
+        or proof.existing_allowance_only
+        or cutoff is None
+        or (period.unit, period.length, period.anchor) != ("month", 1, "instance_start")
+        or not _compatible_instance_end(proof.calendar.get("subscription_instance_end_date"), cutoff)
+        or latest.observation_kind != BillingStateObservationKind.AUTHORITATIVE_SUBSCRIPTION_READ
+        or latest.evidence_schema_version not in RECONCILIATION_READ_SCHEMAS
+        or latest.completeness_classification != "complete"
+        or latest.result_classification != CommercialProof.MATCH
+    ):
+        return proof
+    try:
+        previous = _ObservedClose.model_validate(latest.evidence_document)
+    except ValidationError:
+        return proof
+    cycle = previous.cycle
+    calendar = proof.calendar
+    if (
+        cycle is None
+        or cycle.precision != CalendarPrecision.DATE
+        or previous.calendar.subscription_end_date != cutoff
+        or not _compatible_instance_end(previous.calendar.subscription_instance_end_date, cutoff)
+        or (proof.cycle or normalize_calendar(calendar, period)) != cycle
+        or calendar.get("subscription_start_date") != previous.calendar.subscription_start_date
+    ):
+        return proof
+    close_day = previous.preserved_close_day or previous.calendar.subscription_end_date.date()
+    if not cycle.start <= close_day.isoformat() <= cycle.end:
+        return proof
+    return replace(
+        proof,
+        calendar_complete=True,
+        cycle=cycle,
+        existing_allowance_only=True,
+        preserved_close_day=close_day,
+        reasons=tuple(reason for reason in proof.reasons if reason != "current_calendar_incomplete"),
+    )
 
 
 def monthly_instance_start_date(value: date | datetime, period: CommercialPeriod) -> date | None:
