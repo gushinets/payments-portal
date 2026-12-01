@@ -1,12 +1,14 @@
 """Retain a positively identified original independently of its first bind."""
 
+from dataclasses import dataclass, replace
 from datetime import datetime
 
 from sqlalchemy.orm import Session
 
 from app.domains.billing.contracts import CustomerOpen
 from app.domains.billing.customers import lock_customer
-from app.domains.billing.financial_point import FinancialPoint, FinancialPointHistory
+from app.domains.billing.financial_point import FinancialPoint, FinancialPointHistory, ProviderObjectId
+from app.domains.billing.purchase_resolution_contracts import ResolutionScope
 from app.domains.billing.work import verify_claim, verify_operation_claim
 from app.domains.billing.work_contracts import WorkClaim
 from app.domains.catalog.publication import SessionFactory
@@ -39,6 +41,59 @@ class FinancialPointBoundElsewhere(PurchaseInventoryIncomplete):
 
 
 FINANCIAL_HINT_SCHEMA = "financial-create:v1"
+
+
+@dataclass(frozen=True)
+class FinancialRecoverySubject:
+    purchase: Purchase
+    operation: FinancialOperation
+    candidate_id: ProviderObjectId
+
+
+def lock_financial_recovery_source(
+    db: Session, source: FinancialRecoverySubject, scope: ResolutionScope, work_claim: WorkClaim | None
+) -> None:
+    purchase, expected = source.purchase, source.operation
+    if (purchase.user_id, purchase.account_id, purchase.customer_id) != (
+        scope.user_id,
+        scope.account_id,
+        scope.customer_id,
+    ):
+        raise PurchaseRefused("purchase_late_case_stale", 409)
+    row = service._locked(db, purchase)
+    operations = queries.operations(db, purchase.id, lock=True)
+    op = next((item for item in operations if item.create_operation_id == expected.id), None)
+
+    def recovery_snapshot(item: ExternalCreateOperation) -> FinancialOperation:
+        version = service._operation(db, item).admission_snapshot()
+        if version.id != expected.id:
+            return version
+        # A failed concurrent GET can classify the same fenced possible send as unknown.
+        if expected.state == State.POSSIBLE_SEND and version.state == State.UNKNOWN:
+            version = replace(version, state=expected.state)
+        # A concurrent receipt for this exact GET candidate is compatible with the snapshot.
+        if expected.candidate_id is None and version.candidate_id == source.candidate_id:
+            version = replace(version, candidate_id=None)
+        return version
+
+    if (
+        (row.external_billing_account_id, row.customer_id) != (scope.account_id, scope.customer_id)
+        or service.accepted(row) != purchase.accepted
+        or op is None
+        or expected not in purchase.operations
+        or tuple(recovery_snapshot(item) for item in operations)
+        != tuple(item.admission_snapshot() for item in purchase.operations)
+    ):
+        raise PurchaseRefused("purchase_late_case_stale", 409)
+    if work_claim is not None:
+        from app.domains.billing.background_recovery import pause_expired_recovery
+
+        work = verify_operation_claim(db, work_claim, op.create_operation_id)
+        if work.enqueue_generation != work_claim.generation:
+            raise PurchaseRefused("billing_work_stale", 409)
+        if pause_expired_recovery(db, op, scope.account_id):
+            db.commit()
+            raise PurchaseRefused("billing_work_stale", 409)
 
 
 def frozen_financial_request(operation: ExternalCreateOperation, purchase: Purchase) -> FinancialRequestDocument:

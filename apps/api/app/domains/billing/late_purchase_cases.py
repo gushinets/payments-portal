@@ -21,6 +21,7 @@ from app.domains.billing.late_object_contracts import (
     LateCaseEvidence,
     LateCaseInspection,
     LateClosureAudit,
+    LateRead,
     LateTerminalSubscription,
 )
 from app.domains.billing.operator_cases import case_digest, digest
@@ -39,7 +40,11 @@ from app.domains.catalog.publication import SessionFactory
 from app.domains.identity.services.auth import as_utc
 from app.domains.purchases import service
 from app.domains.purchases.contracts import PurchaseRefused
-from app.domains.purchases.financial_points import lock_original_customer
+from app.domains.purchases.financial_points import (
+    FinancialRecoverySubject,
+    lock_financial_recovery_source,
+    lock_original_customer,
+)
 from app.infrastructure.persistence.billing_maintenance import lock_financial_object
 from app.infrastructure.queries import billing_operator as queries, purchases
 from app.infrastructure.queries.billing_customers import BillingRowLockBusy
@@ -64,13 +69,6 @@ class LateOwner:
     resolved_at: datetime
     agreement: TerminalAgreement
     subscription: TerminalSubscription | None
-
-
-@dataclass(frozen=True)
-class LateRead:
-    object_reference: str
-    started_at: datetime
-    committed_closures: dict[UUID, UUID]
 
 
 def late_owner(db: Session, row: PurchaseIntent, *, lock: bool = False) -> LateOwner | None:
@@ -386,7 +384,7 @@ def record_late_point(
     point: FinancialPoint,
     *,
     observed_agreement_id: str,
-    source: ReconciliationSubject | None = None,
+    source: ReconciliationSubject | FinancialRecoverySubject | None = None,
     work_claim: WorkClaim | None = None,
 ) -> None:
     from app.domains.billing.reconciliation_evidence import lock_reconciliation
@@ -408,7 +406,9 @@ def record_late_point(
                 and not work_claim.started_at <= read.started_at <= point.point_read_at < work_claim.expires_at
             ):
                 raise PurchaseRefused("billing_work_stale", 409)
-            if source is not None:
+            if isinstance(source, FinancialRecoverySubject):
+                lock_financial_recovery_source(db, source, scope, work_claim)
+            elif source is not None:
                 if (
                     source.customer != customer
                     or source.purchase.account_id != scope.account_id

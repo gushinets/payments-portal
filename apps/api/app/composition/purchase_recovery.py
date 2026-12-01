@@ -7,11 +7,16 @@ from uuid import UUID
 
 from starlette.concurrency import run_in_threadpool
 
-from app.composition.purchase_late_objects import recover_late_original
+from app.composition.purchase_late_objects import (
+    LateAgreementRead,
+    recover_late_original,
+    retain_late_subscription,
+    retain_open_late_agreement,
+)
 from app.composition.purchase_observation import prepared_subscription_observation
 from app.composition.sources import SourceResources
 from app.core.settings import Settings
-from app.domains.billing.late_purchase_cases import late_original
+from app.domains.billing.late_purchase_cases import late_original, start_late_read
 from app.domains.billing.reconciliation import read_source_time
 from app.domains.billing.contracts import CustomerOpen
 from app.domains.billing.financial_point import FinancialPoint, FinancialPointFact as Fact
@@ -23,7 +28,11 @@ from app.domains.billing.reconciliation_contracts import CommercialProof, Identi
 from app.domains.catalog.publication import SessionFactory
 from app.domains.purchases import financial, service
 from app.domains.purchases.contracts import FinancialOperation, FinancialRequestDocument, Purchase, PurchaseRefused
-from app.domains.purchases.financial_points import FinancialPointBoundElsewhere, retain_original_point
+from app.domains.purchases.financial_points import (
+    FinancialPointBoundElsewhere,
+    FinancialRecoverySubject,
+    retain_original_point,
+)
 from app.infrastructure.preflight import PreflightBudget
 from app.integrations.lbx.client import LbxServerClient
 from app.integrations.lbx.errors import LbxError, LbxScopeMismatch, LbxResponseInvalid
@@ -76,6 +85,8 @@ async def find_financial(
     budget: PreflightBudget,
     require_discovery: bool = False,
     retain_agreement: RetainPoint | None = None,
+    read_agreement: Callable[[int], Awaitable[Agreement]] | None = None,
+    read_subscription: Callable[[int], Awaitable[Subscription]] | None = None,
 ) -> tuple[int, Agreement, Subscription | None] | None:
     """Discovery selects candidates; neither a receipt nor a listing binds them."""
     if operation.bound_id is not None:
@@ -96,7 +107,11 @@ async def find_financial(
             raise LbxScopeMismatch()
         if not ids:
             return None
-        agreement = await timely_point(lambda: client.get_agreement(agreement_id=ids[0], budget=budget), budget)
+        agreement = (
+            await read_agreement(ids[0])
+            if read_agreement is not None
+            else await timely_point(lambda: client.get_agreement(agreement_id=ids[0], budget=budget), budget)
+        )
         prove_agreement(
             agreement, user_id=int(customer.provider_id), seller_id=purchase.accepted.seller_id, number=operation.key
         )
@@ -141,7 +156,11 @@ async def find_financial(
         raise LbxScopeMismatch()
     if not ids:
         return None
-    point = await timely_point(lambda: client.get_subscription(subscription_id=ids[0], budget=budget), budget)
+    point = (
+        await read_subscription(ids[0])
+        if read_subscription is not None
+        else await timely_point(lambda: client.get_subscription(subscription_id=ids[0], budget=budget), budget)
+    )
     if operation.state in {State.PENDING, State.PROVEN_NOT_SENT}:
         prove_effective_terms(
             point, agreement_id=agreement_id, selection=purchase.accepted.selection, offer=purchase.accepted.offer
@@ -219,6 +238,43 @@ async def recover_one(
                 raise PurchaseRefused("billing_review_stale", 409) from None
             raise
 
+    async def read_agreement(provider_id: int) -> Agreement:
+        witness = await delegate(
+            start_late_read, factory, purchase.account_id, Kind.AGREEMENT, str(provider_id), customer.customer_id
+        )
+        point = await timely_point(lambda: client.get_agreement(agreement_id=provider_id, budget=budget), budget)
+        if point.agreement_id == provider_id:
+            at = await delegate(read_source_time, factory)
+            await retain_open_late_agreement(
+                factory,
+                customer,
+                LateAgreementRead(point, witness, at),
+                delegate=delegate,
+                source=FinancialRecoverySubject(purchase, operation, str(provider_id)),
+                work_claim=work_claim,
+            )
+        return point
+
+    async def read_subscription(provider_id: int) -> Subscription:
+        witness = await delegate(
+            start_late_read, factory, purchase.account_id, Kind.SUBSCRIPTION, str(provider_id), customer.customer_id
+        )
+        point = await timely_point(lambda: client.get_subscription(subscription_id=provider_id, budget=budget), budget)
+        if point.subscription_id == provider_id and str(point.agreement_id) != agreement_op.bound_id:
+            await retain_late_subscription(
+                client,
+                factory,
+                customer,
+                point,
+                witness,
+                await delegate(read_source_time, factory),
+                budget=budget,
+                delegate=delegate,
+                source=FinancialRecoverySubject(purchase, operation, str(provider_id)),
+                work_claim=work_claim,
+            )
+        return point
+
     try:
         try:
             user = await timely_point(lambda: client.get_user(user_id=int(customer.provider_id), budget=budget), budget)
@@ -238,6 +294,8 @@ async def recover_one(
             budget=budget,
             require_discovery=resolution is not None,
             retain_agreement=retain_point,
+            read_agreement=read_agreement,
+            read_subscription=read_subscription,
         )
         if found is None:
             if resolution is not None:
