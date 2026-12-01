@@ -450,6 +450,7 @@
     "paymentTargetNote": "This is a customer-wide billing view. Select the stated agreement in the widget; no product filter is applied.",
     "selectedPurchase": "Selected purchase",
     "accountView": "View account without selecting a purchase",
+    "chooseView": "Choose a billing view",
     "selectionUnavailable": "The selected purchase could not be verified. Select it from the list or open the product page.",
     "purchaseOption": "{product} · purchase {id}",
     "selectedProduct": "Selected product: {product}",
@@ -495,6 +496,7 @@
       "awaiting_external_result": "Your purchase has been saved.",
       "linked": "Subscription prepared",
       "resolved_no_external_effect": "This purchase was resolved without an external effect.",
+      "resolved_external_terminal": "This purchase was closed after its original billing records were verified as terminal.",
       "failed_before_external_effect": "This purchase stopped before any financial creation.",
       "manual_review": "The purchase needs recovery or operator review."
     },

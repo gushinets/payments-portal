@@ -778,12 +778,18 @@ Operator procedure:
    remain, inspect their exact case IDs/digests. Use only the supported audited
    `resolve-review` actions above after establishing their required proof. These
    actions cannot adopt an arbitrary ID or assert payment.
-6. If no original object can be proved, retain the hold and investigate with
-   LBX using the saved original-operation evidence. This build has no supported
-   "declare absent / reset unknown purchase" operation (ANY-821). Do not delete
-   work/operation rows or force-release the hold to start a replacement.
+6. If payable recovery cannot complete, inspect whether both original
+   operations qualify for the
+   [ANY-821 quiesced maintenance procedure](ANY-709-billing-runbook.md#resolve-a-held-purchase-or-close-a-late-object-case-any-821).
+   With definitive no-send or terminal proof for the exact pair, the operator
+   can resolve the purchase and release its hold. An empty list or unavailable
+   point leaves the hold in place. A late exact live object can block new
+   CREATE, first binding and first-primary selection even if later lists omit
+   it. Use `close-late-case` under the same maintenance procedure with newer
+   definitive evidence for that case.
 
-An explicit user's "Continue recovery" also remains available after the pause.
+The buyer's "Continue recovery" remains available after the pause on the
+saved purchase in the cabinet and on its product page.
 It can prove the original through GET but cannot repeat an uncertain financial
 CREATE. After a successful recovery, normal monitoring of the now-bound
 subscription resumes; first binding alone does not establish positive trust.

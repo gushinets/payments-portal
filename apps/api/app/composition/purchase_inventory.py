@@ -15,7 +15,7 @@ from app.composition.purchase_late_objects import (
     bound_inventory_rechecks,
     compare_inventory_lists,
     read_bound_inventory_subscription,
-    read_inventory_point,
+    read_inventory_agreement,
     read_inventory_subscription,
     retain_late_subscription,
     retain_listed_late_subscriptions,
@@ -199,6 +199,7 @@ async def collect_inventory(
                 await delegate(record_customer_conflict, factory, current, work_claim, provider_id=current.provider_id)
                 raise LbxScopeMismatch()
         customer_verified = reuse is None or reuse.customer_verified
+        verified_account = initial[0].account_id if customer_verified and initial else None
         read_candidate = partial(
             read_inventory_subscription,
             client,
@@ -206,7 +207,7 @@ async def collect_inventory(
             current,
             budget=budget,
             delegate=delegate,
-            account_id=initial[0].account_id if customer_verified and initial else None,
+            account_id=verified_account,
         )
         read_bound_candidate = partial(
             read_bound_inventory_subscription, read_bound, read_candidate, agreements.keys(), retain_late_point
@@ -396,24 +397,23 @@ async def collect_inventory(
                 continue
             if known is not None and (owner is None or owner.id == known.id):
                 continue
-            agreement = await read_inventory_point(
-                lambda: client.get_agreement(agreement_id=point.agreement_id, budget=budget), budget
+            account = verified_account if witness is not None and owner is None else None
+            agreement_read = await read_inventory_agreement(
+                client, factory, current, point.agreement_id, budget=budget, delegate=delegate, account_id=account
             )
-            if agreement is None or (agreement.agreement_id, agreement.user_id) != (
-                point.agreement_id,
-                int(current.provider_id),
-            ):
+            if agreement_read is None:
                 complete = False
                 continue
             if (
                 witness is not None
                 and point_at is not None
-                and await retain_late_point(point, witness, point_at, agreement=agreement)
+                and await retain_late_point(point, witness, point_at, agreement_read=agreement_read)
                 is LateSubscriptionCheck.PROVEN
             ):
                 for product in affected:
                     candidates[product].pop()
                 continue
+            agreement = agreement_read.point
             if owner is not None and customer_verified:
                 original = next(op for op in owner.operations if op.kind == Kind.AGREEMENT)
                 if is_open_original_agreement(

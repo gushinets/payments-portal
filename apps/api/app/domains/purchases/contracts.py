@@ -50,11 +50,14 @@ class PurchaseRefused(BillingRefused):
     pass
 
 
+PREPARATION_INCIDENT = "purchase_inventory_incomplete"
+
+
 class PurchaseInventoryIncomplete(PurchaseRefused):
     """Absence of complete inventory proof permits a later read, never a send."""
 
     def __init__(self) -> None:
-        super().__init__("purchase_inventory_incomplete", 409)
+        super().__init__(PREPARATION_INCIDENT, 409)
 
 
 class LegalSelection(BaseModel):

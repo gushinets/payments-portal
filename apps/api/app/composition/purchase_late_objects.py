@@ -9,9 +9,9 @@ from typing import Any, NamedTuple
 
 from app.domains.billing.contracts import CustomerOpen
 from app.domains.billing.financial_point import FinancialPoint, FinancialPointFact as Fact
+from app.domains.billing.late_object_contracts import LateRead
 from app.domains.billing.late_purchase_cases import (
     LateOwner,
-    LateRead,
     late_owner_by_agreement_number,
     late_owners,
     known_late_subscription_pairs,
@@ -24,7 +24,9 @@ from app.domains.billing.reconciliation_contracts import ReconciliationSubject
 from app.domains.billing.work_contracts import WorkClaim
 from app.domains.catalog.publication import SessionFactory
 from app.domains.purchases.contracts import Purchase, PurchaseInventoryIncomplete
+from app.domains.purchases.financial_points import FinancialRecoverySubject
 from app.infrastructure.preflight import PreflightBudget, PreflightCleanupPending, PreflightDeadlineExceeded
+from app.integrations.lbx import financial
 from app.integrations.lbx.client import LbxServerClient
 from app.integrations.lbx.errors import (
     LbxAttemptsExhausted,
@@ -36,8 +38,7 @@ from app.integrations.lbx.errors import (
     LbxTimeout,
     LbxUnavailable,
 )
-from app.integrations.lbx.financial import Agreement, Subscription, agreement_is_closed, prove_agreement
-from app.integrations.lbx.financial import subscription_lifecycle
+from app.integrations.lbx.financial import Agreement, Subscription
 from app.integrations.lbx.reconciliation import MAX_RELEVANT_SUBSCRIPTIONS, timely_point
 from app.models import ExternalCreateOperationKind as Kind, ExternalSubscriptionLifecycleStatus as Lifecycle
 
@@ -50,16 +51,22 @@ class LateSubscriptionCheck(StrEnum):
     AGREEMENT_UNAVAILABLE = "agreement_unavailable"
 
 
+class LateAgreementRead(NamedTuple):
+    point: Agreement
+    witness: LateRead | None = None
+    point_at: datetime | None = None
+
+
 def _original_agreement(agreement: Agreement, owner: LateOwner, customer: CustomerOpen) -> bool:
     expected = owner.agreement
-    if (
-        str(agreement.agreement_id) != expected.provider_object_id
-        or customer.provider_id != expected.provider_customer_id
-        or agreement.create_date != expected.create_date.isoformat()
+    if (str(agreement.agreement_id), customer.provider_id, agreement.create_date) != (
+        expected.provider_object_id,
+        expected.provider_customer_id,
+        expected.create_date.isoformat(),
     ):
         return False
     try:
-        prove_agreement(
+        financial.prove_agreement(
             agreement,
             user_id=int(expected.provider_customer_id),
             seller_id=expected.seller_id,
@@ -68,6 +75,42 @@ def _original_agreement(agreement: Agreement, owner: LateOwner, customer: Custom
     except LbxError:
         return False
     return True
+
+
+async def retain_open_late_agreement(
+    factory: SessionFactory,
+    customer: CustomerOpen,
+    read: LateAgreementRead,
+    *,
+    delegate: Callable[..., Awaitable[Any]],
+    owner: LateOwner | None = None,
+    source: ReconciliationSubject | FinancialRecoverySubject | None = None,
+    work_claim: WorkClaim | None = None,
+) -> None:
+    """Record an exact open point, resolving the historical owner when needed."""
+    if read.witness is None or read.point_at is None:
+        return
+    agreement = read.point
+    agreement_id = str(agreement.agreement_id)
+    if owner is None:
+        key = (Kind.AGREEMENT, agreement_id)
+        owners = await delegate(late_owners, factory, customer.customer_id, {key})
+        owner = owners.get(key)
+    if owner is None or not _original_agreement(agreement, owner, customer) or financial.agreement_is_closed(agreement):
+        return
+    await delegate(
+        record_late_point,
+        factory,
+        owner,
+        customer,
+        read.witness,
+        FinancialPoint(
+            kind=Kind.AGREEMENT, provider_object_id=agreement_id, fact=Fact.AGREEMENT_OPEN, point_read_at=read.point_at
+        ),
+        observed_agreement_id=agreement_id,
+        source=source,
+        work_claim=work_claim,
+    )
 
 
 async def retain_late_subscription(
@@ -81,9 +124,9 @@ async def retain_late_subscription(
     budget: PreflightBudget,
     delegate: Callable[..., Awaitable[Any]],
     owners: dict[tuple[Kind, str], LateOwner] | None = None,
-    source: ReconciliationSubject | None = None,
+    source: ReconciliationSubject | FinancialRecoverySubject | None = None,
     work_claim: WorkClaim | None = None,
-    agreement: Agreement | None = None,
+    agreement_read: LateAgreementRead | None = None,
 ) -> LateSubscriptionCheck:
     """Verify the historical relationship and retain any proven live point."""
     subscription_id, agreement_id = str(point.subscription_id), str(point.agreement_id)
@@ -92,13 +135,13 @@ async def retain_late_subscription(
         owners = await delegate(late_owners, factory, customer.customer_id, keys)
     owner = owners.get((Kind.AGREEMENT, agreement_id))
     subscription_owner = owners.get((Kind.SUBSCRIPTION, subscription_id))
+    agreement, agreement_witness, agreement_at = agreement_read or (None, None, None)
     if owner is None and agreement is not None and agreement.agreement_number:
         owner = await delegate(
             late_owner_by_agreement_number, factory, customer.customer_id, agreement_id, agreement.agreement_number
         )
-    if owner is None or (subscription_owner is not None and subscription_owner != owner):
+    if owner is None:
         return LateSubscriptionCheck.UNPROVEN
-    agreement_witness, agreement_at = None, None
     if agreement is None:
         agreement_witness = await delegate(
             start_late_read, factory, owner.scope.account_id, Kind.AGREEMENT, agreement_id, customer.customer_id
@@ -114,10 +157,12 @@ async def retain_late_subscription(
         agreement_at = await delegate(read_source_time, factory)
     if not _original_agreement(agreement, owner, customer):
         return LateSubscriptionCheck.UNPROVEN
-    try:
-        lifecycle, _, _ = subscription_lifecycle(point)
-    except LbxResponseInvalid:
-        lifecycle = None
+    lifecycle = None
+    if subscription_owner is None or subscription_owner == owner:
+        try:
+            lifecycle, _, _ = financial.subscription_lifecycle(point)
+        except LbxResponseInvalid:
+            pass
     if lifecycle is not None and lifecycle != Lifecycle.ENDED:
         await delegate(
             record_late_point,
@@ -135,28 +180,18 @@ async def retain_late_subscription(
             source=source,
             work_claim=work_claim,
         )
-    if agreement_witness is not None and agreement_at is not None:
-        try:
-            agreement_open = not agreement_is_closed(agreement)
-        except LbxResponseInvalid:
-            return LateSubscriptionCheck.UNPROVEN
-        if agreement_open:
-            await delegate(
-                record_late_point,
-                factory,
-                owner,
-                customer,
-                agreement_witness,
-                FinancialPoint(
-                    kind=Kind.AGREEMENT,
-                    provider_object_id=agreement_id,
-                    fact=Fact.AGREEMENT_OPEN,
-                    point_read_at=agreement_at,
-                ),
-                observed_agreement_id=agreement_id,
-                source=source,
-                work_claim=work_claim,
-            )
+    try:
+        await retain_open_late_agreement(
+            factory,
+            customer,
+            LateAgreementRead(agreement, agreement_witness, agreement_at),
+            delegate=delegate,
+            owner=owner,
+            source=source,
+            work_claim=work_claim,
+        )
+    except LbxResponseInvalid:
+        return LateSubscriptionCheck.UNPROVEN
     return LateSubscriptionCheck.PROVEN if lifecycle is not None else LateSubscriptionCheck.UNPROVEN
 
 
@@ -322,18 +357,9 @@ async def recover_late_original(
     at = await delegate(read_source_time, factory)
     if not _original_agreement(agreement, owner, customer):
         raise LbxScopeMismatch()
-    if not agreement_is_closed(agreement):
-        await delegate(
-            record_late_point,
-            factory,
-            owner,
-            customer,
-            witness,
-            FinancialPoint(
-                kind=Kind.AGREEMENT, provider_object_id=agreement_id, fact=Fact.AGREEMENT_OPEN, point_read_at=at
-            ),
-            observed_agreement_id=agreement_id,
-        )
+    await retain_open_late_agreement(
+        factory, customer, LateAgreementRead(agreement, witness, at), delegate=delegate, owner=owner
+    )
     subscription_ids = dict.fromkeys((owner.subscription.provider_object_id,) if owner.subscription is not None else ())
     reviewed = await delegate(reviewed_subscription_ids, factory, owner, limit=MAX_RELEVANT_SUBSCRIPTIONS + 1)
     subscription_ids.update(dict.fromkeys(reviewed))
@@ -360,7 +386,7 @@ async def recover_late_original(
             budget=budget,
             delegate=delegate,
             owners=owners,
-            agreement=agreement,
+            agreement_read=LateAgreementRead(agreement),  # The agreement was handled above.
         )
         if check is not LateSubscriptionCheck.PROVEN:
             raise LbxScopeMismatch()
@@ -376,6 +402,27 @@ async def read_inventory_point[T](read: Callable[[], Awaitable[T]], budget: Pref
         return await timely_point(read, budget)
     except (*_TEMPORARY_POINT_FAILURES, LbxResponseInvalid, LbxProviderRejected):
         return None
+
+
+async def read_inventory_agreement(
+    client: LbxServerClient,
+    factory: SessionFactory,
+    customer: CustomerOpen,
+    agreement_id: int,
+    *,
+    account_id: str | None,
+    budget: PreflightBudget,
+    delegate: Callable[..., Awaitable[Any]],
+) -> LateAgreementRead | None:
+    witness = (
+        await delegate(start_late_read, factory, account_id, Kind.AGREEMENT, str(agreement_id), customer.customer_id)
+        if account_id is not None
+        else None
+    )
+    point = await read_inventory_point(lambda: client.get_agreement(agreement_id=agreement_id, budget=budget), budget)
+    if point is None or (point.agreement_id, point.user_id) != (agreement_id, int(customer.provider_id)):
+        return None
+    return LateAgreementRead(point, witness, await delegate(read_source_time, factory) if witness is not None else None)
 
 
 type CanonicalPointObserver = Callable[[Subscription, bool], None]

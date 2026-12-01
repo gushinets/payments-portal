@@ -1,6 +1,7 @@
 """Evidence retained by the two late-object readers and the local closure command."""
 
-from datetime import date
+from dataclasses import dataclass
+from datetime import date, datetime
 from typing import Annotated, Literal, Self
 from uuid import UUID
 
@@ -23,6 +24,13 @@ LATE_CASE_REASON = "purchase_late_external_object"
 LATE_CASE_SCHEMA = "any821-late-object:v1"
 LATE_CLOSURE_SCHEMA = "any821-late-object-closure:v1"
 LATE_EVIDENCE_SCHEMA = "any821-late-object-evidence:v1"
+
+
+@dataclass(frozen=True)
+class LateRead:
+    object_reference: str
+    started_at: datetime
+    committed_closures: dict[UUID, UUID]
 
 
 class LateCaseEvidence(ResolutionModel):

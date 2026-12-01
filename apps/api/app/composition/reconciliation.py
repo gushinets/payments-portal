@@ -20,7 +20,8 @@ from app.composition.sources import SourceResources
 from app.core.settings import Settings
 from app.domains.billing.contracts import BillingRefused, CustomerOpen
 from app.domains.billing.financial_point import FinancialPoint, FinancialPointFact
-from app.domains.billing.late_purchase_cases import LateRead, start_late_read
+from app.domains.billing.late_object_contracts import LateRead
+from app.domains.billing.late_purchase_cases import start_late_read
 from app.domains.billing.paid_allowances import frozen_cycle_offset
 from app.domains.billing.paid_policy import MeteringPolicy
 from app.domains.billing.reconciliation import apply_reconciliation, claim_reconciliation, read_source_time

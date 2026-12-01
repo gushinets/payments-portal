@@ -1,6 +1,6 @@
 """Local versions and admission effects for the shared scoped inventory."""
 
-from uuid import uuid4
+from uuid import UUID, uuid4
 
 from sqlalchemy.orm import Session
 
@@ -10,6 +10,7 @@ from app.domains.catalog.publication import SessionFactory
 from app.domains.purchases import service
 from app.domains.purchases.contracts import Purchase
 from app.domains.purchases.inventory_contracts import InventoryResult, InventoryStale
+from app.domains.purchases.preparation import record_preparation_incident
 from app.infrastructure.queries import purchases as queries
 from app.infrastructure.queries.billing_customers import customer_operation
 from app.models import ExternalBillingCustomerBindingState as Binding, ExternalCreateOperationState as State
@@ -71,15 +72,23 @@ def invalidate_unsent(db: Session, purchase: Purchase) -> bool:
     return changed
 
 
-def block_admission(factory: SessionFactory, result: InventoryResult, purchase: Purchase) -> None:
+def block_admission(
+    factory: SessionFactory, result: InventoryResult, purchase: Purchase, *, record_incident_for: UUID | None = None
+) -> None:
     with factory() as db:
-        service._locked(db, purchase)
+        row = service._locked(db, purchase)
         validate_inventory(db, result)
         if invalidate_unsent(db, purchase):
             from app.core.time import utc_now
             from app.models import PurchaseIntentState
 
-            row = service._locked(db, purchase)
             row.state = PurchaseIntentState.AWAITING_EXTERNAL_RESULT
             row.state_updated_at = utc_now()
+        if record_incident_for is not None:
+            operation = next(
+                op
+                for op in queries.operations(db, purchase.id, lock=True)
+                if op.create_operation_id == record_incident_for
+            )
+            record_preparation_incident(db, operation)
         db.commit()

@@ -3,6 +3,7 @@
 import json
 import copy
 import subprocess
+import sys
 from datetime import UTC, date, datetime, timedelta
 from pathlib import Path
 from uuid import uuid4
@@ -10,6 +11,7 @@ from uuid import uuid4
 import httpx
 import pytest
 from alembic import command
+from fastapi import FastAPI
 from sqlalchemy import select, text, update
 from sqlalchemy.engine import URL
 from sqlalchemy.orm import Session, sessionmaker
@@ -18,19 +20,28 @@ from starlette.concurrency import run_in_threadpool
 from app.cli import billing_purchases
 from app.composition import purchase_resolution
 from app.composition.backend_consumers import initialize_backend_consumers
+from app.composition.mapping_operator import resolve_operator_principal
 from app.composition.purchases import advance_purchase
 from app.composition.reconciliation import reconcile_subscription
 from app.domains.billing import background_recovery, work
+from app.domains.billing import router as billing_routes
 from app.domains.billing.contracts import BillingRefused
 from app.domains.billing.financial_point import FinancialPoint, FinancialPointFact
 from app.domains.billing.operator_diagnostics import inspect_evidence
-from app.domains.billing.purchase_resolution_contracts import PurchaseResolutionRequest
+from app.domains.billing.purchase_resolution_contracts import (
+    PurchaseResolutionRequest,
+    PurchaseResolutionResult,
+    TerminalAgreement,
+    TerminalSubscription,
+)
 from app.domains.billing.reconciliation import claim_reconciliation, read_source_time
 from app.domains.billing.reconciliation_evidence import retain_canonical_point
 from app.domains.billing.work_contracts import WorkLane
 from app.domains.purchases import financial, service
-from app.domains.purchases.contracts import Purchase, PurchaseRefused
+from app.domains.purchases import router as purchase_routes
+from app.domains.purchases.contracts import Purchase, PurchaseInventoryIncomplete, PurchaseRefused
 from app.infrastructure.queries import billing_background, billing_work
+from app.http.dependencies import get_session_factory
 from app.integrations.lbx.errors import LbxUnavailable
 from app.integrations.lbx.financial import NewAgreement
 from app.models import (
@@ -54,6 +65,7 @@ from apps.api.tests.factories.original_operation import original_proof
 from apps.api.tests.support.any709_step3 import PurchaseTransport
 from apps.api.tests.support.backend_consumers import backend_consumer
 from apps.api.tests.support.postgres import alembic_test_config
+from apps.api.tests.support.settings import api_test_environment
 from apps.api.tests.test_any709_step3_postgres import TOKEN, accept
 from apps.api.tests.test_billing_background_recovery_postgres import (
     anyio_backend as anyio_backend,
@@ -599,10 +611,12 @@ async def test_resolved_unbound_id_refuses_first_binding_for_a_new_purchase(
     assert financial.bind_financial(factory, snapshot, claimed, 457, proof=proof)
 
 
+@pytest.mark.parametrize("stage", ["inventory", "original_discovery"])
 async def test_resolution_accepts_two_never_sent_operations_after_real_read_failure(
     background_scenario: tuple,
     postgres_session_factory: sessionmaker[Session],
     monkeypatch: pytest.MonkeyPatch,
+    stage: str,
 ) -> None:
     transport, sources, purchase = background_scenario
     factory, config = postgres_session_factory, step1_settings()
@@ -610,14 +624,15 @@ async def test_resolution_accepts_two_never_sent_operations_after_real_read_fail
     async def unavailable(**kwargs: object) -> None:
         raise LbxUnavailable()
 
-    monkeypatch.setattr(sources.require_lbx(), "discover_agreements", unavailable)
+    method = "discover_subscriptions" if stage == "inventory" else "discover_agreements"
+    monkeypatch.setattr(sources.require_lbx(), method, unavailable)
     start = len(transport.requests)
-    with pytest.raises(LbxUnavailable):
+    with pytest.raises(PurchaseInventoryIncomplete if stage == "inventory" else LbxUnavailable):
         await advance_purchase(sources, config, factory=factory, token=TOKEN, purchase_id=purchase.id)
     assert all(item.method == "GET" for item in transport.requests[start:])
     saved = service.read_purchase(factory, purchase.user_id, purchase.id)
     assert saved.state == Intent.AWAITING_EXTERNAL_RESULT
-    assert all(op.state == "pending" and op.bound_id is None for op in saved.operations)
+    assert all(op.state == State.PENDING and op.bound_id is None for op in saved.operations)
     request = request_for(factory, saved, transport, agreement=False, sub=False)
     result = purchase_resolution.resolve_purchase(factory, config, request, PRINCIPAL)
     assert result.state == Intent.RESOLVED_NO_EXTERNAL_EFFECT
@@ -628,6 +643,8 @@ async def test_resolution_retires_only_owned_primary_and_replacement_gets_first_
     background_scenario: tuple,
     postgres_session_factory: sessionmaker[Session],
     monkeypatch: pytest.MonkeyPatch,
+    database_test_url: URL,
+    tmp_path: Path,
 ) -> None:
     transport, sources, purchase = background_scenario
     factory = postgres_session_factory
@@ -651,7 +668,90 @@ async def test_resolution_retires_only_owned_primary_and_replacement_gets_first_
     with factory() as db:
         db.get(ExternalSubscription, sub_id).reconciliation_lease_expires_at = old_point_at - timedelta(seconds=1)
         db.commit()
+    # Collect terminal evidence after the last producer stopped. The local
+    # projection deliberately retains its last ACTIVE observation.
+    drained_at = read_source_time(factory)
+    transport.subscriptions[0]["state"] = 3
+    transport.agreements[0]["close_date"] = drained_at.date().isoformat()
+    provider = sources.require_lbx()
+    async with sources.billing.operation() as budget:
+        agreement = await provider.get_agreement(agreement_id=int(purchase.operations[0].bound_id), budget=budget)
+        agreement_read_at = read_source_time(factory)
+        subscription = await provider.get_subscription(
+            subscription_id=int(purchase.operations[1].bound_id), budget=budget
+        )
+        subscription_read_at = read_source_time(factory)
+    confirmed_at = read_source_time(factory)
     request = request_for(factory, purchase, transport, agreement=True, sub=True)
+    agreement_proof, subscription_proof = request.evidence.agreement, request.evidence.subscription
+    assert isinstance(agreement_proof, TerminalAgreement) and isinstance(subscription_proof, TerminalSubscription)
+    assert agreement.close_date == agreement_proof.close_date.isoformat()
+    assert str(subscription.agreement_id) == agreement_proof.provider_object_id and subscription.state == 3
+    request = request.model_copy(
+        update={
+            "evidence": request.evidence.model_copy(
+                update={
+                    "drained_at": drained_at,
+                    "agreement": agreement_proof.model_copy(
+                        update={
+                            "point_read_at": agreement_read_at,
+                            "confirmation": agreement_proof.confirmation.model_copy(
+                                update={"confirmed_at": confirmed_at}
+                            ),
+                        }
+                    ),
+                    "subscription": subscription_proof.model_copy(
+                        update={
+                            "point_read_at": subscription_read_at,
+                            "confirmation": subscription_proof.confirmation.model_copy(
+                                update={"confirmed_at": confirmed_at}
+                            ),
+                        }
+                    ),
+                }
+            )
+        }
+    )
+    scope_args = ["--user-id", str(purchase.user_id), "--purchase-id", str(purchase.id)]
+    environment = api_test_environment(
+        PYTHONPATH=str(repo.API_DIR),
+        DATABASE_URL=database_test_url.render_as_string(hide_password=False),
+        LBX_BASE_URL=config.lbx_base_url,
+        LBX_SERVER_USERNAME=config.lbx_server_username.get_secret_value(),
+        LBX_SERVER_PASSWORD=config.lbx_server_password.get_secret_value(),
+        LBX_SELLER_ORGANIZATION_ID=str(config.lbx_seller_organization_id),
+    )
+
+    def cli(*arguments: str) -> dict[str, object]:
+        process = subprocess.run(
+            [sys.executable, "-m", "app.cli.billing_purchases", *arguments, *scope_args],
+            env=environment,
+            cwd=tmp_path,
+            capture_output=True,
+            text=True,
+            timeout=15,
+            check=False,
+        )
+        assert process.returncode == 0, process.stderr
+        output = json.loads(process.stdout)
+        assert output.pop("operator_principal") == resolve_operator_principal()
+        return output
+
+    inspection = await run_in_threadpool(cli, "inspect")
+    assert inspection["terminal_resolution"]["expected_digest"] == request.expected_digest
+    evidence_file = tmp_path / "terminal-evidence.json"
+    evidence_file.write_text(request.evidence.model_dump_json(), encoding="utf-8")
+    resolve_args = (
+        "resolve-purchase",
+        "--expected-digest",
+        request.expected_digest,
+        "--evidence-file",
+        str(evidence_file),
+        "--reason",
+        request.reason,
+        "--reference",
+        request.reference,
+    )
 
     with factory() as db:
         sub = db.get(ExternalSubscription, sub_id)
@@ -659,7 +759,7 @@ async def test_resolution_retires_only_owned_primary_and_replacement_gets_first_
         allowance_ids = set(db.scalars(select(PurchasedAllowance.allowance_id)))
         shared = db.scalar(select(BillingWorkItem).where(BillingWorkItem.work_kind == Work.CUSTOMER_INVENTORY))
         shared_version = (shared.work_item_id, shared.enqueue_generation, shared.work_state)
-    result = purchase_resolution.resolve_purchase(factory, config, request, PRINCIPAL)
+    result = PurchaseResolutionResult.model_validate(await run_in_threadpool(cli, *resolve_args))
     assert result.retired_primary_subscription_id == sub_id
     updated, access = effective(factory)
     assert updated == result.access_revision and updated > revision
@@ -733,9 +833,6 @@ async def test_resolution_retires_only_owned_primary_and_replacement_gets_first_
         )
         assert db.scalar(select(BillingWorkItem).where(BillingWorkItem.scope_reference == str(sub_id))) is None
 
-    # The provider fixture has ended; the old durable projection still says ACTIVE.
-    transport.subscriptions[0]["state"] = 3
-    transport.agreements[0]["close_date"] = datetime.now(UTC).date().isoformat()
     current_offer = copy.deepcopy(transport.offer)
     current_offer.tariff_id = 702
     current_offer.bodies = {
@@ -750,6 +847,8 @@ async def test_resolution_retires_only_owned_primary_and_replacement_gets_first_
 
     monkeypatch.setattr(transport.offer, "respond", both_tariffs)
     replacement = await accept(sources, factory, key="replacement-original")
+    assert replacement.id != purchase.id
+    assert replacement.accepted.meaning.expected_fingerprint != purchase.accepted.meaning.expected_fingerprint
     replacement = await advance_purchase(sources, config, factory=factory, token=TOKEN, purchase_id=replacement.id)
     assert replacement.state == Intent.LINKED
     new_operation_ids = [op.bound_id for op in replacement.operations]
@@ -759,6 +858,10 @@ async def test_resolution_retires_only_owned_primary_and_replacement_gets_first_
         state=2, last_tariffication_period_start="2026-10-01", last_tariffication_period_end="2026-10-31"
     )
     with factory() as db:
+        old_row = db.get(PurchaseIntent, purchase.id)
+        new_row = db.get(PurchaseIntent, replacement.id)
+        assert old_row.legal_acceptance_event_id != new_row.legal_acceptance_event_id
+        assert old_row.client_idempotency_key != new_row.client_idempotency_key
         replacement_sub_id = db.scalar(
             select(ExternalSubscription.subscription_id).where(
                 ExternalSubscription.purchase_intent_id == replacement.id
@@ -787,8 +890,35 @@ async def test_resolution_retires_only_owned_primary_and_replacement_gets_first_
         replacement.accepted.selection.product_id,
         unrelated.accepted.selection.product_id,
     }
-    assert purchase_resolution.resolve_purchase(factory, config, request, PRINCIPAL) == result
-    assert service.read_purchase(factory, replacement.user_id, replacement.id).held
+    assert PurchaseResolutionResult.model_validate(await run_in_threadpool(cli, *resolve_args)) == result
+
+    monkeypatch.setattr(purchase_routes, "settings", config)
+    monkeypatch.setattr(billing_routes, "settings", config)
+    app = FastAPI()
+    app.include_router(purchase_routes.router)
+    app.include_router(billing_routes.router)
+    app.dependency_overrides[get_session_factory] = lambda: factory
+    app.state.sources = sources
+    before_reads = len(transport.requests)
+    async with httpx.AsyncClient(
+        transport=httpx.ASGITransport(app=app),
+        base_url="http://portal.test",
+        headers={"Authorization": f"Bearer {TOKEN}"},
+    ) as client:
+        exact = await client.get(f"/api/purchase-intents/{purchase.id}")
+        assert exact.status_code == 200 and exact.headers["Cache-Control"] == "no-store"
+        assert exact.json()["purchase_intent_id"] == str(purchase.id)
+        assert exact.json()["state"] == Intent.RESOLVED_EXTERNAL_TERMINAL
+        assert exact.json()["scope_held"] is False
+        current = await client.get(
+            "/api/purchase-intents/current", params={"product_id": purchase.accepted.selection.product_id}
+        )
+        assert current.json()["purchase"]["purchase_intent_id"] == str(replacement.id)
+        held = (await client.get("/api/purchase-intents")).json()["purchases"]
+        assert {item["purchase_intent_id"] for item in held} == {str(replacement.id), str(unrelated.id)}
+        widget = await client.post("/api/billing/widget-bootstrap", json={"purchase_intent_id": str(purchase.id)})
+        assert widget.status_code == 409 and widget.json()["detail"]["code"] == "purchase_not_prepared"
+    assert len(transport.requests) == before_reads
 
 
 async def test_purchase_resolution_migration_preserves_history_and_guards_downgrade(

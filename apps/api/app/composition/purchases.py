@@ -32,6 +32,7 @@ from app.domains.catalog.link_publication import StoredProductLink
 from app.domains.catalog.product_link import CurrentOffer
 from app.domains.catalog.publication import SessionFactory
 from app.domains.purchases.contracts import (
+    PREPARATION_INCIDENT,
     FinancialOperation,
     LegalEvidence,
     Purchase,
@@ -176,8 +177,17 @@ async def _prepare(
             )
             try:
                 inventory.require_clear(purchase)
-            except PurchaseRefused:
-                await run_in_threadpool(block_admission, factory, inventory, purchase)
+            except PurchaseRefused as error:
+                await run_in_threadpool(
+                    block_admission,
+                    factory,
+                    inventory,
+                    purchase,
+                    record_incident_for=operation.id
+                    if isinstance(error, PurchaseInventoryIncomplete)
+                    and inventory.reads_incomplete(purchase.accepted.selection.product_id)
+                    else None,
+                )
                 raise
             try:
                 found = await _find_financial(
@@ -203,7 +213,7 @@ async def _prepare(
                     factory,
                     purchase,
                     operation,
-                    failure_facts={"code": financial.PREPARATION_INCIDENT},
+                    failure_facts={"code": PREPARATION_INCIDENT},
                 )
                 raise
             except (LbxScopeMismatch, PurchaseRefused) as error:

@@ -450,6 +450,7 @@
     "paymentTargetNote": "Esta vista abarca toda la cuenta del cliente. Selecciona el contrato indicado en el widget; no se aplica ningún filtro de producto.",
     "selectedPurchase": "Compra seleccionada",
     "accountView": "Ver la cuenta sin seleccionar una compra",
+    "chooseView": "Elige una vista de facturación",
     "selectionUnavailable": "No se pudo verificar la compra seleccionada. Selecciónala de la lista o abre la página del producto.",
     "purchaseOption": "{product} · compra {id}",
     "selectedProduct": "Producto seleccionado: {product}",
@@ -495,6 +496,7 @@
       "awaiting_external_result": "Tu compra se ha guardado.",
       "linked": "Suscripción preparada",
       "resolved_no_external_effect": "La compra se resolvió sin efectos externos.",
+      "resolved_external_terminal": "Esta compra se cerró tras confirmar la finalización definitiva de las operaciones de facturación originales.",
       "failed_before_external_effect": "La compra se detuvo antes de crear objetos financieros.",
       "manual_review": "La compra necesita recuperación o revisión de un operador."
     },
