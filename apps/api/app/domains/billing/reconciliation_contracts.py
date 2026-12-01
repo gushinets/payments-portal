@@ -18,7 +18,9 @@ from app.models import (
 )
 
 if TYPE_CHECKING:
-    from app.domains.catalog.commercial_offer import CommercialPeriod
+    from sqlalchemy.orm import Session
+
+    from app.domains.purchases.contracts import AcceptedPurchase
     from app.models import BillingStateObservation, ExternalSubscription
 
 RECONCILIATION_SCHEMA = "subscription-reconciliation:v2"
@@ -101,6 +103,7 @@ class SubscriptionProof:
     access_end_at: datetime | None = None
     existing_allowance_only: bool = False
     preserved_close_day: date | None = None
+    reencoded_close_restricted_cycle: CalendarEvidence | None = None
 
     def document(self) -> dict[str, object]:
         """Redacted JSON evidence shared by preparation and authoritative apply."""
@@ -109,6 +112,9 @@ class SubscriptionProof:
         fields.pop("preserved_close_day")
         if self.preserved_close_day is not None:
             fields["preserved_close_day"] = self.preserved_close_day.isoformat()
+        fields.pop("reencoded_close_restricted_cycle")
+        if self.reencoded_close_restricted_cycle is not None:
+            fields["reencoded_close_restricted_cycle"] = self.reencoded_close_restricted_cycle.model_dump(mode="json")
         return {
             **fields,
             "read_started_at": self.read_started_at.isoformat(),
@@ -118,7 +124,10 @@ class SubscriptionProof:
         }
 
 
-type RetainCalendar = Callable[[SubscriptionProof, CommercialPeriod, BillingStateObservation | None], SubscriptionProof]
+type RetainCalendar = Callable[
+    [Session, ExternalSubscription, AcceptedPurchase, SubscriptionProof, BillingStateObservation | None],
+    SubscriptionProof,
+]
 
 
 @dataclass(frozen=True)

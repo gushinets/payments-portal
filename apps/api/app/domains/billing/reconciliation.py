@@ -284,7 +284,7 @@ def apply_reconciliation(
         if latest is not None and as_utc(latest.observed_at) > proof.read_started_at:
             raise BillingRefused("subscription_reconciliation_stale", 409)
         if retain_calendar is not None:
-            proof = retain_calendar(proof, purchase.accepted.offer.period, latest)
+            proof = retain_calendar(db, current, purchase.accepted, proof, latest)
         service._verify_original_consent(db, row, purchase.accepted)
         due = effective_deadline(scope)
         if due is not None and due <= now:

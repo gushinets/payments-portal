@@ -203,6 +203,34 @@ def test_monthly_close_requires_valid_subscription_end_to_preserve_allowance(
     assert proof.existing_allowance_only is preserve
 
 
+@pytest.mark.parametrize(
+    ("end", "instance_end", "reuse"),
+    [
+        ("2026-11-12", None, False),
+        ("2026-11-13", None, True),
+        ("2026-12-12 23:30:00", None, True),
+        ("2026-12-13", None, False),
+        ("2026-12-13 00:00:00", None, False),
+        ("2026-11-14", "2026-11-15", False),
+    ],
+)
+def test_offset_free_close_respects_timestamp_cycle_anchor_bounds(
+    end: str, instance_end: str | None, reuse: bool
+) -> None:
+    anchor = "2026-11-13T00:00:00+03:00"
+    proof = normalized_proof(
+        start="2026-11-12T21:00:00Z",
+        end="2026-12-12T21:00:00Z",
+        subscription_start=anchor,
+        instance_start=anchor,
+        subscription_end=end,
+        instance_end=instance_end,
+    )
+
+    assert proof.existing_allowance_only is reuse
+    assert proof.access_end_at is None
+
+
 def test_monthly_instance_reanchoring_cannot_reset_an_established_cycle() -> None:
     initial = normalized_proof()
     changed = normalized_proof(
