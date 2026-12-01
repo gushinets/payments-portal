@@ -21,6 +21,7 @@ from app.domains.billing.late_purchase_cases import require_clear_late_scope
 from app.domains.catalog.publication import SessionFactory
 from app.domains.identity.services.auth import as_utc
 from app.domains.purchases.contracts import (
+    PREPARATION_INCIDENT,
     FinancialOperation,
     FinancialRequestDocument,
     FinancialFailureFacts,
@@ -34,9 +35,8 @@ from app.domains.purchases.financial_points import (
     pending_financial_request,
 )
 from app.domains.billing.purchase_resolution_audit import require_available_object
-from app.domains.purchases.preparation import record_first_binding
+from app.domains.purchases.preparation import record_first_binding, record_preparation_incident
 from app.domains.purchases.service import _locked, _operation, _verify_original_consent, read_point_history
-from app.infrastructure.persistence.billing_work import ensure_recovery
 from app.infrastructure.queries import purchases as queries
 from app.infrastructure.queries.billing_customers import (
     customer_operation,
@@ -48,7 +48,6 @@ from app.domains.billing.work_contracts import WorkClaim
 from app.domains.billing.operator_contracts import OriginalOperationProof, ReviewResolution
 from app.models import (
     BillingWorkItem,
-    BillingWorkState,
     ExternalCreateOperation,
     ExternalCreateOperationKind as Kind,
     ExternalCreateOperationState as State,
@@ -58,7 +57,6 @@ from app.models import (
 )
 
 RECOVERY_WINDOW = timedelta(hours=2)
-PREPARATION_INCIDENT = "purchase_inventory_incomplete"
 
 
 class _ConflictingReceipt(Exception):
@@ -286,19 +284,10 @@ def financial_pending(
         if work and op.operation_state == State.BOUND:
             work.work_state = "pending"
             work.next_attempt_at = utc_now()
-        if (
-            work is None
-            and op.operation_state == State.PENDING
-            and op.unknown_since is None
-            and failure_facts
-            and failure_facts.get("code") == PREPARATION_INCIDENT
-        ):
-            ensure_recovery(db, str(op.create_operation_id), as_utc(database_now(db)))
-            work = recovery_work(db, op.create_operation_id)
-            assert work is not None
-            work.work_state = BillingWorkState.DONE
         if work and failure_facts:
             work.payload_document = {**work.payload_document, "last_failure": failure_facts}
+        elif failure_facts and failure_facts.get("code") == PREPARATION_INCIDENT:
+            record_preparation_incident(db, op)
         from app.domains.billing.paid_access import reduce_paid_access
 
         reduce_paid_access(db, row.user_id)

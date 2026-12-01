@@ -18,6 +18,7 @@ const second: AccountPurchaseResponse = { ...first, purchase_intent_id: "5555555
 const fetcher = vi.fn<typeof fetch>();
 const list = vi.fn();
 const status = vi.fn();
+const advance = vi.fn();
 const bootstrap = vi.fn();
 function renderCabinet(initialPurchaseId?: string, locale: "ru" | "pt" = "ru") {
   return renderWithIntl(<AccountBilling userId={purchaseUser.user_id} emailVerified initialPurchaseId={initialPurchaseId} />, { locale, messages: locale === "ru" ? ru : pt });
@@ -41,6 +42,7 @@ beforeEach(() => {
   window.localStorage.setItem(sessionStorageKey, "synthetic-portal-session");
   list.mockReset().mockImplementation(async () => json({ purchases: [first], next_cursor: null }));
   status.mockReset().mockImplementation(async () => json(savedPurchase));
+  advance.mockReset().mockImplementation(async () => json(savedPurchase));
   bootstrap.mockReset().mockImplementation(async (init: RequestInit) => {
     const body = JSON.parse(String(init.body));
     const response = widgetResponse(Boolean(body.purchase_intent_id));
@@ -58,6 +60,7 @@ beforeEach(() => {
     if (url.pathname === "/api/purchase-intents") return list(url.searchParams.get("after"));
     if (url.pathname === "/api/paid-access") return json({ access_revision: 0, grants: [], allowances: [], products: [], evidence_complete: true, committed_at: null, read_at: new Date().toISOString(), effective_until: null });
     if (url.pathname === "/api/billing/widget-bootstrap") return bootstrap(init);
+    if (url.pathname.endsWith("/advance")) return advance(url.pathname);
     if (url.pathname.startsWith("/api/purchase-intents/")) return status();
     throw new Error("unexpected_request");
   });
@@ -306,10 +309,10 @@ it("keeps explicit account viewing when a delayed inventory later finds one purc
   expect(payloads()).toEqual([{}]);
 });
 
-it("refuses released purchase deep links while retaining owned history separately", async () => {
+it("refuses a deep link with a released hold and a nonterminal state", async () => {
   let resolveList!: (response: Response) => void;
   list.mockReturnValueOnce(new Promise<Response>((resolve) => { resolveList = resolve; }));
-  status.mockResolvedValueOnce(json({ ...savedPurchase, state: "failed_before_external_effect", scope_held: false, reason: "terms_changed" }));
+  status.mockResolvedValueOnce(json({ ...savedPurchase, scope_held: false }));
   renderCabinet(first.purchase_intent_id);
   expect(await screen.findByRole("alert")).toHaveTextContent(ru.Billing.selectionUnavailable);
   await act(async () => resolveList(json({ purchases: [{ ...first, state: "created" }], next_cursor: null })));
@@ -317,6 +320,138 @@ it("refuses released purchase deep links while retaining owned history separatel
   expect(screen.getByText(ru.Account.products.empty)).toBeVisible();
   expect(screen.getByRole("button", { name: ru.Billing.open })).toBeDisabled();
   expect(bootstrap).not.toHaveBeenCalled();
+});
+
+it.each(["resolved_no_external_effect", "resolved_external_terminal"] as const)(
+  "shows the exact saved %s outcome with a same-product replacement in the held selector", async (state) => {
+    const replacement = { ...second, product_id: first.product_id };
+    const inventory = Promise.withResolvers<Response>();
+    list.mockReturnValueOnce(inventory.promise);
+    status.mockResolvedValueOnce(json({ ...savedPurchase, state, scope_held: false }));
+    requestPaymentOpening(first.purchase_intent_id, purchaseUser.user_id);
+    renderCabinet(first.purchase_intent_id);
+    const billing = within(screen.getByRole("region", { name: ru.Billing.title }));
+    expect(await billing.findByText(ru.Purchase.states[state])).toBeVisible();
+    expect(billing.getByText(ru.Purchase.reference.replace("{id}", first.purchase_intent_id))).toBeVisible();
+    expect(billing.getByRole("link", { name: ru.Account.products.detailAction })).toHaveAttribute("href", "/ru/products/proposal_ai");
+    expect(billing.queryByRole("alert")).not.toBeInTheDocument();
+    expect(billing.queryByRole("button", { name: ru.Billing.pay })).not.toBeInTheDocument();
+    await act(async () => inventory.resolve(json({ purchases: [first, replacement], next_cursor: null })));
+    expect(await screen.findAllByRole("article")).toHaveLength(1);
+    expect(within(selector()).getAllByRole("option").map((option) => option.getAttribute("value")))
+      .toEqual(["choose-view", "", replacement.purchase_intent_id]);
+    expect(fetcher.mock.calls.some(([url]) => new URL(String(url)).pathname === `/api/purchase-intents/${first.purchase_intent_id}`)).toBe(true);
+    expect(bootstrap).not.toHaveBeenCalled();
+    expect(mount).not.toHaveBeenCalled();
+  }
+);
+
+it("recovers a held review by its exact ID and moves keyboard focus to explicit payment", async () => {
+  list.mockResolvedValueOnce(json({ purchases: [{ ...first, state: "manual_review" }], next_cursor: null }));
+  status.mockResolvedValueOnce(json({ ...savedPurchase, state: "manual_review" }));
+  requestPaymentOpening(first.purchase_intent_id, purchaseUser.user_id);
+  renderCabinet(first.purchase_intent_id);
+  const recover = await screen.findByRole("button", { name: ru.Purchase.recover });
+  recover.focus();
+  fireEvent.click(recover);
+  expect(await screen.findByRole("button", { name: ru.Billing.pay })).toHaveFocus();
+  expect(advance).toHaveBeenCalledExactlyOnceWith(`/api/purchase-intents/${first.purchase_intent_id}/advance`);
+  expect(bootstrap).not.toHaveBeenCalled();
+  open();
+  await waitFor(() => expect(payloads()).toEqual([{ purchase_intent_id: first.purchase_intent_id }]));
+});
+
+it.each(["linked", "resolved_external_terminal"] as const)(
+  "checks the exact %s purchase after the gateway loses a committed recovery response",
+  async (state) => {
+    const deepLink = state === "linked";
+    list.mockResolvedValueOnce(json({ purchases: [{ ...first, state: "manual_review" }], next_cursor: null }));
+    if (deepLink) status.mockResolvedValueOnce(json({ ...savedPurchase, state: "manual_review" }));
+    advance.mockImplementationOnce(async () => {
+      status.mockResolvedValue(json({ ...savedPurchase, state, scope_held: deepLink }));
+      return json({ detail: { code: "internal_server_error" } }, 504);
+    });
+    renderCabinet(deepLink ? first.purchase_intent_id : undefined);
+    const billing = within(screen.getByRole("region", { name: ru.Billing.title }));
+    const recover = await billing.findByRole("button", { name: ru.Purchase.recover });
+    recover.focus();
+    fireEvent.click(recover);
+    if (deepLink) {
+      const pay = await billing.findByRole("button", { name: ru.Billing.pay });
+      expect(pay).toBeEnabled();
+      expect(pay).toHaveFocus();
+    } else {
+      expect(await billing.findByText(ru.Purchase.states.resolved_external_terminal)).toBeVisible();
+      expect(billing.getByRole("link", { name: ru.Account.products.detailAction })).toHaveFocus();
+    }
+    expect(billing.queryByRole("alert")).not.toBeInTheDocument();
+    const statusPath = `/api/purchase-intents/${first.purchase_intent_id}`;
+    expect(fetcher.mock.calls.filter(([url]) => new URL(String(url)).pathname === statusPath)).toHaveLength(deepLink ? 2 : 1);
+    expect(advance).toHaveBeenCalledExactlyOnceWith(`${statusPath}/advance`);
+    expect(bootstrap).not.toHaveBeenCalled();
+  }
+);
+
+it.each([
+  { scenario: "GET session refusal", source: "GET", code: 401, reason: "billing_session_required", closesCheckout: true },
+  { scenario: "GET missing purchase", source: "GET", code: 404, reason: "purchase_not_found" },
+  { scenario: "POST session refusal", source: "POST", code: 401, reason: "billing_session_required", closesCheckout: true },
+  { scenario: "POST purchase conflict", source: "POST", code: 409, reason: "purchase_review_required" },
+  { scenario: "POST replaced session refusal", source: "POST", code: 401, reason: "billing_session_required", replacesSession: true },
+])("handles a late recovery $scenario after opening another checkout", async ({ source, code, reason, closesCheckout, replacesSession }) => {
+  const response = Promise.withResolvers<Response>();
+  list.mockResolvedValueOnce(json({ purchases: [{ ...first, state: "manual_review" }, second], next_cursor: null }));
+  status.mockResolvedValueOnce(json({ ...savedPurchase, state: "manual_review" }));
+  advance.mockImplementationOnce(async () => {
+    if (source === "POST") return response.promise;
+    status.mockReturnValueOnce(response.promise);
+    return json({ detail: { code: "internal_server_error" } }, 504);
+  });
+  renderCabinet(first.purchase_intent_id);
+  await screen.findByRole("heading", { name: second.product_id });
+  fireEvent.click(await screen.findByRole("button", { name: ru.Purchase.recover }));
+  expect(advance).toHaveBeenCalledExactlyOnceWith(`/api/purchase-intents/${first.purchase_intent_id}/advance`);
+  const statusReads = source === "GET" ? 2 : 1;
+  await waitFor(() => expect(status).toHaveBeenCalledTimes(statusReads));
+  // Exercise the token check on the mounted cabinet before any session-change notification.
+  if (replacesSession) window.localStorage.setItem(sessionStorageKey, "replacement-session");
+  fireEvent.change(selector(), { target: { value: second.purchase_intent_id } });
+  open();
+  await waitFor(() => expect(mount).toHaveBeenCalledTimes(1));
+  expect(document.querySelector("iframe")).toBeVisible();
+  expect(payloads()).toEqual([{ purchase_intent_id: second.purchase_intent_id }]);
+
+  await act(async () => response.resolve(json({ detail: { code: reason, request_id: "old-recovery-refusal" } }, code)));
+  expect(status).toHaveBeenCalledTimes(statusReads);
+  if (closesCheckout) {
+    expect(dispose).toHaveBeenCalledTimes(1);
+    expect(document.querySelector("iframe")).toBeNull();
+    const alert = screen.getByRole("alert");
+    expect(alert).toHaveTextContent(ru.Billing.errors.session);
+    expect(alert).toHaveTextContent("old-recovery-refusal");
+  } else {
+    expect(dispose).not.toHaveBeenCalled();
+    expect(document.querySelector("iframe")).toBeVisible();
+    expect(selector()).toHaveValue(second.purchase_intent_id);
+  }
+});
+
+it("discards a payment bootstrap that replies after a point read proves terminal release", async () => {
+  const inventory = Promise.withResolvers<Response>();
+  list.mockReturnValueOnce(inventory.promise);
+  const staleBootstrap = Promise.withResolvers<Response>();
+  bootstrap.mockReturnValueOnce(staleBootstrap.promise);
+  renderCabinet(first.purchase_intent_id);
+  await screen.findByRole("button", { name: ru.Billing.pay });
+  open();
+  await waitFor(() => expect(bootstrap).toHaveBeenCalledTimes(1));
+
+  status.mockResolvedValueOnce(json({ ...savedPurchase, state: "resolved_external_terminal", scope_held: false }));
+  await act(async () => inventory.resolve(json({ purchases: [{ ...first, state: "preparing" }], next_cursor: null })));
+  expect(await screen.findByText(ru.Purchase.states.resolved_external_terminal)).toBeVisible();
+  await act(async () => staleBootstrap.resolve(json(widgetResponse(true))));
+  expect(mount).not.toHaveBeenCalled();
+  expect(document.querySelector("iframe")).toBeNull();
 });
 
 it.each(["inventory", "deep-link"])("retains a safe server request ID for %s failures and clears it after recovery", async (source) => {

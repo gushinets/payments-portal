@@ -450,6 +450,7 @@
     "paymentTargetNote": "Diese Ansicht umfasst das gesamte Kundenkonto. Wählen Sie den angegebenen Vertrag im Widget; es gibt keinen Produktfilter.",
     "selectedPurchase": "Ausgewählter Kauf",
     "accountView": "Konto ohne ausgewählten Kauf ansehen",
+    "chooseView": "Abrechnungsansicht auswählen",
     "selectionUnavailable": "Der ausgewählte Kauf konnte nicht geprüft werden. Wähle ihn aus der Liste oder öffne die Produktseite.",
     "purchaseOption": "{product} · Kauf {id}",
     "selectedProduct": "Ausgewähltes Produkt: {product}",
@@ -495,6 +496,7 @@
       "awaiting_external_result": "Der Kauf wurde gespeichert.",
       "linked": "Abonnement vorbereitet",
       "resolved_no_external_effect": "Dieser Kauf wurde ohne externe Auswirkung abgeschlossen.",
+      "resolved_external_terminal": "Dieser Kauf wurde geschlossen, nachdem der endgültige Abschluss der ursprünglichen Abrechnungsvorgänge bestätigt wurde.",
       "failed_before_external_effect": "Dieser Kauf wurde vor der Erstellung von Finanzobjekten gestoppt.",
       "manual_review": "Der Kauf erfordert Wiederherstellung oder eine Prüfung durch einen Mitarbeiter."
     },

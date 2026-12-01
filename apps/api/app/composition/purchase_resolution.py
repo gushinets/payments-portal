@@ -38,7 +38,7 @@ from app.domains.catalog.publication import SessionFactory
 from app.domains.identity.services.auth import as_utc
 from app.domains.purchases import service
 from app.domains.purchases.contracts import Purchase, PurchaseRefused
-from app.domains.purchases.financial import PREPARATION_INCIDENT
+from app.domains.purchases.contracts import PREPARATION_INCIDENT
 from app.domains.purchases.financial_points import frozen_financial_request
 from app.infrastructure.queries import purchases
 from app.infrastructure.queries.billing_customers import BillingRowLockBusy

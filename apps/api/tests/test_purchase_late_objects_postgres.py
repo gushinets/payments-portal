@@ -1,6 +1,7 @@
 """Late retired billing objects through the ordinary GET-only entry points."""
 
 from copy import copy, deepcopy
+from dataclasses import replace
 import json
 import subprocess
 from datetime import datetime, timedelta
@@ -29,11 +30,13 @@ from app.domains.billing.late_purchase_cases import start_late_read
 from app.domains.billing.operator_contracts import ResolutionRequest
 from app.domains.billing.purchase_resolution_audit import require_available_object
 from app.domains.billing.reconciliation import read_source_time
+from app.domains.billing.work_contracts import WorkLane
 from app.domains.purchases import financial, service
-from app.domains.purchases.contracts import Purchase, PurchaseRefused
+from app.domains.purchases.contracts import Purchase, PurchaseInventoryIncomplete, PurchaseRefused
 from app.integrations.lbx.errors import LbxScopeMismatch, LbxUnavailable
 from app.infrastructure.preflight import PreflightBudget, PreflightDeadlineExceeded
 from app.integrations.lbx.financial import Agreement, NewAgreement, Subscription
+from app.jobs.billing import BillingWorker
 from app.composition.purchase_recovery import recover_financial
 from app.composition.purchase_resolution import resolve_purchase
 from app.domains.billing.operator_diagnostics import inspect_evidence
@@ -649,6 +652,328 @@ def resolve_terminal_fixture(
     )
     point_transport.agreements[0]["close_date"] = read_source_time(factory).date().isoformat()
     point_transport.subscriptions[0]["state"] = 3
+
+
+def serve_replacement_tariff(transport: PurchaseTransport, monkeypatch: pytest.MonkeyPatch) -> None:
+    # The independent held purchase still uses its original tariff 701.
+    moved_offer = deepcopy(transport.offer)
+    moved_offer.tariff_id = 702
+    moved_offer.bodies = {
+        name: body.replace(b'"tariff_id":701', b'"tariff_id":702') for name, body in moved_offer.bodies.items()
+    }
+    respond = transport.offer.respond
+
+    def both_tariffs(request: httpx.Request) -> httpx.Response:
+        return moved_offer.respond(request) if "/tariffs/702" in request.url.path else respond(request)
+
+    monkeypatch.setattr(transport.offer, "respond", both_tariffs)
+
+
+@pytest.mark.parametrize("background", [False, True], ids=["explicit-recovery", "automatic-recovery"])
+@pytest.mark.parametrize("kind", [Kind.SUBSCRIPTION, Kind.AGREEMENT])
+async def test_held_receipt_recovery_preserves_late_object_after_list_omission(
+    background_scenario: tuple,
+    postgres_session_factory: sessionmaker[Session],
+    monkeypatch: pytest.MonkeyPatch,
+    background: bool,
+    kind: Kind,
+) -> None:
+    transport, sources, original = background_scenario
+    factory, config = postgres_session_factory, step1_settings()
+    original = synthetic_prepare(factory, transport, original, uncertain=False)
+    resolve_terminal_fixture(factory, config, original, transport)
+
+    # The independent held purchase keeps tariff 701. The replacement uses the
+    # newly published tariff 702 for the original product.
+    sibling = historical_link(
+        factory,
+        original,
+        transport,
+        "brief_decoder",
+        1,
+        uncertain_agreement=kind == Kind.AGREEMENT,
+        uncertain_subscription=kind == Kind.SUBSCRIPTION,
+    )
+    recovery = next(op for op in sibling.operations if op.kind == kind)
+    if kind == Kind.AGREEMENT:
+        agreement = transport.agreements[0]
+        agreement["close_date"] = None
+        provider_id = agreement["agreement_id"]
+        omitted = transport.subscriptions[0]["subscription_id"]
+    else:
+        observed = transport.subscriptions[-1]
+        observed.update(agreement_id=456, state=-2)
+        transport.agreements[-1]["close_date"] = None
+        provider_id = omitted = observed["subscription_id"]
+    assert financial.record_receipt(factory, sibling, replace(recovery, may_send=True), provider_id)
+    discover = sources.require_lbx().discover_subscriptions
+
+    async def omit_disputed(**kwargs: object) -> tuple[Subscription, ...]:
+        return tuple(row for row in await discover(**kwargs) if row.subscription_id != omitted)
+
+    monkeypatch.setattr(sources.require_lbx(), "discover_subscriptions", omit_disputed)
+    if background:
+        worker = BillingWorker(config, factory, sources.require_lbx())
+        try:
+            assert await worker.tick(WorkLane.URGENT)
+        finally:
+            await worker.aclose()
+        recovered = service.read_purchase(factory, sibling.user_id, sibling.id)
+    else:
+        recovered = await recover_financial(
+            sources, config, factory=factory, user_id=sibling.user_id, purchase_id=sibling.id
+        )
+    assert recovered.state == Intent.MANUAL_REVIEW
+    assert next(op for op in recovered.operations if op.id == recovery.id).bound_id is None
+
+    serve_replacement_tariff(transport, monkeypatch)
+    replacement = await accept(sources, factory, key="replacement-after-held-recovery")
+    transport.requests.clear()
+    with pytest.raises(PurchaseRefused, match="purchase_late_object_review_required"):
+        await advance_purchase(sources, config, factory=factory, token=TOKEN, purchase_id=replacement.id)
+    assert (transport.creates("/agreements"), transport.creates("/subscriptions")) == (0, 0)
+    (case,) = cases_for(factory, original)
+    assert case.evidence.scope.purchase_id == original.id
+    assert case.evidence.point.kind == kind and case.evidence.point.provider_object_id == str(provider_id)
+
+
+@pytest.mark.parametrize("conflict", [False, True], ids=["same-fence-unknown", "rotated-fence"])
+async def test_late_receipt_point_requires_current_operation_identity(
+    background_scenario: tuple,
+    postgres_session_factory: sessionmaker[Session],
+    monkeypatch: pytest.MonkeyPatch,
+    conflict: bool,
+) -> None:
+    transport, sources, original = background_scenario
+    factory, config = postgres_session_factory, step1_settings()
+    original = synthetic_prepare(factory, transport, original, uncertain=False)
+    resolve_terminal_fixture(factory, config, original, transport)
+    sibling = historical_link(factory, original, transport, "brief_decoder", 1, uncertain_subscription=True)
+    recovery = sibling.operations[1]
+    assert recovery.state == State.POSSIBLE_SEND
+    observed = transport.subscriptions[-1]
+    provider_id = observed["subscription_id"]
+    assert financial.record_receipt(factory, sibling, replace(recovery, may_send=True), provider_id)
+    observed.update(agreement_id=456, state=-2)
+    transport.agreements[-1]["close_date"] = None
+    client = sources.require_lbx()
+    get_subscription = client.get_subscription
+    first_point = anyio.Event()
+    second_finished = anyio.Event()
+
+    async def coordinate_point(**kwargs: object) -> Subscription:
+        assert kwargs["subscription_id"] == provider_id
+        if first_point.is_set():
+            raise LbxScopeMismatch() if conflict else LbxUnavailable()
+        point = await get_subscription(**kwargs)
+        first_point.set()
+        await second_finished.wait()
+        return point
+
+    monkeypatch.setattr(client, "get_subscription", coordinate_point)
+
+    async def recover() -> Purchase:
+        return await recover_financial(
+            sources, config, factory=factory, user_id=sibling.user_id, purchase_id=sibling.id
+        )
+
+    async def first_recovery() -> None:
+        if conflict:
+            with pytest.raises(PurchaseRefused, match="purchase_late_case_stale"):
+                await recover()
+        else:
+            result = await recover()
+            assert result.state == Intent.MANUAL_REVIEW and result.operations[1].bound_id is None
+
+    with anyio.fail_after(5):
+        async with anyio.create_task_group() as tasks:
+            tasks.start_soon(first_recovery)
+            await first_point.wait()
+            current = (await recover()).operations[1]
+            assert current.candidate_id == str(provider_id)
+            assert current.state == (State.MANUAL_REVIEW if conflict else State.UNKNOWN)
+            assert (current.fence != recovery.fence) == conflict
+            second_finished.set()
+
+    cases = cases_for(factory, original)
+    if conflict:
+        assert cases == []
+    else:
+        (case,) = cases
+        assert (case.evidence.point.kind, case.evidence.point.provider_object_id) == (
+            Kind.SUBSCRIPTION,
+            str(provider_id),
+        )
+
+
+@pytest.mark.parametrize("matching_receipt", [True, False], ids=["matching-id", "different-id"])
+async def test_late_subscription_point_survives_matching_receipt_during_read(
+    background_scenario: tuple,
+    postgres_session_factory: sessionmaker[Session],
+    monkeypatch: pytest.MonkeyPatch,
+    matching_receipt: bool,
+) -> None:
+    transport, sources, original = background_scenario
+    factory, config = postgres_session_factory, step1_settings()
+    original = synthetic_prepare(factory, transport, original, uncertain=False)
+    resolve_terminal_fixture(factory, config, original, transport)
+    sibling = historical_link(factory, original, transport, "brief_decoder", 1, uncertain_subscription=True)
+    recovery = sibling.operations[1]
+    assert recovery.state == State.POSSIBLE_SEND and recovery.candidate_id is None
+    observed = transport.subscriptions[-1]
+    provider_id, agreement_id = observed["subscription_id"], observed["agreement_id"]
+    transport.agreements[-1]["close_date"] = None
+    client = sources.require_lbx()
+    get_subscription = client.get_subscription
+    first_point, receipt_saved = anyio.Event(), anyio.Event()
+    outcomes: list[str] = []
+
+    async def coordinated_read(**kwargs: object) -> Subscription:
+        assert kwargs["subscription_id"] == provider_id and observed["agreement_id"] == agreement_id
+        # The LIST selected this subscription on the held agreement. The exact
+        # GET can report its new relationship to the retired one.
+        observed.update(agreement_id=int(original.operations[0].bound_id), state=-2)
+        point = await get_subscription(**kwargs)
+        assert point.subscription_id == provider_id and point.agreement_id != agreement_id
+        first_point.set()
+        await receipt_saved.wait()
+        return point
+
+    async def recover() -> None:
+        try:
+            result = await recover_financial(
+                sources, config, factory=factory, user_id=sibling.user_id, purchase_id=sibling.id
+            )
+            outcomes.append(result.state.value)
+        except PurchaseRefused as error:
+            outcomes.append(error.code)
+
+    with monkeypatch.context() as race:
+        race.setattr(client, "get_subscription", coordinated_read)
+        with anyio.fail_after(5):
+            async with anyio.create_task_group() as tasks:
+                tasks.start_soon(recover)
+                await first_point.wait()
+                receipt_id = provider_id if matching_receipt else provider_id + 500
+                assert financial.record_receipt(factory, sibling, replace(recovery, may_send=True), receipt_id)
+                current = service.read_purchase(factory, sibling.user_id, sibling.id).operations[1]
+                assert (current.candidate_id, current.fence, current.state) == (
+                    str(receipt_id),
+                    recovery.fence,
+                    State.POSSIBLE_SEND,
+                )
+                receipt_saved.set()
+
+    cases = cases_for(factory, original)
+    if not matching_receipt:
+        assert outcomes == ["purchase_late_case_stale"] and cases == []
+        return
+
+    discover = client.discover_subscriptions
+
+    async def omit_disputed(**kwargs: object) -> tuple[Subscription, ...]:
+        return tuple(row for row in await discover(**kwargs) if row.subscription_id != provider_id)
+
+    monkeypatch.setattr(client, "discover_subscriptions", omit_disputed)
+    serve_replacement_tariff(transport, monkeypatch)
+    replacement = await accept(sources, factory, key="replacement-after-matching-receipt")
+    transport.requests.clear()
+    with pytest.raises(PurchaseRefused, match="purchase_late_object_review_required"):
+        await advance_purchase(sources, config, factory=factory, token=TOKEN, purchase_id=replacement.id)
+    assert (transport.creates("/agreements"), transport.creates("/subscriptions")) == (0, 0)
+    assert outcomes == [Intent.MANUAL_REVIEW.value]
+    (case,) = cases
+    assert (case.evidence.point.kind, case.evidence.point.provider_object_id) == (Kind.SUBSCRIPTION, str(provider_id))
+
+
+@pytest.mark.parametrize("retry_agreement_read", [False, True], ids=["first-read", "inventory-fallback"])
+async def test_inventory_retains_open_agreement_despite_a_different_terminal_subscription_owner(
+    background_scenario: tuple,
+    postgres_session_factory: sessionmaker[Session],
+    monkeypatch: pytest.MonkeyPatch,
+    retry_agreement_read: bool,
+) -> None:
+    transport, sources, first = background_scenario
+    factory, config = postgres_session_factory, step1_settings()
+    first = synthetic_prepare(factory, transport, first, uncertain=False)
+    resolve_terminal_fixture(factory, config, first, transport)
+    first_subscription = transport.subscriptions[0]
+
+    second = await accept(sources, factory, key="second-resolved-owner")
+    second = await advance_purchase(sources, config, factory=factory, token=TOKEN, purchase_id=second.id)
+    assert second.state == Intent.LINKED
+    resolve_terminal_fixture(factory, config, second, transport)
+    second_agreement, second_subscription = transport.agreements[-1], transport.subscriptions[-1]
+    second_agreement["close_date"] = None
+    first_subscription["agreement_id"] = second_agreement["agreement_id"]
+    omitted = {second_subscription["subscription_id"]}
+    discover = sources.require_lbx().discover_subscriptions
+
+    async def list_visible(**kwargs: object) -> tuple[Subscription, ...]:
+        return tuple(row for row in await discover(**kwargs) if row.subscription_id not in omitted)
+
+    monkeypatch.setattr(sources.require_lbx(), "discover_subscriptions", list_visible)
+    replacement = await accept(sources, factory, key="replacement-after-two-resolved-owners")
+    if retry_agreement_read:
+        client = sources.require_lbx()
+        get_agreement = client.get_agreement
+        fail_first = True
+
+        async def agreement_with_temporary_failure(**kwargs: object) -> Agreement:
+            nonlocal fail_first
+            if fail_first and kwargs["agreement_id"] == second_agreement["agreement_id"]:
+                fail_first = False
+                raise LbxUnavailable()
+            return await get_agreement(**kwargs)
+
+        monkeypatch.setattr(client, "get_agreement", agreement_with_temporary_failure)
+    await inventory(sources, factory, replacement)
+    (case,) = cases_for(factory, second)
+    assert case.evidence.scope.purchase_id == second.id
+    assert case.evidence.point.kind == Kind.AGREEMENT
+    assert case.evidence.point.provider_object_id == str(second_agreement["agreement_id"])
+
+    omitted.add(first_subscription["subscription_id"])
+    transport.requests.clear()
+    with pytest.raises(PurchaseRefused, match="purchase_late_object_review_required"):
+        await advance_purchase(sources, config, factory=factory, token=TOKEN, purchase_id=replacement.id)
+    assert (transport.creates("/agreements"), transport.creates("/subscriptions")) == (0, 0)
+
+
+async def test_scoped_late_point_outage_allows_resolving_two_never_sent_operations(
+    background_scenario: tuple,
+    postgres_session_factory: sessionmaker[Session],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    transport, sources, original = background_scenario
+    factory, config = postgres_session_factory, step1_settings()
+    original = synthetic_prepare(factory, transport, original, uncertain=False)
+    resolve_terminal_fixture(factory, config, original, transport)
+    replacement = await accept(sources, factory, key="replacement-during-scoped-point-outage")
+    provider_id = transport.subscriptions[0]["subscription_id"]
+    client = sources.require_lbx()
+    get_subscription = client.get_subscription
+
+    async def unavailable(**kwargs: object) -> Subscription:
+        if kwargs["subscription_id"] == provider_id:
+            raise LbxUnavailable()
+        return await get_subscription(**kwargs)
+
+    monkeypatch.setattr(client, "get_subscription", unavailable)
+    scan = await inventory(sources, factory, replacement)
+    assert scan.complete and scan.late_incomplete_products == {replacement.accepted.selection.product_id}
+    transport.requests.clear()
+    with pytest.raises(PurchaseInventoryIncomplete):
+        await advance_purchase(sources, config, factory=factory, token=TOKEN, purchase_id=replacement.id)
+    assert (transport.creates("/agreements"), transport.creates("/subscriptions")) == (0, 0)
+    saved = service.read_purchase(factory, replacement.user_id, replacement.id)
+    assert saved.state == Intent.AWAITING_EXTERNAL_RESULT and saved.held
+    assert all(op.state == State.PENDING and op.bound_id is None for op in saved.operations)
+    assert cases_for(factory, original) == []
+    request = request_for(factory, saved, transport, agreement=False, sub=False)
+    result = resolve_purchase(factory, config, request, PRINCIPAL)
+    assert result.state == Intent.RESOLVED_NO_EXTERNAL_EFFECT
+    assert not service.read_purchase(factory, saved.user_id, saved.id).held
 
 
 async def test_closure_checks_newer_financial_point_on_unbound_replacement(

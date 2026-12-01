@@ -12,7 +12,7 @@ import pytest
 
 from app.composition import purchase_recovery, reconciliation
 from app.composition.sources import SourceResources
-from app.domains.billing.late_purchase_cases import LateRead
+from app.domains.billing.late_object_contracts import LateRead
 from app.domains.billing.purchase_resolution_audit import object_reference
 from app.domains.billing.reconciliation_contracts import ReconciliationResult, ReconciliationSubject, SubscriptionProof
 from app.domains.billing.work_contracts import WorkLane

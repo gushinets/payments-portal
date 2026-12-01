@@ -5,6 +5,7 @@ import type { AccountPurchaseResponse, PurchaseIntentResponse } from "@/generate
 import { accountPurchases } from "@/shared/api/purchases";
 import { subscribeToSessionChanges, useSessionOperation } from "@/shared/session/use-session-operation";
 import { newRequestId, reportBillingSessionRefusal, safeRequestId, type OnBillingSessionRefused } from "./errors";
+import { purchaseReleased } from "./use-purchase-status-poll";
 
 type ReadState = { status: "loading" | "ready" } | { status: "error"; requestId: string };
 type PurchaseSummary = Pick<AccountPurchaseResponse, "purchase_intent_id" | "product_id" | "state">;
@@ -82,9 +83,13 @@ export function useAccountPurchases(enabled: boolean, onSessionRefused: OnBillin
     const read = { startedAt: readStartedAt, finishedAt: performance.now() };
     setObserved((previous) => {
       const current = previous.get(purchase_intent_id);
+      const next = { purchase_intent_id, product_id, state, scope_held, read };
       // A released intent cannot regain its hold. Keep proof of release even across in-flight reads.
-      if (current && (!current.scope_held || (scope_held && readFollows(current.read, read)))) return previous;
-      return new Map(previous).set(purchase_intent_id, { purchase_intent_id, product_id, state, scope_held, read });
+      if (current && (
+        (!current.scope_held && (purchaseReleased(current) || !purchaseReleased(next))) ||
+        (scope_held && readFollows(current.read, read))
+      )) return previous;
+      return new Map(previous).set(purchase_intent_id, next);
     });
   }, []);
 
@@ -108,5 +113,10 @@ export function useAccountPurchases(enabled: boolean, onSessionRefused: OnBillin
     if (!readFollows(listed.completeRead, status.read)) return { ...status, checking: true };
   }
 
-  return { items, cursor, status: state.status, requestId: state.status === "error" ? state.requestId : "", load, applyStatus, findPurchase };
+  function findReleasedPurchase(purchaseId: string): PurchaseSummary | undefined {
+    const status = observed.get(purchaseId);
+    return status && purchaseReleased(status) ? status : undefined;
+  }
+
+  return { items, cursor, status: state.status, requestId: state.status === "error" ? state.requestId : "", load, applyStatus, findPurchase, findReleasedPurchase };
 }
