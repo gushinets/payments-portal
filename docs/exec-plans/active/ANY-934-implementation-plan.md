@@ -101,25 +101,36 @@ no purchase action. Exercise unrelated-code classification in
 [`classify.test.ts`](https://github.com/gushinets/anytoolai-platform/blob/de7c1cd90ceeb3f3777bc146348425b4a42b3dd1/packages/frontend/ce-kit/test/api/classify.test.ts)
 and keep the existing quota and reauthorization regressions green.
 
-Run `python scripts/agent/runner.py doctor` before coding. With prepared dependencies,
-use these commands from the Kernel root.
+Run `python scripts/agent/runner.py doctor` before coding. With the Kernel
+workspace already prepared, run the installed tools directly from the Kernel
+root. This avoids pnpm's automatic dependency check before package scripts.
 
 ```bash
-pnpm --filter @anytoolai/ce-kit test test/api/classify.test.ts
-pnpm --filter @anytoolai/web-mirror test test/paidProductJourney.test.tsx test/paidRecoveryContinuity.test.tsx test/paidRecoveryAvailability.test.tsx test/ProductRunPage.test.tsx test/i18n.test.ts
-pnpm --filter @anytoolai/ce-kit typecheck
-pnpm --filter @anytoolai/web-mirror typecheck
-pnpm --filter @anytoolai/ce-kit lint
-pnpm --filter @anytoolai/web-mirror lint
-pnpm --filter @anytoolai/ce-kit generate-api-types:check
-pnpm --filter @anytoolai/web-mirror build
+(
+  set -e
+  cd packages/frontend/ce-kit
+  ./node_modules/.bin/vitest run test/api/classify.test.ts
+  ./node_modules/.bin/tsc --noEmit
+  ../../../node_modules/.bin/eslint . --max-warnings=0
+  node scripts/generate-api-types.mjs --check
+)
+(
+  set -e
+  cd apps/web-mirror
+  ./node_modules/.bin/vitest run test/paidProductJourney.test.tsx \
+    test/paidRecoveryContinuity.test.tsx test/paidRecoveryAvailability.test.tsx \
+    test/ProductRunPage.test.tsx test/i18n.test.ts --maxWorkers=1
+  ./node_modules/.bin/tsc --noEmit --incremental false
+  ../../node_modules/.bin/eslint . --max-warnings=0
+)
 ```
 
-The canonical `frontend-check` and `full-check` invoke dependency installation.
-Run them only with explicit installation authorization. Otherwise use the
-prepared toolchain for the checks above. Use an existing offline Next font
-fixture for the build when external network access is unavailable. Record any
-checks that the prepared environment cannot run.
+For the build, confirm the prepared workspace has Next's platform SWC binary
+and the required TypeScript packages. From `apps/web-mirror`, run
+`NEXT_IGNORE_INCORRECT_LOCKFILE=1 ./node_modules/.bin/next build`. Use an existing
+offline Next font fixture when external network access is unavailable. The
+canonical `frontend-check` and `full-check` invoke dependency installation.
+Record any checks that the prepared environment cannot run.
 
 **Proposed commit**
 
@@ -170,9 +181,16 @@ checks that the prepared environment cannot run.
    verified Portal account with zero purchases, grants, and allowances. Use the
    Portal [joint-runtime guide](../../../tools/joint_paid_runtime/README.md)
    and the attached pre-change evidence. Its default fixture has purchases, so
-   register a separate fresh test user. For a runtime-enabled product hidden in
-   Portal and a visible product without an offer, submit valid input in Kernel,
-   verify the actual `403` and read the access message and account hint.
+   register a separate fresh test user. Keep `proposal_ai` and `brief_decoder`
+   enabled in Kernel. Before the local apps start, set
+   `commercial_admission_enabled: false` for `proposal_ai` in its
+   [temporary product profile](../../../tools/joint_paid_runtime/kernel.py).
+   Keep `brief_decoder` commercially enabled and omit it from the run's
+   [Portal offer-publication seed](../../../tools/joint_paid_runtime/portal.py).
+   Confirm catalog detail returns
+   `404 catalog_product_not_found` for `proposal_ai` and `200` with `UNMAPPED`
+   for `brief_decoder`. Submit valid input for both products in Kernel, verify
+   the actual `403`, and read the access message and account hint.
    Follow each marked link and verify the
    [REV-1 destination](#rev-1-portal-destination). Cover the two product links
    and the catalog retry behavior in the component suites. Check the session
