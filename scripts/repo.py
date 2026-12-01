@@ -4196,7 +4196,7 @@ def build_parser() -> argparse.ArgumentParser:
     )
     purchase.add_argument("action", choices=(
         "inspect", "inspect-operation", "inspect-invalidation", "retry-invalidation",
-        "recover", "reconcile", "resolve-review", "resolve-purchase",
+        "recover", "reconcile", "resolve-review", "resolve-purchase", "close-late-case",
     ))
     # The application CLI owns required options for each subcommand.
     purchase.add_argument("--user-id", type=uuid.UUID)
