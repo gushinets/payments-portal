@@ -1,16 +1,22 @@
 """Bounded local evidence reads and review locks for privileged operations."""
 
+from collections.abc import Collection
+from datetime import datetime
 from uuid import UUID
 
-from sqlalchemy import Text, and_, cast, or_, select
+from sqlalchemy import ColumnElement, DateTime, Select, Text, and_, cast, func, or_, select, tuple_
 from sqlalchemy.engine import ScalarResult
 from sqlalchemy.orm import Session
 
+from app.models.enums import ManualReviewCaseState as CaseState, RESOLVED_PURCHASE_STATES
 from app.models import (
     BillingProductAccessScope,
     BillingStateObservation,
     BillingWorkItem,
+    BillingWorkKind,
+    BillingWorkScope,
     ExternalCreateOperation,
+    ExternalCreateOperationKind as Kind,
     ExternalSubscription,
     ManualReviewCase,
     PurchaseIntent,
@@ -124,6 +130,63 @@ def exact_cases(db: Session, scope_kind: str, reference: str, schema: str) -> li
     )
 
 
+def case_scope(
+    scope_kind: str, schema: str, *, references: Collection[str] | None = None
+) -> Select[tuple[ManualReviewCase]]:
+    query = select(ManualReviewCase).where(
+        ManualReviewCase.scope_kind == scope_kind,
+        ManualReviewCase.evidence_schema_version == schema,
+    )
+    if references is not None:
+        query = query.where(ManualReviewCase.scope_reference.in_(references))
+    return query
+
+
+def case_customer(
+    query: Select[tuple[ManualReviewCase]], account: str, user_id: UUID, customer_id: UUID
+) -> Select[tuple[ManualReviewCase]]:
+    scope = ManualReviewCase.evidence_document["scope"]
+    return query.where(
+        scope["account_id"].as_string() == account,
+        scope["user_id"].as_string() == str(user_id),
+        scope["customer_id"].as_string() == str(customer_id),
+    )
+
+
+def closure_order() -> ColumnElement[datetime]:
+    # A new case's first point follows the prior terminal proof, which follows
+    # the prior case's live point. This order survives corrections to the DB clock.
+    first_point = ManualReviewCase.evidence_document["point"]["point_read_at"].as_string()
+    return cast(first_point, DateTime(timezone=True)).desc()
+
+
+def exact_relationship_cases(
+    scoped: Select[tuple[ManualReviewCase]], pairs: tuple[tuple[str, str], ...]
+) -> Select[tuple[ManualReviewCase]]:
+    """Read the latest closure and up to two open cases per requested relationship."""
+    reference = ManualReviewCase.scope_reference
+    agreement = ManualReviewCase.evidence_document["agreement_id"].as_string()
+    state = ManualReviewCase.case_state
+    ranked = (
+        scoped.where(tuple_(reference, agreement).in_(pairs), state.in_((CaseState.OPEN, CaseState.RESOLVED)))
+        .with_only_columns(
+            ManualReviewCase.review_case_id,
+            state,
+            func.row_number()
+            .over(
+                partition_by=(reference, agreement, state), order_by=(closure_order(), ManualReviewCase.review_case_id)
+            )
+            .label("position"),
+        )
+        .subquery()
+    )
+    return (
+        select(ManualReviewCase)
+        .join(ranked, ManualReviewCase.review_case_id == ranked.c.review_case_id)
+        .where((ranked.c.position == 1) | ((ranked.c.case_state == CaseState.OPEN) & (ranked.c.position == 2)))
+    )
+
+
 def resolution_observations(
     db: Session, subscription_id: UUID, schemas: tuple[str, ...]
 ) -> ScalarResult[BillingStateObservation]:
@@ -132,6 +195,84 @@ def resolution_observations(
         .where(
             BillingStateObservation.subscription_id == subscription_id,
             BillingStateObservation.evidence_schema_version.in_(schemas),
+        )
+        .execution_options(yield_per=100)
+    )
+
+
+def completed_by_agreement_number(
+    db: Session, account: str, user_id: UUID, customer_id: UUID, number: str
+) -> list[PurchaseIntent]:
+    return list(
+        db.scalars(
+            select(PurchaseIntent)
+            .join(
+                ExternalCreateOperation, ExternalCreateOperation.purchase_intent_id == PurchaseIntent.purchase_intent_id
+            )
+            .where(
+                PurchaseIntent.external_billing_account_id == account,
+                PurchaseIntent.user_id == user_id,
+                PurchaseIntent.customer_id == customer_id,
+                PurchaseIntent.state.in_(RESOLVED_PURCHASE_STATES),
+                ExternalCreateOperation.operation_kind == Kind.AGREEMENT,
+                ExternalCreateOperation.request_correlation_key == number,
+            )
+            .limit(2)
+        )
+    )
+
+
+def financial_object_owned_by_other_customer(
+    db: Session, account: str, kind: Kind, provider_id: str, customer_id: UUID
+) -> bool:
+    operation = select(ExternalCreateOperation.create_operation_id).where(
+        ExternalCreateOperation.external_billing_account_id == account,
+        ExternalCreateOperation.operation_kind == kind,
+        ExternalCreateOperation.bound_external_object_id == provider_id,
+        ExternalCreateOperation.customer_id != customer_id,
+    )
+    identity = (
+        ExternalSubscription.external_agreement_id
+        if kind == Kind.AGREEMENT
+        else ExternalSubscription.external_subscription_id
+    )
+    subscription = select(ExternalSubscription.subscription_id).where(
+        ExternalSubscription.external_billing_account_id == account,
+        identity == provider_id,
+        ExternalSubscription.customer_id != customer_id,
+    )
+    return bool(db.scalar(select(operation.exists() | subscription.exists())))
+
+
+def subscription_by_provider(db: Session, account: str, provider_id: str) -> ExternalSubscription | None:
+    return db.scalar(
+        select(ExternalSubscription).where(
+            ExternalSubscription.external_billing_account_id == account,
+            ExternalSubscription.external_subscription_id == provider_id,
+        )
+    )
+
+
+def financial_work_with_point(
+    db: Session, account: str, customer_id: UUID, kind: Kind, provider_id: str
+) -> ScalarResult[BillingWorkItem]:
+    history = BillingWorkItem.payload_document["point_facts"]
+    return db.scalars(
+        select(BillingWorkItem)
+        .join(
+            ExternalCreateOperation,
+            BillingWorkItem.scope_reference == cast(ExternalCreateOperation.create_operation_id, Text),
+        )
+        .where(
+            ExternalCreateOperation.external_billing_account_id == account,
+            ExternalCreateOperation.customer_id == customer_id,
+            ExternalCreateOperation.operation_kind == kind,
+            BillingWorkItem.work_kind == BillingWorkKind.EXTERNAL_CREATE_RECOVERY,
+            BillingWorkItem.scope_kind == BillingWorkScope.CREATE_OPERATION,
+            or_(
+                history["latest"]["provider_object_id"].as_string() == provider_id,
+                history["conflict"]["provider_object_id"].as_string() == provider_id,
+            ),
         )
         .execution_options(yield_per=100)
     )

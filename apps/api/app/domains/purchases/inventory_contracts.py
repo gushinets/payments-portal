@@ -32,6 +32,7 @@ class InventoryResult:
     products: tuple[ProductDiscovery, ...] = ()
     sources: tuple[ReconciliationResult, ...] = ()
     discovery_ids: tuple[UUID, ...] = ()
+    late_incomplete_products: frozenset[str] = frozenset()
 
     def require_clear(self, purchase: Purchase, *, original: bool = False, primary: bool = False) -> None:
         if purchase.id in self.conflicts:
@@ -50,7 +51,9 @@ class InventoryResult:
                 else item.accepted.selection.tariff_id == purchase.accepted.selection.tariff_id
             )
         }
-        if not complete or any(
-            (identity != purchase.id or not original) and identity in relevant for identity in self.pending
+        if (
+            not complete
+            or product_id in self.late_incomplete_products
+            or any((identity != purchase.id or not original) and identity in relevant for identity in self.pending)
         ):
             raise PurchaseInventoryIncomplete()

@@ -3,8 +3,10 @@
 from uuid import UUID
 
 from pydantic import ValidationError
+from sqlalchemy import and_, or_, select
 from sqlalchemy.orm import Session
 
+from app.domains.billing.late_object_contracts import LATE_CASE_SCHEMA, LATE_CASE_SCOPE
 from app.domains.billing.operator_cases import digest
 from app.domains.billing.purchase_resolution_contracts import (
     AUDIT_REASON,
@@ -20,11 +22,43 @@ from app.infrastructure.persistence.billing_maintenance import lock_financial_ob
 from app.infrastructure.queries.billing_customers import BillingRowLockBusy
 from app.infrastructure.queries.billing_operator import exact_cases
 from app.infrastructure.queries.purchases import owned
-from app.models import ExternalCreateOperationKind as Kind, ExternalSubscription, PurchaseIntentState as Intent
+from app.models import (
+    ExternalCreateOperationKind as Kind,
+    ExternalSubscription,
+    ManualReviewCase,
+    PurchaseIntentState as Intent,
+)
 
 
 def object_reference(account: str, kind: Kind, provider_id: str) -> str:
     return digest((account, kind.value, provider_id))
+
+
+def _retired_objects(db: Session, references: tuple[str, ...]) -> bool:
+    query = select(ManualReviewCase.review_case_id).where(
+        ManualReviewCase.scope_reference.in_(references),
+        or_(
+            and_(
+                ManualReviewCase.scope_kind == OBJECT_SCOPE, ManualReviewCase.evidence_schema_version == OBJECT_SCHEMA
+            ),
+            and_(
+                ManualReviewCase.scope_kind == LATE_CASE_SCOPE,
+                ManualReviewCase.evidence_schema_version == LATE_CASE_SCHEMA,
+            ),
+        ),
+    )
+    return db.scalar(query.limit(1)) is not None
+
+
+def subscription_objects_retired(db: Session, subscription: ExternalSubscription) -> bool:
+    account = subscription.external_billing_account_id
+    return _retired_objects(
+        db,
+        (
+            object_reference(account, Kind.SUBSCRIPTION, subscription.external_subscription_id),
+            object_reference(account, Kind.AGREEMENT, subscription.external_agreement_id),
+        ),
+    )
 
 
 def require_available_object(db: Session, account: str, kind: Kind, provider_id: str) -> None:
@@ -32,7 +66,7 @@ def require_available_object(db: Session, account: str, kind: Kind, provider_id:
         lock_financial_object(db, account, kind, provider_id)
     except BillingRowLockBusy:
         raise PurchaseRefused("billing_busy", 503) from None
-    if exact_cases(db, OBJECT_SCOPE, object_reference(account, kind, provider_id), OBJECT_SCHEMA):
+    if _retired_objects(db, (object_reference(account, kind, provider_id),)):
         raise PurchaseRefused("purchase_financial_object_retired", 409)
 
 

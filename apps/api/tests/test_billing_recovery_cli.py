@@ -278,7 +278,7 @@ def test_billing_recovery_cli_runbook_parser_and_settings_contract() -> None:
     assert set(next(action.choices for action in wrapper._actions if action.dest == "action")) == set(actions)
     wrapper_options = {option for action in wrapper._actions for option in action.option_strings}
     for name, parser in actions.items():
-        published = name != "resolve-purchase"  # ANY-821 documents the local command at rollout.
+        published = name not in {"resolve-purchase", "close-late-case"}  # ANY-821 documents both at rollout.
         if published:
             assert f"`{name}`" in text
         for action in parser._actions:

@@ -17,6 +17,7 @@ from app.core.settings import Settings
 from app.core.time import utc_now
 from app.domains.billing.customer_reviews import customer_admission_reviews, restrict_subscription
 from app.domains.billing.customers import authenticate, lock_customer
+from app.domains.billing.late_purchase_cases import require_clear_late_scope
 from app.domains.catalog.publication import SessionFactory
 from app.domains.identity.services.auth import as_utc
 from app.domains.purchases.contracts import (
@@ -101,6 +102,7 @@ def claim_financial(
         if customer_create is None:
             raise PurchaseRefused("billing_identity_unproven", 409)
         customer_admission_reviews(db, customer, customer_create)
+        require_clear_late_scope(db, row)
         work = recovery_work(db, operation.create_operation_id)
         if retry_unsent and (
             operation.unknown_since is None
@@ -112,17 +114,15 @@ def claim_financial(
             or read_point_history(work, operation.operation_kind) is not None
         ):
             raise PurchaseRefused("purchase_history_unproven", 409)
-        if operation.operation_kind == Kind.SUBSCRIPTION and any(
-            op.operation_kind == Kind.AGREEMENT
-            and op.bound_external_object_id
-            and queries.closed_original_agreement(db, purchase.id, op.bound_external_object_id)
-            for op in operations
-        ):
-            raise PurchaseRefused("purchase_not_prepared", 409)
-        if operation.operation_kind == Kind.SUBSCRIPTION and not any(
-            op.operation_kind == Kind.AGREEMENT and op.operation_state == State.BOUND for op in operations
-        ):
-            raise PurchaseRefused("purchase_pending", 409)
+        if operation.operation_kind == Kind.SUBSCRIPTION:
+            agreement = next(op for op in operations if op.operation_kind == Kind.AGREEMENT)
+            if agreement.operation_state != State.BOUND or agreement.bound_external_object_id is None:
+                raise PurchaseRefused("purchase_pending", 409)
+            if queries.closed_original_agreement(db, purchase.id, agreement.bound_external_object_id):
+                raise PurchaseRefused("purchase_not_prepared", 409)
+            require_available_object(
+                db, row.external_billing_account_id, Kind.AGREEMENT, agreement.bound_external_object_id
+            )
         now = as_utc(database_now(db))
         operation.send_fence = uuid4()
         operation.operation_state = State.POSSIBLE_SEND
@@ -402,6 +402,7 @@ def _bind_financial(
             raise PurchaseRefused("purchase_history_unproven", 409)
         customer, customer_create = lock_original_customer(db, row, purchase, proof.customer)
         customer_admission_reviews(db, customer, customer_create)
+        require_clear_late_scope(db, row)
         require_available_object(db, row.external_billing_account_id, op.operation_kind, str(provider_id))
         if work_claim is not None:
             from app.domains.billing.background_recovery import pause_expired_recovery

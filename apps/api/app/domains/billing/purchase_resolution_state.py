@@ -1,15 +1,16 @@
 """Read and lock the same exact scope used for resolution inspect and its writer."""
 
 from dataclasses import dataclass
+from datetime import datetime
 from uuid import UUID
 
 from pydantic import ValidationError
 from sqlalchemy.orm import Session
 
-from app.core.settings import Settings
+from app.core.settings import AppEnv, Settings
 from app.domains.billing.customer_scope import connection_account
 from app.domains.billing.customers import lock_customer, lock_user
-from app.domains.billing.financial_point import FinancialPoint
+from app.domains.billing.financial_point import FinancialPoint, financial_point_history
 from app.domains.billing.operator_cases import case_digest, digest
 from app.domains.billing.purchase_resolution_contracts import (
     ResolutionOperation,
@@ -26,12 +27,14 @@ from app.domains.purchases.contracts import PurchaseRefused
 from app.infrastructure.persistence.billing_maintenance import lock_maintenance_customer
 from app.infrastructure.queries import billing_operator, billing_reconciliation, billing_work, purchases
 from app.infrastructure.queries.billing_customers import customer_operation
+from app.infrastructure.queries.billing_reconciliation import database_now, has_live_customer_lease
 from app.models import (
     BillingProductAccessScope,
     BillingPurchaseScopeHold,
     BillingWorkItem,
     BillingWorkKind as Work,
     BillingWorkScope,
+    BillingWorkState as WorkState,
     ExternalBillingCustomer,
     ExternalCreateOperation,
     ExternalCreateOperationKind as Kind,
@@ -81,6 +84,26 @@ class ResolutionState:
     shared_work: tuple[BillingWorkItem, ...]
     reviews: list[ManualReviewCase]
     snapshot: ResolutionSnapshot
+
+
+def require_local_maintenance(db: Session, configuration: Settings) -> None:
+    if configuration.app_env == AppEnv.PRODUCTION or db.get_bind().dialect.name != "postgresql":
+        raise PurchaseRefused("purchase_resolution_local_only", 409)
+    if db.connection().get_isolation_level() != "READ COMMITTED":
+        raise PurchaseRefused("purchase_resolution_local_only", 409)
+
+
+def check_maintenance_drain(db: Session, target: ResolutionState) -> datetime:
+    other_work = billing_work.lock_other_purchase_work(db, target.row, as_utc(database_now(db)))
+    now = as_utc(database_now(db))
+    if has_live_customer_lease(db, target.customer, now) or any(
+        item.work_state == WorkState.RUNNING
+        or item.lease_expires_at is not None
+        and as_utc(item.lease_expires_at) > now
+        for item in (*target.own_work, *target.shared_work, *other_work)
+    ):
+        raise PurchaseRefused("purchase_resolution_busy", 409)
+    return now
 
 
 def _work(
@@ -137,7 +160,26 @@ def _operation(
     )
 
 
-def _subscription(db: Session, sub: ExternalSubscription) -> ResolutionSubscription:
+def latest_financial_work_point_at(
+    db: Session, scope: ResolutionScope, kind: Kind, provider_id: str
+) -> datetime | None:
+    # Retention for these operations also takes the same user lock.
+    latest = None
+    for work in billing_operator.financial_work_with_point(db, scope.account_id, scope.customer_id, kind, provider_id):
+        history = financial_point_history(work, kind)
+        if history is None:
+            raise ValueError("missing matched financial point history")
+        for point in (history.latest, history.conflict):
+            if (
+                point is not None
+                and point.provider_object_id == provider_id
+                and (latest is None or latest < point.point_read_at)
+            ):
+                latest = point.point_read_at
+    return latest
+
+
+def latest_subscription_point(db: Session, sub: ExternalSubscription) -> FinancialPoint | None:
     latest: FinancialPoint | None = None
     for observation in billing_operator.resolution_observations(db, sub.subscription_id, RETAINED_SUBSCRIPTION_SCHEMAS):
         if (observation.external_billing_account_id, observation.user_id, observation.product_id) != (
@@ -149,6 +191,10 @@ def _subscription(db: Session, sub: ExternalSubscription) -> ResolutionSubscript
         point = retained_subscription_point(observation, sub.external_subscription_id)
         if point is not None and (latest is None or point.point_read_at > latest.point_read_at):
             latest = point
+    return latest
+
+
+def _subscription(db: Session, sub: ExternalSubscription) -> ResolutionSubscription:
     return ResolutionSubscription(
         subscription_id=sub.subscription_id,
         agreement_id=sub.external_agreement_id,
@@ -156,7 +202,7 @@ def _subscription(db: Session, sub: ExternalSubscription) -> ResolutionSubscript
         fence=sub.reconciliation_fencing_token,
         observation_id=sub.latest_observation_id,
         lifecycle=sub.lifecycle_status,
-        latest_live_point=latest,
+        latest_live_point=latest_subscription_point(db, sub),
     )
 
 

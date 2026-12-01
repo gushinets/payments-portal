@@ -12,6 +12,8 @@ from app.domains.billing.first_activation import (
     handle_widget_wakeup,
     record_first_activation_inventory,
 )
+from app.domains.billing.late_purchase_cases import require_clear_late_scope
+from app.domains.billing.purchase_resolution_audit import subscription_objects_retired
 from app.domains.billing.paid_access import apply_paid_source, commit_paid_state, resolve_access_end
 from app.domains.billing.paid_deadlines import effective_deadline
 from app.domains.billing.paid_policy import MeteringPolicy, PaidDecision, paid_decision
@@ -257,12 +259,15 @@ def apply_reconciliation(
                 or proof.read_finished_at >= resolution.expires_at - timedelta(seconds=30)
             ):
                 raise BillingRefused("billing_review_proof_incomplete", 409)
-            if resolution.request.resolution == "select-primary" and (
-                clock_skew_seconds is None
-                or paid_decision(proof) != PaidDecision.GRANT
-                or scope.primary_subscription_id not in {None, current.subscription_id}
-            ):
-                raise BillingRefused("billing_review_primary_unavailable", 409)
+            if resolution.request.resolution == "select-primary":
+                require_clear_late_scope(db, row)
+                if (
+                    clock_skew_seconds is None
+                    or paid_decision(proof) != PaidDecision.GRANT
+                    or scope.primary_subscription_id not in {None, current.subscription_id}
+                    or subscription_objects_retired(db, current)
+                ):
+                    raise BillingRefused("billing_review_primary_unavailable", 409)
             resolved_case = authorize_resolution(db, resolution, row, operations, current, restoring=True)
             if resolution.request.resolution == "select-primary":
                 scope.primary_subscription_id = current.subscription_id

@@ -7,9 +7,11 @@ from uuid import UUID
 
 from starlette.concurrency import run_in_threadpool
 
+from app.composition.purchase_late_objects import recover_late_original
 from app.composition.purchase_observation import prepared_subscription_observation
 from app.composition.sources import SourceResources
 from app.core.settings import Settings
+from app.domains.billing.late_purchase_cases import late_original
 from app.domains.billing.reconciliation import read_source_time
 from app.domains.billing.contracts import CustomerOpen
 from app.domains.billing.financial_point import FinancialPoint, FinancialPointFact as Fact
@@ -388,8 +390,19 @@ async def recover_financial(
 
     purchase = await delegate(service.inspect_purchase, factory, configuration, user_id, purchase_id)
     _connection(purchase, configuration)
-    if not purchase.held or sources.billing is None:
+    if sources.billing is None or (not purchase.held and (operation_id is not None or work_claim is not None)):
         raise PurchaseRefused("purchase_scope_released", 409)
+    if not purchase.held:
+        owner = await delegate(late_original, factory, configuration, user_id, purchase_id)
+        if owner is None:
+            raise PurchaseRefused("purchase_scope_released", 409)
+        await delegate(service.verify_original_consent, factory, purchase)
+        customer = await delegate(service.customer_for_purchase, factory, configuration, purchase)
+        async with _budget(sources.billing, budget) as active_budget:
+            await recover_late_original(
+                sources.require_lbx(), factory, owner, customer, budget=active_budget, delegate=delegate
+            )
+        return await delegate(service.read_purchase, factory, user_id, purchase_id)
     await delegate(service.verify_original_consent, factory, purchase)
     async with _budget(sources.billing, budget) as active_budget:
         for kind in (Kind.AGREEMENT, Kind.SUBSCRIPTION):

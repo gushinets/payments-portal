@@ -14,10 +14,24 @@ from app.domains.billing import work
 from app.domains.billing.background_recovery import INVENTORY, INVENTORY_SECONDS
 from app.domains.billing.contracts import BillingRefused
 from app.domains.billing.customers import lock_user
-from app.domains.billing.purchase_resolution_audit import audited_terminal_subscription
+from app.domains.billing.late_purchase_cases import late_scope_blocked
+from app.domains.billing.purchase_resolution_audit import audited_terminal_subscription, subscription_objects_retired
 from app.domains.billing.paid_access import apply_paid_source, resolve_access_end
-from app.domains.billing.paid_policy import MeteringPolicy, CandidateConclusion, PrimaryCandidate, first_primary
-from app.domains.billing.reconciliation_contracts import RECONCILIATION_READ_SCHEMAS, ReconciliationResult
+from app.domains.billing.paid_policy import (
+    CandidateConclusion,
+    MeteringPolicy,
+    PaidDecision,
+    PrimaryCandidate,
+    first_primary,
+    paid_decision,
+)
+from app.domains.billing.reconciliation_contracts import (
+    RECONCILIATION_READ_SCHEMAS,
+    CommercialProof,
+    IdentityProof,
+    ReconciliationResult,
+    SubscriptionProof,
+)
 from app.domains.billing.work import verify_claim
 from app.domains.billing.work_contracts import WorkClaim
 from app.domains.catalog.publication import SessionFactory
@@ -66,6 +80,40 @@ class ProductDiscovery(BaseModel):
     complete: bool
     # Up to twenty known bindings plus twenty discovered relevant objects.
     candidates: tuple[DiscoveredCandidate, ...] = Field(max_length=40)
+
+
+def canonical_candidate(
+    provider_id: str, purchase: Purchase, proof: SubscriptionProof | None, result: ReconciliationResult | None = None
+) -> DiscoveredCandidate:
+    conclusion = CandidateConclusion.INCOMPLETE
+    if proof is not None:
+        if proof.complete and (result is None or purchase.state != PurchaseIntentState.MANUAL_REVIEW):
+            conclusion = (
+                CandidateConclusion.ELIGIBLE
+                if paid_decision(proof) == PaidDecision.GRANT
+                else CandidateConclusion.INELIGIBLE
+            )
+        elif proof.identity == IdentityProof.MATCH and proof.lifecycle == Lifecycle.ENDED:
+            conclusion = CandidateConclusion.INELIGIBLE
+    return DiscoveredCandidate(
+        identity=provider_id,
+        agreement_id=next(op.bound_id for op in purchase.operations if op.kind == Kind.AGREEMENT),
+        purchase_id=purchase.id,
+        conclusion=conclusion,
+        subscription_id=result.subject.subscription_id if result else None,
+        observation_id=result.observation_id if result else None,
+        fence=result.subject.fence if result else None,
+    )
+
+
+def bound_inventory_proven(proof: SubscriptionProof | None) -> bool:
+    """Inventory needs ownership, terms and lifecycle for an already bound object."""
+    return (
+        proof is not None
+        and proof.identity == IdentityProof.MATCH
+        and proof.commercial != CommercialProof.INCOMPLETE
+        and proof.lifecycle is not None
+    )
 
 
 def scope_versions(factory: SessionFactory, purchase: Purchase) -> dict[str, tuple[UUID | None, datetime | None]]:
@@ -189,7 +237,9 @@ def select_primaries(
             product.primary_retired_at,
         ):
             continue  # A concurrent choice/retirement cannot become first admission.
-        if not product.complete:
+        if not product.complete or late_scope_blocked(
+            db, cause.external_billing_account_id, cause.user_id, result.customer.customer_id, product.product_id
+        ):
             continue
         local = [
             sub
@@ -246,6 +296,7 @@ def select_primaries(
                 or sub.financial_access_status != Financial.ALLOWED
                 or sub.lifecycle_status != Lifecycle.ACTIVE
                 or billing_reconciliation.open_reviews(db, sub.subscription_id)
+                or subscription_objects_retired(db, sub)
                 or as_utc(sub.projection_valid_until) <= now
             ):
                 continue

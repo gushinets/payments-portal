@@ -153,3 +153,8 @@ __all__ = [
     "UserStatus",
     "WebhookDeliveryState",
 ]
+
+
+class ManualReviewCaseState(StrEnum):
+    OPEN = "open"
+    RESOLVED = "resolved"

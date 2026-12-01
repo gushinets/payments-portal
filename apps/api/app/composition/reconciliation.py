@@ -11,10 +11,16 @@ from uuid import UUID
 from sqlalchemy.orm import Session
 from starlette.concurrency import run_in_threadpool
 
+from app.composition.purchase_late_objects import (
+    CanonicalPointObserver,
+    LateSubscriptionCheck,
+    retain_late_subscription,
+)
 from app.composition.sources import SourceResources
 from app.core.settings import Settings
-from app.domains.billing.contracts import BillingRefused
+from app.domains.billing.contracts import BillingRefused, CustomerOpen
 from app.domains.billing.financial_point import FinancialPoint, FinancialPointFact
+from app.domains.billing.late_purchase_cases import LateRead, start_late_read
 from app.domains.billing.paid_allowances import frozen_cycle_offset
 from app.domains.billing.paid_policy import MeteringPolicy
 from app.domains.billing.reconciliation import apply_reconciliation, claim_reconciliation, read_source_time
@@ -32,14 +38,37 @@ from app.domains.catalog.publication import SessionFactory
 from app.domains.purchases import service
 from app.domains.purchases.contracts import AcceptedPurchase, Purchase, PurchaseRefused
 from app.domains.purchases.inventory_contracts import InventoryStale
+from app.domains.purchases.financial_points import retain_original_point
 from app.infrastructure.preflight import PreflightAdmission, PreflightBudget, PreflightDeadlineExceeded
 from app.domains.billing.work_contracts import WorkClaim
 from app.domains.billing.operator_contracts import ReviewResolution
 from app.integrations.lbx.calendar import retain_calendar
 from app.integrations.lbx.client import LbxServerClient
+from app.integrations.lbx.customer import LbxUser
+from app.integrations.lbx.errors import LbxScopeMismatch
+from app.integrations.lbx.financial import Subscription
+from app.integrations.lbx.reconciliation import SubscriptionPointRead, timely_point
 from app.integrations.lbx.reconciliation import read_subscription_proof as read_lbx_subscription_proof
 from app.models import BillingStateObservation, ExternalSubscription
 from app.models import ExternalCreateOperationKind as Kind
+
+type CanonicalProofReader = Callable[[CanonicalPointObserver], Awaitable[SubscriptionProof]]
+
+
+async def retain_inventory_candidate_point(
+    factory: SessionFactory,
+    purchase: Purchase,
+    customer: CustomerOpen,
+    work_claim: WorkClaim | None,
+    delegate: Callable[..., Awaitable[Any]],
+    read_started_at: datetime,
+    point: FinancialPoint,
+) -> None:
+    if point.point_read_at < read_started_at:
+        raise InventoryStale()
+    operation = next(op for op in purchase.operations if op.kind == point.kind)
+    if await delegate(retain_original_point, factory, purchase, operation, customer, point, work_claim=work_claim):
+        raise LbxScopeMismatch()
 
 
 def _retain_lbx_calendar(
@@ -64,6 +93,7 @@ async def read_subscription_proof(
     delegate: Callable[..., Awaitable[Any]] = run_in_threadpool,
     check_agreement_inventory: bool = False,
     retain_point: Callable[[datetime, FinancialPoint], Awaitable[None]] | None = None,
+    read_point: SubscriptionPointRead | None = None,
 ) -> SubscriptionProof:
     """Persist only the DB-clock interval surrounding this actual source read."""
     started = await delegate(read_source_time, factory)
@@ -89,6 +119,7 @@ async def read_subscription_proof(
         budget=budget,
         check_agreement_inventory=check_agreement_inventory,
         retain_point=save_point if retain_point is not None else None,
+        read_point=read_point,
     )
     finished = await delegate(read_source_time, factory)
     return replace(proof, read_started_at=started, read_finished_at=finished, point_fact=subscription_point)
@@ -107,6 +138,7 @@ async def reconcile_subscription(
     resolution: ReviewResolution | None = None,
     expected: Purchase | None = None,
     check_agreement_inventory: bool = False,
+    observe_point: CanonicalPointObserver | None = None,
 ) -> ReconciliationResult:
     if configuration.lbx_configuration_error is not None:
         raise BillingRefused("billing_not_configured")
@@ -128,43 +160,99 @@ async def reconcile_subscription(
 
         if not same_purchase(subject.purchase, expected):
             raise PurchaseRefused("purchase_inventory_incomplete", 409)
+
     # Claim is committed before admission/HTTP; each delegated unit owns its DB.
     # Failure/cancellation leaves a finite lease for safe subsequent reclaim.
-    started = await delegate(read_source_time, factory)
+    async def read_witness() -> LateRead:
+        return await delegate(
+            start_late_read,
+            factory,
+            subject.purchase.account_id,
+            Kind.SUBSCRIPTION,
+            subject.provider_subscription_id,
+            subject.customer.customer_id,
+        )
+
+    first_witness = await read_witness()
 
     async def save_point(read_started_at: datetime, point: FinancialPoint) -> None:
         await delegate(retain_canonical_point, factory, subject, read_started_at, point, work_claim=work_claim)
 
+    async def refuse_customer_conflict(proof: SubscriptionProof) -> None:
+        if "customer_identity_conflict" in proof.reasons:
+            # Keep canonical owner/fence/time checks before any negative write.
+            await delegate(
+                apply_reconciliation,
+                factory,
+                subject,
+                proof,
+                work_claim=work_claim,
+                clock_skew_seconds=configuration.paid_access_clock_skew_seconds,
+                metering_policy=MeteringPolicy.for_environment(configuration.app_env),
+            )
+            raise InventoryStale()
+
     try:
         async with _budget(admission, budget) as active_budget:
-            proof = await read_subscription_proof(
-                client,
-                subject,
-                configuration,
-                factory=factory,
-                budget=active_budget,
-                delegate=delegate,
-                check_agreement_inventory=check_agreement_inventory,
-                retain_point=save_point,
-            )
-            if resolution is not None:
-                if "customer_identity_conflict" in proof.reasons:
-                    # Keep canonical owner/fence/time checks before any negative write.
-                    # A timely customer negative survives later I/O budget exhaustion,
-                    # but cannot authorize or audit a successful operator resolution.
-                    await delegate(
-                        apply_reconciliation,
-                        factory,
-                        subject,
-                        proof,
-                        work_claim=work_claim,
-                        clock_skew_seconds=configuration.paid_access_clock_skew_seconds,
-                        metering_policy=MeteringPolicy.for_environment(configuration.app_env),
+
+            async def read_canonical_proof(
+                witness: LateRead, observer: CanonicalPointObserver | None
+            ) -> SubscriptionProof:
+                async def read_canonical_point(user: LbxUser | None) -> Subscription:
+                    point = await timely_point(
+                        lambda: client.get_subscription(
+                            subscription_id=int(subject.provider_subscription_id), budget=active_budget
+                        ),
+                        active_budget,
                     )
-                    raise InventoryStale()
+                    historical = False
+                    if (
+                        str(point.agreement_id) != subject.agreement_id
+                        and user is not None
+                        and user.outer_id == subject.customer.outer_key
+                    ):
+                        point_at = await delegate(read_source_time, factory)
+                        check = await retain_late_subscription(
+                            client,
+                            factory,
+                            subject.customer,
+                            point,
+                            witness,
+                            point_at,
+                            budget=active_budget,
+                            delegate=delegate,
+                            source=subject,
+                            work_claim=work_claim,
+                        )
+                        historical = check is LateSubscriptionCheck.PROVEN
+                    if observer is not None:
+                        observer(point, historical)
+                    return point
+
+                return await read_subscription_proof(
+                    client,
+                    subject,
+                    configuration,
+                    factory=factory,
+                    budget=active_budget,
+                    delegate=delegate,
+                    check_agreement_inventory=check_agreement_inventory,
+                    retain_point=save_point,
+                    read_point=read_canonical_point,
+                )
+
+            proof = await read_canonical_proof(first_witness, observe_point)
+            if resolution is not None:
                 from app.composition.purchase_inventory import collect_inventory
                 from app.domains.purchases.inventory_contracts import InventoryCandidateProof
 
+                async def reread_under_lease(observer: CanonicalPointObserver) -> SubscriptionProof:
+                    nonlocal proof
+                    proof = await read_canonical_proof(await read_witness(), observer)
+                    await refuse_customer_conflict(proof)
+                    return proof
+
+                await refuse_customer_conflict(proof)
                 inventory = await collect_inventory(
                     client,
                     admission,
@@ -179,6 +267,7 @@ async def reconcile_subscription(
                         proof,
                         customer_verified=proof.identity == IdentityProof.MATCH,
                     ),
+                    reread_bound=reread_under_lease,
                     delegate=delegate,
                 )
                 inventory.require_clear(
@@ -189,7 +278,7 @@ async def reconcile_subscription(
         # Record a failed attempt, never apply facts returned after its budget.
         # Preflight retains any unfinished HTTP/cleanup resource ownership.
         proof = SubscriptionProof(
-            started,
+            first_witness.started_at,
             await delegate(read_source_time, factory),
             IdentityProof.INCOMPLETE,
             CommercialProof.INCOMPLETE,
