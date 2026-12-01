@@ -7,7 +7,7 @@ from pydantic import ValidationError
 from sqlalchemy.exc import DBAPIError
 from sqlalchemy.orm import Session
 
-from app.core.settings import AppEnv, Settings
+from app.core.settings import Settings
 from app.domains.billing import paid_access
 from app.domains.billing.operator_cases import digest
 from app.domains.billing.purchase_resolution_audit import object_reference, purchase_audit, require_available_object
@@ -27,16 +27,21 @@ from app.domains.billing.purchase_resolution_contracts import (
     TerminalAgreement,
     TerminalSubscription,
 )
-from app.domains.billing.purchase_resolution_state import ResolutionState, resolution_state, scoped_purchase
+from app.domains.billing.purchase_resolution_state import (
+    ResolutionState,
+    check_maintenance_drain,
+    require_local_maintenance,
+    resolution_state,
+    scoped_purchase,
+)
 from app.domains.catalog.publication import SessionFactory
 from app.domains.identity.services.auth import as_utc
 from app.domains.purchases import service
 from app.domains.purchases.contracts import Purchase, PurchaseRefused
 from app.domains.purchases.financial import PREPARATION_INCIDENT
 from app.domains.purchases.financial_points import frozen_financial_request
-from app.infrastructure.queries import billing_work, purchases
+from app.infrastructure.queries import purchases
 from app.infrastructure.queries.billing_customers import BillingRowLockBusy
-from app.infrastructure.queries.billing_reconciliation import database_now, has_live_customer_lease
 from app.integrations.lbx.errors import LbxError
 from app.integrations.lbx.financial import (
     Agreement,
@@ -57,19 +62,6 @@ from app.models import (
     ManualReviewCase,
     PurchaseIntentState as Intent,
 )
-
-
-def _check_drain(db: Session, target: ResolutionState) -> datetime:
-    other_work = billing_work.lock_other_purchase_work(db, target.row, as_utc(database_now(db)))
-    now = as_utc(database_now(db))
-    if has_live_customer_lease(db, target.customer, now) or any(
-        item.work_state == WorkState.RUNNING
-        or item.lease_expires_at is not None
-        and as_utc(item.lease_expires_at) > now
-        for item in (*target.own_work, *target.shared_work, *other_work)
-    ):
-        raise PurchaseRefused("purchase_resolution_busy", 409)
-    return now
 
 
 def _reviewed_operation(case: ManualReviewCase, op: Operation) -> PriorFinancialReview | None:
@@ -423,10 +415,7 @@ def resolve_purchase(
 ) -> PurchaseResolutionResult:
     try:
         with factory() as db:
-            if configuration.app_env == AppEnv.PRODUCTION or db.get_bind().dialect.name != "postgresql":
-                raise PurchaseRefused("purchase_resolution_local_only", 409)
-            if db.connection().get_isolation_level() != "READ COMMITTED":
-                raise PurchaseRefused("purchase_resolution_local_only", 409)
+            require_local_maintenance(db, configuration)
             row = scoped_purchase(db, configuration, request.user_id, request.purchase_id, lock=True)
             scope = request.evidence.scope
             if (scope.account_id, scope.customer_id, scope.user_id, scope.product_id, scope.purchase_id) != (
@@ -446,7 +435,7 @@ def resolve_purchase(
             target = resolution_state(db, configuration, row, lock=True)
             if digest(target.snapshot.model_dump(mode="json")) != request.expected_digest:
                 raise PurchaseRefused("purchase_resolution_stale", 409)
-            now = _check_drain(db, target)
+            now = check_maintenance_drain(db, target)
             _require_incident(target, request)
             terminal = _validate_proofs(db, target, request, now)
             for proof in sorted(terminal, key=lambda item: (item.kind, item.provider_object_id)):

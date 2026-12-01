@@ -46,6 +46,9 @@ from app.models import (
 
 MAX_RELEVANT_SUBSCRIPTIONS = 20
 
+type SubscriptionPointRead = Callable[[LbxUser | None], Awaitable[Subscription]]
+
+
 CALENDAR_FIELDS = (
     "subscription_start_date",
     "subscription_end_date",
@@ -258,6 +261,7 @@ async def read_subscription_proof(
     budget: PreflightBudget,
     check_agreement_inventory: bool = False,
     retain_point: RetainPoint | None = None,
+    read_point: SubscriptionPointRead | None = None,
 ) -> SubscriptionProof:
     started = utc_now()
     user, agreement, tariff, subscription = None, None, None, None
@@ -272,13 +276,17 @@ async def read_subscription_proof(
         reads.append("customer")
     except (LbxError, PreflightDeadlineExceeded) as error:
         failures.append("customer:" + error.code)
+    agreement_id = int(subject.agreement_id)
     try:
-        agreement = await timely_point(
-            lambda: client.get_agreement(agreement_id=int(subject.agreement_id), budget=budget), budget
+        returned_agreement = await timely_point(
+            lambda: client.get_agreement(agreement_id=agreement_id, budget=budget), budget
         )
+        if returned_agreement.agreement_id != agreement_id:
+            raise LbxScopeMismatch()
     except (LbxError, PreflightDeadlineExceeded) as error:
         failures.append("agreement:" + error.code)
     else:
+        agreement = returned_agreement
         reads.append("agreement")
         if retain_point is not None and user is not None and user.outer_id == subject.customer.outer_key:
             original = next(op for op in subject.purchase.operations if op.kind == Kind.AGREEMENT)
@@ -291,9 +299,13 @@ async def read_subscription_proof(
             ):
                 await retain_point(subject.agreement_id, Fact.AGREEMENT_OPEN)
     try:
-        subscription = await timely_point(
-            lambda: client.get_subscription(subscription_id=int(subject.provider_subscription_id), budget=budget),
-            budget,
+        subscription = (
+            await read_point(user)
+            if read_point is not None
+            else await timely_point(
+                lambda: client.get_subscription(subscription_id=int(subject.provider_subscription_id), budget=budget),
+                budget,
+            )
         )
     except (LbxError, PreflightDeadlineExceeded) as error:
         failures.append("subscription:" + error.code)

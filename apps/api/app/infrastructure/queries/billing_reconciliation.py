@@ -3,7 +3,7 @@
 from datetime import datetime
 from uuid import UUID
 
-from sqlalchemy import Select, and_, func, or_, select
+from sqlalchemy import ColumnElement, Select, and_, func, or_, select
 from sqlalchemy.orm import Session
 
 from app.models import (
@@ -16,9 +16,12 @@ from app.models import (
 )
 
 
+def database_clock(db: Session) -> ColumnElement[datetime]:
+    return func.clock_timestamp() if db.get_bind().dialect.name == "postgresql" else func.current_timestamp()
+
+
 def database_now(db: Session) -> datetime:
-    clock = func.clock_timestamp() if db.get_bind().dialect.name == "postgresql" else func.current_timestamp()
-    return db.scalar(select(clock))
+    return db.scalar(select(database_clock(db)))
 
 
 def subscription(db: Session, subscription_id: UUID, *, lock: bool = False) -> ExternalSubscription | None:

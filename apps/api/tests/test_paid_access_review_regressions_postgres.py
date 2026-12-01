@@ -8,7 +8,7 @@ import pytest
 from sqlalchemy import select
 from sqlalchemy.orm import Session, sessionmaker
 
-from app.composition import purchase_inventory
+from app.composition import reconciliation
 from app.composition.billing_operator import resolve_review
 from app.core.errors import AppError
 from app.domains.billing.contracts import BillingRefused
@@ -317,7 +317,7 @@ async def test_busy_candidate_point_does_not_block_another_products_first_grant(
         sub_id = db.scalar(
             select(ExternalSubscription.subscription_id).where(ExternalSubscription.purchase_intent_id == first.id)
         )
-    retain = purchase_inventory.retain_original_point
+    retain = reconciliation.retain_original_point
     blocked = False
 
     def contend(*args: Any, **kwargs: Any) -> bool:
@@ -335,7 +335,7 @@ async def test_busy_candidate_point_does_not_block_another_products_first_grant(
                 blocked = True
                 raise
 
-    monkeypatch.setattr(purchase_inventory, "retain_original_point", contend)
+    monkeypatch.setattr(reconciliation, "retain_original_point", contend)
     start = len(transport.requests)
     await run_inventory(Scenario(factory, configuration, transport, sources, sub_id))
 

@@ -2,18 +2,41 @@
 
 from collections import Counter
 from collections.abc import Awaitable, Callable
-from datetime import datetime
 from functools import partial
 from typing import Any
 
 from starlette.concurrency import run_in_threadpool
 
-from app.composition.reconciliation import read_subscription_proof, reconcile_subscription
+from app.composition.purchase_late_objects import (
+    CanonicalPointObserver,
+    InventorySubscriptionRead,
+    LateListing,
+    LateSubscriptionCheck,
+    bound_inventory_rechecks,
+    compare_inventory_lists,
+    read_bound_inventory_subscription,
+    read_inventory_point,
+    read_inventory_subscription,
+    retain_late_subscription,
+    retain_listed_late_subscriptions,
+)
+from app.composition.reconciliation import (
+    CanonicalProofReader,
+    read_subscription_proof,
+    reconcile_subscription,
+    retain_inventory_candidate_point,
+)
 from app.domains.billing.reconciliation import read_source_time
 from app.core.errors import AppError
 from app.core.settings import Settings
-from app.domains.billing.discovery import DiscoveredCandidate, ProductDiscovery, scope_versions
-from app.domains.billing.paid_policy import CandidateConclusion as Conclusion, PaidDecision, paid_decision
+from app.domains.billing.discovery import (
+    DiscoveredCandidate,
+    ProductDiscovery,
+    bound_inventory_proven,
+    canonical_candidate,
+    scope_versions,
+)
+from app.domains.billing.paid_policy import CandidateConclusion as Conclusion
 from app.domains.billing.background_recovery import customer_snapshot
 from app.domains.billing.contracts import BillingRefused, CustomerOpen
 from app.domains.billing.financial_point import FinancialPoint, FinancialPointFact
@@ -21,13 +44,15 @@ from app.domains.billing.customer_conflicts import record_customer_conflict
 from app.domains.billing.reconciliation_contracts import (
     CommercialProof,
     IdentityProof,
+    ReconciliationResult,
     SubscriptionCandidateSubject,
+    SubscriptionProof,
 )
 from app.domains.billing.work_contracts import WorkClaim
 from app.domains.catalog.publication import SessionFactory
 from app.domains.purchases import financial, service
 from app.domains.purchases.contracts import Purchase, PurchaseInventoryIncomplete
-from app.domains.purchases.financial_points import FinancialPointBoundElsewhere, retain_original_point
+from app.domains.purchases.financial_points import FinancialPointBoundElsewhere
 from app.domains.purchases.inventory import same_purchase
 from app.domains.purchases.inventory_contracts import InventoryCandidateProof, InventoryResult, InventoryStale
 from app.infrastructure.preflight import (
@@ -37,20 +62,12 @@ from app.infrastructure.preflight import (
     PreflightDeadlineExceeded,
 )
 from app.integrations.lbx.client import LbxServerClient
-from app.integrations.lbx.errors import (
-    LbxResponseInvalid,
-    LbxScopeMismatch,
-    LbxUnavailable,
-    LbxTimeout,
-    LbxRateLimited,
-    LbxAttemptsExhausted,
-    LbxProviderRejected,
-)
+from app.integrations.lbx.errors import LbxResponseInvalid, LbxScopeMismatch
 from app.integrations.lbx.financial import Subscription, agreement_is_closed, subscription_lifecycle
 from app.integrations.lbx.financial_points import is_open_original_agreement
 from app.integrations.lbx.reconciliation import MAX_RELEVANT_SUBSCRIPTIONS, timely_point
 from app.models import ExternalCreateOperationKind as Kind, ExternalCreateOperationState as State
-from app.models import ExternalSubscriptionLifecycleStatus as Lifecycle, PurchaseIntentState
+from app.models import ExternalSubscriptionLifecycleStatus as Lifecycle
 
 
 async def collect_inventory(
@@ -63,6 +80,7 @@ async def collect_inventory(
     budget: PreflightBudget,
     expected: Purchase | None = None,
     reuse: InventoryCandidateProof | None = None,
+    reread_bound: CanonicalProofReader | None = None,
     work_claim: WorkClaim | None = None,
     delegate: Callable[..., Awaitable[Any]] = run_in_threadpool,
 ) -> InventoryResult:
@@ -84,7 +102,10 @@ async def collect_inventory(
     scope_state = await delegate(scope_versions, factory, initial[0]) if initial else {}
     candidates = {purchase.accepted.selection.product_id: [] for purchase in initial}
     product_complete = dict.fromkeys(candidates, True)
-    sources = []
+    sources: dict[str, ReconciliationResult] = {}
+    bound_candidates: dict[str, dict[str, DiscoveredCandidate]] = {product: {} for product in candidates}
+    unproven_bindings: set[str] = set()
+    late = LateListing()
     conflicts, pending = set(), set()
     complete = True
     localized_unknown_lifecycle = False
@@ -103,73 +124,66 @@ async def collect_inventory(
     }
     if len(bindings) > MAX_RELEVANT_SUBSCRIPTIONS:
         return InventoryResult(current, initial, (), (), False)
+    retain_late_point = partial(
+        retain_late_subscription, client, factory, current, budget=budget, delegate=delegate, work_claim=work_claim
+    )
+
+    def record_bound(
+        provider_id: str,
+        purchase: Purchase,
+        proof: SubscriptionProof | None,
+        result: ReconciliationResult | None = None,
+    ) -> None:
+        product = purchase.accepted.selection.product_id
+        bound_candidates[product][provider_id] = canonical_candidate(provider_id, purchase, proof, result)
+        if (
+            proof is not None
+            and proof.identity == IdentityProof.CONFLICT
+            and "subscription_identity_conflict" in proof.reasons
+        ):
+            conflicting_bindings.add(provider_id)
+        if bound_inventory_proven(proof):
+            unproven_bindings.discard(provider_id)
+        else:
+            unproven_bindings.add(provider_id)
+
+    async def read_bound(provider_id: str, observe_point: CanonicalPointObserver | None = None) -> bool:
+        purchase = versions[bindings[provider_id].id]
+        try:
+            if reuse is not None and purchase.id == reuse.purchase.id:
+                # Only the enclosing audited reconciliation can read under this lease.
+                proof = reuse.proof if observe_point is None else None
+                if observe_point is not None and reread_bound is not None:
+                    proof = await reread_bound(observe_point)
+                record_bound(provider_id, purchase, proof)
+                return proof is not None
+            identity = await delegate(service.linked_subscription_id, factory, purchase)
+            result = await reconcile_subscription(
+                client,
+                admission,
+                configuration,
+                factory=factory,
+                subscription_id=identity,
+                budget=budget,
+                work_claim=work_claim,
+                delegate=delegate,
+                expected=purchase,
+                observe_point=observe_point,
+            )
+            versions[purchase.id] = result.purchase
+            sources[provider_id] = result
+            record_bound(provider_id, result.purchase, result.proof, result)
+        except InventoryStale:
+            raise
+        except AppError:
+            record_bound(provider_id, purchase, None)
+            return False  # Try to retain scoped historical evidence independently.
+        return True
+
     # Canonical reads belong to their existing lease, including when absent from
     # discovery or already in review. Commit timely negatives before later I/O.
-    for provider_id, purchase in bindings.items():
-        product = purchase.accepted.selection.product_id
-        conclusion = Conclusion.INCOMPLETE
-        committed = None
-        if reuse is not None and purchase.id == reuse.purchase.id:
-            assert reuse.proof is not None
-            proof = reuse.proof
-        else:
-            try:
-                identity = await delegate(service.linked_subscription_id, factory, purchase)
-                result = await reconcile_subscription(
-                    client,
-                    admission,
-                    configuration,
-                    factory=factory,
-                    subscription_id=identity,
-                    budget=budget,
-                    work_claim=work_claim,
-                    delegate=delegate,
-                    expected=purchase,
-                )
-                versions[purchase.id] = result.purchase
-                sources.append(result)
-                committed = result
-                proof = result.proof
-            except AppError:
-                complete = False
-                product_complete[product] = False
-                candidates[product].append(
-                    DiscoveredCandidate(
-                        identity=provider_id,
-                        agreement_id=next(op.bound_id for op in purchase.operations if op.kind == Kind.AGREEMENT),
-                        purchase_id=purchase.id,
-                        conclusion=conclusion,
-                    )
-                )
-                continue
-        if proof.identity == IdentityProof.CONFLICT and "subscription_identity_conflict" in proof.reasons:
-            conflicting_bindings.add(provider_id)
-        # Reused operator proof contributes completeness but supplies no committed
-        # source receipt: only the final audited writer may apply/select it.
-        if proof.complete and (committed is None or committed.purchase.state != PurchaseIntentState.MANUAL_REVIEW):
-            conclusion = Conclusion.ELIGIBLE if paid_decision(proof) == PaidDecision.GRANT else Conclusion.INELIGIBLE
-        elif proof.identity == IdentityProof.MATCH and proof.lifecycle == Lifecycle.ENDED:
-            conclusion = Conclusion.INELIGIBLE
-        product_complete[product] &= conclusion != Conclusion.INCOMPLETE
-        candidates[product].append(
-            DiscoveredCandidate(
-                identity=provider_id,
-                agreement_id=next(op.bound_id for op in purchase.operations if op.kind == Kind.AGREEMENT),
-                purchase_id=purchase.id,
-                conclusion=conclusion,
-                subscription_id=committed.subject.subscription_id if committed else None,
-                observation_id=committed.observation_id if committed else None,
-                fence=committed.subject.fence if committed else None,
-            )
-        )
-        # Inventory needs original ownership, applicable terms and lifecycle,
-        # not a complete paid-cycle calendar for an already bound object.
-        if (
-            proof.identity != IdentityProof.MATCH
-            or proof.commercial == CommercialProof.INCOMPLETE
-            or proof.lifecycle is None
-        ):
-            complete = False
+    for provider_id in bindings:
+        await read_bound(provider_id)
     try:
         if reuse is None:
             try:
@@ -185,6 +199,24 @@ async def collect_inventory(
                 await delegate(record_customer_conflict, factory, current, work_claim, provider_id=current.provider_id)
                 raise LbxScopeMismatch()
         customer_verified = reuse is None or reuse.customer_verified
+        read_candidate = partial(
+            read_inventory_subscription,
+            client,
+            factory,
+            current,
+            budget=budget,
+            delegate=delegate,
+            account_id=initial[0].account_id if customer_verified and initial else None,
+        )
+        read_bound_candidate = partial(
+            read_bound_inventory_subscription, read_bound, read_candidate, agreements.keys(), retain_late_point
+        )
+        priority_reads: dict[str, InventorySubscriptionRead | None] = {}
+
+        async def prioritize_bound(provider_id: str) -> None:
+            if provider_id not in priority_reads:
+                priority_reads[provider_id] = await read_bound_candidate(provider_id)
+
         rows = await timely_point(
             lambda: client.discover_subscriptions(user_id=int(current.provider_id), budget=budget), budget
         )
@@ -192,12 +224,30 @@ async def collect_inventory(
         relevant: dict[str, Subscription | None] = {
             str(row.subscription_id): row
             for row in rows
-            if (row.tariff_id in tariffs or str(row.subscription_id) in bindings or str(row.agreement_id) in agreements)
+            if row.tariff_id in tariffs or str(row.subscription_id) in bindings or str(row.agreement_id) in agreements
         }
-        # Canonical contradictions need point checks even when discovery omits
-        # the known ID. Do not invent listing fields or treat it as UNKNOWN.
         for provider_id in conflicting_bindings:
             relevant.setdefault(provider_id, None)
+        for provider_id in bound_inventory_rechecks(relevant, bindings, agreements, conflicting_bindings):
+            await prioritize_bound(provider_id)
+        if customer_verified:
+            late = await retain_listed_late_subscriptions(
+                client,
+                factory,
+                current,
+                rows,
+                set(relevant),
+                budget=budget,
+                delegate=delegate,
+                work_claim=work_claim,
+                bound_ids=bindings.keys(),
+                held_agreement_ids=agreements.keys(),
+                prioritize_bound=prioritize_bound,
+            )
+            for provider_id in late.handled_ids:
+                relevant.pop(provider_id, None)
+            for product in candidates.keys() & late.incomplete_products:
+                product_complete[product] = False
         if len(relevant) > MAX_RELEVANT_SUBSCRIPTIONS:
             raise PurchaseInventoryIncomplete()
         counts = Counter(row.agreement_id for row in rows)
@@ -205,12 +255,21 @@ async def collect_inventory(
             budget.check()
             known = bindings.get(provider_id)
             owner = agreements.get(str(candidate.agreement_id)) if candidate is not None else None
-            if (
-                known is not None
-                and provider_id not in conflicting_bindings
-                and (owner is None or owner.id == known.id)
-            ):
-                continue
+            point, witness, point_at = None, None, None
+            if known is not None:
+                reading = priority_reads.get(provider_id)
+                if reading is None:
+                    continue
+                point, witness, point_at = reading
+                historical_hint = provider_id in late.bound_hints
+                if point is not None and candidate is not None and (owner is None or historical_hint):
+                    proven_owner = agreements.get(str(point.agreement_id))
+                    if proven_owner is not None:
+                        if proven_owner.id == known.id:
+                            continue
+                        owner, candidate = proven_owner, point
+                    elif historical_hint:
+                        continue
             affected = (
                 {owner.accepted.selection.product_id}
                 if owner is not None
@@ -273,7 +332,7 @@ async def collect_inventory(
                                 budget=budget,
                                 delegate=delegate,
                                 retain_point=partial(
-                                    _retain_candidate_point, factory, owner, current, work_claim, delegate
+                                    retain_inventory_candidate_point, factory, owner, current, work_claim, delegate
                                 ),
                             )
                         except (LbxScopeMismatch, FinancialPointBoundElsewhere):
@@ -319,30 +378,41 @@ async def collect_inventory(
                         else:
                             complete = False
                         continue
-            point = await _candidate_point(
-                lambda: client.get_subscription(subscription_id=int(provider_id), budget=budget), budget
-            )
+            if known is None:
+                point, witness, point_at = await read_candidate(provider_id)
             if point is None:
                 complete = False
                 continue
-            if candidate is not None and (point.agreement_id, point.tariff_id) != (
+            listing_changed = candidate is not None and (point.agreement_id, point.tariff_id) != (
                 candidate.agreement_id,
                 candidate.tariff_id,
-            ):
+            )
+            if listing_changed:
                 complete = False
-                if known is None:
-                    continue
             owner = agreements.get(str(point.agreement_id))
+            if (known is None and listing_changed) or (known is not None and owner is None):
+                if witness is not None and point_at is not None:
+                    await retain_late_point(point, witness, point_at)
+                continue
             if known is not None and (owner is None or owner.id == known.id):
                 continue
-            agreement = await _candidate_point(
+            agreement = await read_inventory_point(
                 lambda: client.get_agreement(agreement_id=point.agreement_id, budget=budget), budget
             )
-            if agreement is None:
+            if agreement is None or (agreement.agreement_id, agreement.user_id) != (
+                point.agreement_id,
+                int(current.provider_id),
+            ):
                 complete = False
                 continue
-            if agreement.user_id != int(current.provider_id):
-                complete = False
+            if (
+                witness is not None
+                and point_at is not None
+                and await retain_late_point(point, witness, point_at, agreement=agreement)
+                is LateSubscriptionCheck.PROVEN
+            ):
+                for product in affected:
+                    candidates[product].pop()
                 continue
             if owner is not None and customer_verified:
                 original = next(op for op in owner.operations if op.kind == Kind.AGREEMENT)
@@ -360,7 +430,7 @@ async def collect_inventory(
                         point_read_at=await delegate(read_source_time, factory),
                     )
                     try:
-                        await _retain_candidate_point(
+                        await retain_inventory_candidate_point(
                             factory, owner, current, work_claim, delegate, started, agreement_point
                         )
                     except BillingRefused as error:
@@ -404,22 +474,17 @@ async def collect_inventory(
         again = await timely_point(
             lambda: client.discover_subscriptions(user_id=int(current.provider_id), budget=budget), budget
         )
-        if _identities(rows) != _identities(again):
-            complete = False
-        for product in candidates:
-
-            def relevant_to_product(row: Subscription) -> bool:
-                bound = bindings.get(str(row.subscription_id)) or agreements.get(str(row.agreement_id))
-                if bound is not None:
-                    return bound.accepted.selection.product_id == product
-                return any(
-                    item.accepted.selection.product_id == product and item.accepted.selection.tariff_id == row.tariff_id
-                    for item in initial
-                )
-
-            product_complete[product] &= _identities(tuple(filter(relevant_to_product, rows))) == _identities(
-                tuple(filter(relevant_to_product, again))
-            )
+        ordinary_changed, changed_products = compare_inventory_lists(
+            rows,
+            again,
+            bindings=bindings,
+            agreements=agreements,
+            historical_products=late.historical_products,
+            purchases=initial,
+        )
+        complete &= not ordinary_changed
+        for product in product_complete.keys() & changed_products:
+            product_complete[product] = False
     except InventoryStale:
         raise
     except (AppError, PreflightDeadlineExceeded, PreflightCleanupPending):
@@ -433,6 +498,8 @@ async def collect_inventory(
     for purchase in initial:
         if purchase.id in conflicts:
             product_complete[purchase.accepted.selection.product_id] = False
+    for product, observed in bound_candidates.items():
+        candidates[product][:0] = observed.values()
     finished = await delegate(read_source_time, factory)
     products = tuple(
         ProductDiscovery(
@@ -451,39 +518,8 @@ async def collect_inventory(
         tuple(versions.values()),
         tuple(sorted(conflicts)),
         tuple(sorted(pending)),
-        complete,
+        complete and not unproven_bindings,
         products=products,
-        sources=tuple(sources),
+        sources=tuple(sources.values()),
+        late_incomplete_products=frozenset(late.incomplete_products),
     )
-
-
-async def _retain_candidate_point(
-    factory: SessionFactory,
-    purchase: Purchase,
-    customer: CustomerOpen,
-    work_claim: WorkClaim | None,
-    delegate: Callable[..., Awaitable[Any]],
-    read_started_at: datetime,
-    point: FinancialPoint,
-) -> None:
-    if point.point_read_at < read_started_at:
-        raise InventoryStale()
-    operation = next(op for op in purchase.operations if op.kind == point.kind)
-    if await delegate(retain_original_point, factory, purchase, operation, customer, point, work_claim=work_claim):
-        raise LbxScopeMismatch()
-
-
-async def _candidate_point[T](read: Callable[[], Awaitable[T]], budget: PreflightBudget) -> T | None:
-    """A timely object-local failure preserves its INCOMPLETE candidates only.
-
-    Authentication/scope errors, stale ownership and shared budget/cleanup
-    failures retain the outer customer-wide failure boundary.
-    """
-    try:
-        return await timely_point(read, budget)
-    except (LbxResponseInvalid, LbxUnavailable, LbxTimeout, LbxRateLimited, LbxAttemptsExhausted, LbxProviderRejected):
-        return None
-
-
-def _identities(rows: tuple[Subscription, ...]) -> list[tuple[int, int, int]]:
-    return sorted((row.subscription_id, row.agreement_id, row.tariff_id) for row in rows)
