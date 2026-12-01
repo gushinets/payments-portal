@@ -160,14 +160,21 @@ documents remain drafts.
    saved status of a pending purchase for a bounded period. On a prepared
    purchase, the payment link opens the localized cabinet. In the same tab and
    session, the cabinet uses that click to open the account-wide billing Widget
-   after verification. Opening the link in a new tab, visiting its URL directly
-   or reloading that URL selects the purchase and requires a separate click in
-   the cabinet. While the Widget loads, the cabinet displays the product and
-   the verified agreement and seller for the selected purchase. The Widget can
-   offer payment on other agreements in the same account.
+   after verification. For a purchase still eligible for payment, opening the
+   link in a new tab, visiting its URL directly or reloading it selects the
+   purchase and requires a separate click in the cabinet. While the Widget
+   loads, the cabinet displays the product and the verified agreement and seller
+   for the selected purchase. The Widget can offer payment on other agreements
+   in the same account.
    The buyer checks the agreement number and selects the displayed agreement
    before paying. Accepted terms and purchase history remain immutable in
-   PostgreSQL. ANY-765 displays committed paid access and purchased simulated
+   PostgreSQL.
+
+   For a closed purchase, the saved URL shows its recorded outcome and a link
+   to the product page, including after a replacement purchase. To start a new
+   purchase, the buyer reviews the current terms and gives fresh consent.
+
+   ANY-765 displays committed paid access and purchased simulated
    limits through authenticated local `GET /api/paid-access`. Confirmed absence
    and unavailable evidence remain distinct; actual usage/remaining quota is read
    independently from the saved backend owner through `/api/paid-usage`. Expired
