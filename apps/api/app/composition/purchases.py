@@ -23,6 +23,7 @@ from app.composition.reconciliation import reconcile_bound_purchase
 from app.core.errors import AppError
 from app.core.settings import Settings
 from app.domains.billing.contracts import BillingAccountFailure, BillingRefused, CustomerOpen
+from app.domains.billing.financial_point import FinancialPointFact
 from app.domains.billing.reconciliation_contracts import (
     CommercialProof,
     IdentityProof,
@@ -61,6 +62,7 @@ from app.integrations.lbx.financial import (
     NewAgreement,
     NewSubscription,
 )
+from app.integrations.lbx.financial_points import is_non_ended_subscription
 from app.models import (
     ExternalCreateOperationKind as Kind,
     ExternalCreateOperationState as State,
@@ -201,6 +203,18 @@ async def _prepare(
                     if kind == Kind.SUBSCRIPTION
                     else None,
                 )
+                if found is not None and kind == Kind.SUBSCRIPTION and operation.state == State.PROVEN_NOT_SENT:
+                    provider_id, agreement, subscription = found
+                    original_date = _operation(purchase, Kind.AGREEMENT).agreement_create_date
+                    if (
+                        subscription is not None
+                        and original_date is not None
+                        and agreement.create_date == original_date.isoformat()
+                        and is_non_ended_subscription(subscription)
+                    ):
+                        await retain_financial_point(
+                            factory, purchase, customer, str(provider_id), FinancialPointFact.SUBSCRIPTION_NON_ENDED
+                        )
             except (
                 PurchaseInventoryIncomplete,
                 LbxAttemptsExhausted,

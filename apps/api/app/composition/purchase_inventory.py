@@ -22,9 +22,11 @@ from app.composition.purchase_late_objects import (
 )
 from app.composition.reconciliation import (
     CanonicalProofReader,
+    inventory_original_subscription_point,
     read_subscription_proof,
     reconcile_subscription,
     retain_inventory_candidate_point,
+    retain_inventory_original_points,
 )
 from app.domains.billing.reconciliation import read_source_time
 from app.core.errors import AppError
@@ -39,7 +41,6 @@ from app.domains.billing.discovery import (
 from app.domains.billing.paid_policy import CandidateConclusion as Conclusion
 from app.domains.billing.background_recovery import customer_snapshot
 from app.domains.billing.contracts import BillingRefused, CustomerOpen
-from app.domains.billing.financial_point import FinancialPoint, FinancialPointFact
 from app.domains.billing.customer_conflicts import record_customer_conflict
 from app.domains.billing.reconciliation_contracts import (
     CommercialProof,
@@ -64,7 +65,6 @@ from app.infrastructure.preflight import (
 from app.integrations.lbx.client import LbxServerClient
 from app.integrations.lbx.errors import LbxResponseInvalid, LbxScopeMismatch
 from app.integrations.lbx.financial import Subscription, agreement_is_closed, subscription_lifecycle
-from app.integrations.lbx.financial_points import is_open_original_agreement
 from app.integrations.lbx.reconciliation import MAX_RELEVANT_SUBSCRIPTIONS, timely_point
 from app.models import ExternalCreateOperationKind as Kind, ExternalCreateOperationState as State
 from app.models import ExternalSubscriptionLifecycleStatus as Lifecycle
@@ -289,8 +289,7 @@ async def collect_inventory(
                         conclusion=Conclusion.INCOMPLETE,
                     )
                 )
-            # A permanently bound sibling can never be this purchase's original
-            # UNKNOWN candidate, even when LBX now places it on this agreement.
+            # Original recovery considers only candidates without a permanent binding.
             if candidate is not None and known is None and owner is not None:
                 operation = next(op for op in owner.operations if op.kind == Kind.SUBSCRIPTION)
                 if counts[candidate.agreement_id] == 1 and operation.bound_id is None:
@@ -384,14 +383,17 @@ async def collect_inventory(
             if point is None:
                 complete = False
                 continue
-            listing_changed = candidate is not None and (point.agreement_id, point.tariff_id) != (
-                candidate.agreement_id,
-                candidate.tariff_id,
-            )
-            if listing_changed:
-                complete = False
+            agreement_changed = candidate is not None and point.agreement_id != candidate.agreement_id
+            listing_changed = agreement_changed or (candidate is not None and point.tariff_id != candidate.tariff_id)
+            complete &= not listing_changed
             owner = agreements.get(str(point.agreement_id))
-            if (known is None and listing_changed) or (known is not None and owner is None):
+            unbound_listing_changed = known is None and listing_changed
+            subscription_point = (
+                inventory_original_subscription_point(owner, point, provider_id, point_at) if known is None else None
+            )
+            if (unbound_listing_changed and (agreement_changed or subscription_point is None)) or (
+                known is not None and owner is None
+            ):
                 if witness is not None and point_at is not None:
                     await retain_late_point(point, witness, point_at)
                 continue
@@ -410,34 +412,31 @@ async def collect_inventory(
                 and await retain_late_point(point, witness, point_at, agreement_read=agreement_read)
                 is LateSubscriptionCheck.PROVEN
             ):
-                for product in affected:
-                    candidates[product].pop()
+                if not unbound_listing_changed:
+                    for product in affected:
+                        candidates[product].pop()
                 continue
             agreement = agreement_read.point
             if owner is not None and customer_verified:
-                original = next(op for op in owner.operations if op.kind == Kind.AGREEMENT)
-                if is_open_original_agreement(
-                    agreement,
-                    user_id=int(current.provider_id),
-                    seller_id=owner.accepted.seller_id,
-                    number=original.key,
-                    original_date=original.agreement_create_date,
-                ):
-                    agreement_point = FinancialPoint(
-                        kind=Kind.AGREEMENT,
-                        provider_object_id=str(point.agreement_id),
-                        fact=FinancialPointFact.AGREEMENT_OPEN,
-                        point_read_at=await delegate(read_source_time, factory),
+                try:
+                    await retain_inventory_original_points(
+                        factory,
+                        owner,
+                        current,
+                        work_claim,
+                        delegate,
+                        started,
+                        agreement,
+                        retain_agreement_point=not unbound_listing_changed,
+                        subscription_point=subscription_point,
                     )
-                    try:
-                        await retain_inventory_candidate_point(
-                            factory, owner, current, work_claim, delegate, started, agreement_point
-                        )
-                    except BillingRefused as error:
-                        if error.code != "billing_busy":
-                            raise
-                        complete = False
-                        product_complete[owner.accepted.selection.product_id] = False
+                except BillingRefused as error:
+                    if error.code != "billing_busy":
+                        raise
+                    complete = False
+                    product_complete[owner.accepted.selection.product_id] = False
+            if unbound_listing_changed:
+                continue
             ended = agreement_is_closed(agreement)
             if not ended:
                 try:

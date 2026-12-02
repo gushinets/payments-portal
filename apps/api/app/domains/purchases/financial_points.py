@@ -176,7 +176,10 @@ def retain_original_point(
             raise PurchaseRefused("purchase_pending", 409)
         lock_original_customer(db, row, purchase, customer)
         if expected.bound_id is None:
-            request = pending_financial_request(op, purchase)
+            if op.operation_kind == Kind.SUBSCRIPTION and op.operation_state == expected.state == State.PROVEN_NOT_SENT:
+                request = frozen_financial_request(op, purchase)
+            else:
+                request = pending_financial_request(op, purchase)
             if point.kind == Kind.SUBSCRIPTION:
                 agreement = next(item for item in operations.values() if item.operation_kind == Kind.AGREEMENT)
                 original_agreement = next(item for item in purchase.operations if item.kind == Kind.AGREEMENT)
@@ -225,6 +228,8 @@ def retain_locked_point(
     try:
         work = recovery_work(db, op.create_operation_id, lock=True)
         if work is None:
+            if op.operation_state == State.PROVEN_NOT_SENT:
+                raise PurchaseRefused("purchase_history_unproven", 409)
             ensure_recovery(db, str(op.create_operation_id), now, bound=op.bound_external_object_id is not None)
             work = recovery_work(db, op.create_operation_id, lock=True)
             assert work is not None

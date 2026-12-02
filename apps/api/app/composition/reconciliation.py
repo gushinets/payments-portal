@@ -39,19 +39,20 @@ from app.domains.catalog.publication import SessionFactory
 from app.domains.purchases import service
 from app.domains.purchases.contracts import AcceptedPurchase, Purchase, PurchaseRefused
 from app.domains.purchases.inventory_contracts import InventoryStale
-from app.domains.purchases.financial_points import retain_original_point
+from app.domains.purchases.financial_points import FinancialPointBoundElsewhere, retain_original_point
 from app.infrastructure.preflight import PreflightAdmission, PreflightBudget, PreflightDeadlineExceeded
 from app.domains.billing.work_contracts import WorkClaim
 from app.domains.billing.operator_contracts import ReviewResolution
 from app.integrations.lbx.calendar import retain_calendar
 from app.integrations.lbx.client import LbxServerClient
 from app.integrations.lbx.customer import LbxUser
-from app.integrations.lbx.errors import LbxScopeMismatch
-from app.integrations.lbx.financial import Subscription
+from app.integrations.lbx.errors import LbxResponseInvalid, LbxScopeMismatch
+from app.integrations.lbx.financial import Agreement, Subscription, agreement_has_no_close_date, prove_effective_terms
+from app.integrations.lbx.financial_points import is_non_ended_subscription, is_original_agreement
 from app.integrations.lbx.reconciliation import SubscriptionPointRead, timely_point
 from app.integrations.lbx.reconciliation import read_subscription_proof as read_lbx_subscription_proof
 from app.models import BillingStateObservation, ExternalSubscription
-from app.models import ExternalCreateOperationKind as Kind
+from app.models import ExternalCreateOperationKind as Kind, ExternalCreateOperationState as State
 
 type CanonicalProofReader = Callable[[CanonicalPointObserver], Awaitable[SubscriptionProof]]
 
@@ -70,6 +71,79 @@ async def retain_inventory_candidate_point(
     operation = next(op for op in purchase.operations if op.kind == point.kind)
     if await delegate(retain_original_point, factory, purchase, operation, customer, point, work_claim=work_claim):
         raise LbxScopeMismatch()
+
+
+def inventory_original_subscription_point(
+    purchase: Purchase | None,
+    candidate: Subscription,
+    candidate_id: str,
+    point_at: datetime | None,
+) -> FinancialPoint | None:
+    if purchase is None or point_at is None:
+        return None
+    subscription = next(op for op in purchase.operations if op.kind == Kind.SUBSCRIPTION)
+    agreement = next(op for op in purchase.operations if op.kind == Kind.AGREEMENT)
+    if (
+        subscription.state != State.PROVEN_NOT_SENT
+        or agreement.bound_id is None
+        or not is_non_ended_subscription(candidate)
+    ):
+        return None
+    try:
+        prove_effective_terms(
+            candidate,
+            agreement_id=int(agreement.bound_id),
+            selection=purchase.accepted.selection,
+            offer=purchase.accepted.offer,
+        )
+    except (LbxScopeMismatch, LbxResponseInvalid):
+        return None
+    return FinancialPoint(
+        kind=Kind.SUBSCRIPTION,
+        provider_object_id=candidate_id,
+        fact=FinancialPointFact.SUBSCRIPTION_NON_ENDED,
+        point_read_at=point_at,
+    )
+
+
+async def retain_inventory_original_points(
+    factory: SessionFactory,
+    purchase: Purchase,
+    customer: CustomerOpen,
+    work_claim: WorkClaim | None,
+    delegate: Callable[..., Awaitable[Any]],
+    read_started_at: datetime,
+    agreement: Agreement,
+    *,
+    retain_agreement_point: bool,
+    subscription_point: FinancialPoint | None,
+) -> None:
+    original = next(op for op in purchase.operations if op.kind == Kind.AGREEMENT)
+    if str(agreement.agreement_id) != original.bound_id or not is_original_agreement(
+        agreement,
+        user_id=int(customer.provider_id),
+        seller_id=purchase.accepted.seller_id,
+        number=original.key,
+        original_date=original.agreement_create_date,
+    ):
+        return
+    retain = partial(
+        retain_inventory_candidate_point, factory, purchase, customer, work_claim, delegate, read_started_at
+    )
+    if retain_agreement_point and agreement_has_no_close_date(agreement):
+        await retain(
+            FinancialPoint(
+                kind=Kind.AGREEMENT,
+                provider_object_id=str(agreement.agreement_id),
+                fact=FinancialPointFact.AGREEMENT_OPEN,
+                point_read_at=await delegate(read_source_time, factory),
+            )
+        )
+    if subscription_point is not None:
+        try:
+            await retain(subscription_point)
+        except (FinancialPointBoundElsewhere, LbxScopeMismatch):
+            return  # Inventory still blocks admission on the existing conflict.
 
 
 def _retain_lbx_calendar(
