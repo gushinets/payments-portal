@@ -3,14 +3,17 @@
 from collections.abc import AsyncIterator, Awaitable, Callable
 from dataclasses import replace
 from contextlib import asynccontextmanager
+from functools import partial
 from typing import Any
 from uuid import UUID
 
+from sqlalchemy.orm import Session
 from starlette.concurrency import run_in_threadpool
 
 from app.composition.sources import SourceResources
 from app.core.settings import Settings
 from app.domains.billing.contracts import BillingRefused
+from app.domains.billing.paid_allowances import frozen_cycle_offset
 from app.domains.billing.paid_policy import MeteringPolicy
 from app.domains.billing.reconciliation import apply_reconciliation, claim_reconciliation, read_source_time
 from app.domains.billing.reconciliation_contracts import (
@@ -24,13 +27,27 @@ from app.domains.billing.reconciliation_contracts import (
 )
 from app.domains.catalog.publication import SessionFactory
 from app.domains.purchases import service
-from app.domains.purchases.contracts import Purchase, PurchaseRefused
+from app.domains.purchases.contracts import AcceptedPurchase, Purchase, PurchaseRefused
 from app.domains.purchases.inventory_contracts import InventoryStale
 from app.infrastructure.preflight import PreflightAdmission, PreflightBudget, PreflightDeadlineExceeded
 from app.domains.billing.work_contracts import WorkClaim
 from app.domains.billing.operator_contracts import ReviewResolution
+from app.integrations.lbx.calendar import retain_calendar
 from app.integrations.lbx.client import LbxServerClient
 from app.integrations.lbx.reconciliation import read_subscription_proof as read_lbx_subscription_proof
+from app.models import BillingStateObservation, ExternalSubscription
+
+
+def _retain_lbx_calendar(
+    db: Session,
+    subscription: ExternalSubscription,
+    accepted: AcceptedPurchase,
+    proof: SubscriptionProof,
+    latest: BillingStateObservation | None,
+) -> SubscriptionProof:
+    return retain_calendar(
+        proof, accepted.offer.period, latest, partial(frozen_cycle_offset, db, subscription, accepted)
+    )
 
 
 async def read_subscription_proof(
@@ -158,6 +175,7 @@ async def reconcile_subscription(
         resolution=resolution,
         clock_skew_seconds=configuration.paid_access_clock_skew_seconds,
         metering_policy=MeteringPolicy.for_environment(configuration.app_env),
+        retain_calendar=_retain_lbx_calendar,
     )
 
 

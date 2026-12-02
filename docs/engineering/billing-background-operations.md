@@ -924,11 +924,18 @@ metric + classified cycle key (`date:2026-10-01:2026-10-31` in the example).
 [Issuance](../../apps/api/app/domains/billing/paid_allowances.py) persists one
 opaque allowance UUID, immutable quantity/unit/terms and lossless calendar.
 Same-cycle reread, block/unblock, outage/restart and recovery reuse that ID.
-A coherent later current cycle creates one new set, skipping missed cycles
+A coherent later current cycle normally creates one new set, skipping missed cycles
 without backfill. Time passing, a new charge or edited/recalculated periods do
 not create a refill. An overlapping end date or changed frozen anchor is a
 negative example: omit only the metric, retain history and require original
 cycle proof. Operators cannot supply dates, quota or arbitrary source IDs.
+
+For a confirmed early close in the one-month LBX `instance_start` profile,
+reconciliation can only reuse an allowance already issued for the same cycle.
+It skips first issuance and issuance for an unissued later cycle. For a
+`timestamp:v1` close supplied as a date or local time, reconciliation checks
+cycle membership in the frozen anchor offset when issued history confirms the
+same or a later cycle. The comparison establishes no new UTC access deadline.
 
 `calendar:v1` uses inclusive provider dates and has no inferred UTC bounds.
 `timestamp:v1` requires explicit zones and freezes conservative half-open UTC
