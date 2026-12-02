@@ -1,12 +1,10 @@
 """One bounded point-read set; only this boundary interprets LBX lifecycle codes."""
 
 from dataclasses import replace
-from datetime import date, datetime
 from collections.abc import Awaitable, Callable
 
 from app.core.settings import Settings
 from app.core.time import utc_now
-from app.domains.billing.paid_cycles import CalendarEvidence, CalendarPrecision
 from app.domains.billing.reconciliation_contracts import (
     CommercialProof,
     IdentityProof,
@@ -14,15 +12,18 @@ from app.domains.billing.reconciliation_contracts import (
     SubscriptionCandidateSubject,
     SubscriptionProof,
 )
-from app.domains.catalog.commercial_offer import CommercialPeriod
 from app.infrastructure.preflight import PreflightBudget, PreflightDeadlineExceeded
 from app.integrations.lbx.client import LbxServerClient
-from app.integrations.lbx.calendar import monthly_instance_start_date, normalize_access_end, normalize_calendar
+from app.integrations.lbx.calendar import (
+    CalendarUse,
+    calendar_use,
+    normalize_access_end,
+    normalize_calendar,
+)
 from app.integrations.lbx.customer import LbxUser
 from app.integrations.lbx.dto import LbxRead, LbxTariff
 from app.integrations.lbx.errors import LbxError, LbxResponseInvalid, LbxScopeMismatch
 from app.integrations.lbx.financial import (
-    EMPTY_CALENDAR,
     Agreement,
     Subscription,
     agreement_is_closed,
@@ -45,77 +46,6 @@ CALENDAR_FIELDS = (
     "last_tariffication_period_start",
     "last_tariffication_period_end",
 )
-
-
-def _calendar_ordered(left: date | datetime, right: date | datetime, *, strict: bool = False) -> bool:
-    if type(left) is type(right):
-        if isinstance(left, datetime) and isinstance(right, datetime):
-            if (left.utcoffset() is None) != (right.utcoffset() is None):
-                return False
-        return left < right if strict else left <= right
-    left_day = left.date() if isinstance(left, datetime) else left
-    right_day = right.date() if isinstance(right, datetime) else right
-    # A date carries no time. Different days prove order without inventing a
-    # timezone or midnight; a shared day at mixed precision proves neither.
-    return left_day < right_day
-
-
-def _calendar_complete(
-    calendar: dict[str, str | None], *, period: CommercialPeriod, cycle: CalendarEvidence | None
-) -> bool:
-    """Calendar evidence only: no UTC conversion, settlement or cycle identity."""
-    parsed: dict[str, date | datetime] = {}
-    try:
-        for key, value in calendar.items():
-            if value not in EMPTY_CALENDAR:
-                parsed[key] = date.fromisoformat(value) if len(value) == 10 else datetime.fromisoformat(value)
-    except ValueError:
-        return False
-    for prefix in ("subscription", "subscription_instance", "last_tariffication_period"):
-        start, end = parsed.get(prefix + "_start_date"), parsed.get(prefix + "_end_date")
-        if prefix == "last_tariffication_period":
-            start, end = parsed.get(prefix + "_start"), parsed.get(prefix + "_end")
-            if start is None or end is None:
-                return False
-        if (
-            start is not None
-            and end is not None
-            and not _calendar_ordered(start, end, strict=isinstance(start, datetime) or isinstance(end, datetime))
-        ):
-            return False
-    cycle_start = parsed["last_tariffication_period_start"]
-    cycle_end = parsed["last_tariffication_period_end"]
-    # Keep the existing all-date completeness policy; the new start-order proof
-    # is required only when interpreting the observed naive-midnight form.
-    monthly_midnight = (
-        cycle is not None
-        and cycle.precision == CalendarPrecision.DATE
-        and any(
-            isinstance(value, datetime) and monthly_instance_start_date(value, period) is not None
-            for value in (parsed.get("subscription_start_date"), parsed.get("subscription_instance_start_date"))
-        )
-    )
-    for prefix in ("subscription", "subscription_instance"):
-        start, end = parsed.get(prefix + "_start_date"), parsed.get(prefix + "_end_date")
-        calendar_start = monthly_instance_start_date(start, period) if start is not None and monthly_midnight else None
-        if calendar_start is not None:
-            if not _calendar_ordered(calendar_start, cycle_start):
-                return False
-        # Calendar dates may straddle activation/termination. Only explicit
-        # timestamps or the bounded monthly start representation prove more.
-        elif (
-            start
-            and (isinstance(start, datetime) or isinstance(cycle_start, datetime))
-            and not _calendar_ordered(start, cycle_start)
-        ):
-            return False
-        if (
-            end
-            and (isinstance(end, datetime) or isinstance(cycle_end, datetime))
-            and not _calendar_ordered(cycle_end, end)
-        ):
-            return False
-    return True
 
 
 def normalize_subscription(
@@ -251,7 +181,8 @@ def normalize_subscription(
     lifecycle, financial = None, None
     calendar = {field: getattr(subscription, field) for field in CALENDAR_FIELDS} if subscription else {}
     cycle = normalize_calendar(calendar, accepted.offer.period)
-    calendar_complete = bool(calendar) and _calendar_complete(calendar, period=accepted.offer.period, cycle=cycle)
+    use = calendar_use(calendar, period=accepted.offer.period, cycle=cycle)
+    calendar_complete = use is not None
     if identity == IdentityProof.MATCH:
         if subscription is not None:
             try:
@@ -292,6 +223,7 @@ def normalize_subscription(
         (),
         cycle=cycle if calendar_complete else None,
         access_end_at=normalize_access_end(calendar.get("subscription_end_date")),
+        existing_allowance_only=use is CalendarUse.EXISTING_ALLOWANCE_ONLY,
     )
 
 

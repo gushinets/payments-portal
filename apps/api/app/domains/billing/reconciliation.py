@@ -24,6 +24,7 @@ from app.domains.billing.reconciliation_contracts import (
     ReconciliationSubject,
     ReconciliationResult,
     ReconciliationWakeupHandled,
+    RetainCalendar,
     SubscriptionProof,
 )
 from app.domains.catalog.publication import SessionFactory
@@ -203,6 +204,7 @@ def apply_reconciliation(
     resolution: ReviewResolution | None = None,
     clock_skew_seconds: int | None = None,
     metering_policy: MeteringPolicy = MeteringPolicy.NONPRODUCTION,
+    retain_calendar: RetainCalendar | None = None,
 ) -> ReconciliationResult:
     """Recheck permanent provenance and current fences before any fact changes."""
     with factory() as db:
@@ -281,12 +283,13 @@ def apply_reconciliation(
         )
         if latest is not None and as_utc(latest.observed_at) > proof.read_started_at:
             raise BillingRefused("subscription_reconciliation_stale", 409)
+        if retain_calendar is not None:
+            proof = retain_calendar(db, current, purchase.accepted, proof, latest)
         service._verify_original_consent(db, row, purchase.accepted)
         due = effective_deadline(scope)
         if due is not None and due <= now:
-            # Preserve the expired revision before new proof can replace its
-            # support. Both semantic transitions share this transaction; the
-            # final writer schedules work from the resulting state.
+            # Preserve the expired revision before applying new proof in the same transaction.
+            # The final writer schedules work from the resulting state.
             commit_paid_state(
                 db,
                 user,
@@ -426,9 +429,8 @@ def apply_reconciliation(
                 current.last_authoritative_read_at = proof.read_started_at
                 current.projection_valid_until = proof.read_started_at + SOURCE_TRUST
             current.latest_observation_id = observation.observation_id
-        # Incomplete attempts append evidence, preserving finite LKG support.
-        # A negative with incomplete commercial proof reduces usability above,
-        # but never renews trust. Paid state shares this fact transaction.
+        # Incomplete attempts append evidence and preserve finite LKG support in the paid state transaction.
+        # A negative with incomplete commercial proof reduces usability above without renewing trust.
         apply_paid_source(
             db,
             scope,

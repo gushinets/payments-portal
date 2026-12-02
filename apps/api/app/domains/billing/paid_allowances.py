@@ -1,7 +1,7 @@
 """Immutable allowance issuance in the caller's user-serialized transaction."""
 
 from dataclasses import asdict
-from datetime import date, datetime, timedelta
+from datetime import date, datetime, timedelta, tzinfo
 from uuid import uuid4
 
 from sqlalchemy.orm import Session
@@ -37,6 +37,27 @@ def diagnose_cycle(db: Session, subscription: ExternalSubscription, metric: str)
         )
 
 
+def frozen_cycle_offset(
+    db: Session, subscription: ExternalSubscription, accepted: AcceptedPurchase, cycle: CalendarEvidence
+) -> tzinfo | None:
+    """Use the frozen anchor for the latest issued cycle or a proven later cycle."""
+    technical = accepted.technical_terms
+    if technical is None:
+        return None
+    component = str(accepted.selection.tariff_service_id)
+    rows = queries.allowances(db, subscription.subscription_id, component, technical.offer.metric_key)
+    if not rows or any(row.calendar_document is None for row in rows):
+        return None
+    first = CalendarEvidence.model_validate(rows[0].calendar_document)
+    latest = CalendarEvidence.model_validate(rows[-1].calendar_document)
+    result = classify_cycle(cycle, accepted.offer.period, first=first, latest=latest)
+    if first.anchor is None or result.kind not in {CycleKind.SAME, CycleKind.LATER}:
+        return None
+    if result.kind is CycleKind.SAME and result.key != rows[-1].provider_cycle_key:
+        return None
+    return datetime.fromisoformat(first.anchor).tzinfo
+
+
 def materialize_allowance(
     db: Session,
     subscription: ExternalSubscription,
@@ -44,6 +65,7 @@ def materialize_allowance(
     cycle: CalendarEvidence | None,
     *,
     skew_seconds: int,
+    existing_allowance_only: bool = False,
 ) -> EffectiveAllowance | None:
     technical = accepted.technical_terms
     if technical is None:
@@ -71,6 +93,8 @@ def materialize_allowance(
         diagnose_cycle(db, subscription, offer.metric_key)
         return None
     same = next((row for row in rows if row.provider_cycle_key == result.key), None)
+    if existing_allowance_only and (result.kind != CycleKind.SAME or same is None):
+        return None
     if same is None:
         start, end, source_start, source_end = None, None, None, None
         if cycle.precision == "timestamp":
