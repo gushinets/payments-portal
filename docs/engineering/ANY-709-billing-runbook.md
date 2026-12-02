@@ -617,8 +617,17 @@ independent of purchase lifecycle.
    that state. Use normal worker recovery outside the maintenance window to
    reclaim and settle the work. Then repeat the drain and collect fresh proof
    and the current digest for a new maintenance attempt.
-3. Record the maintenance drain cutoff. Use durable local evidence for each
-   `not_sent` operation. If both operations are `not_sent`, proceed to step 4.
+3. Record the maintenance drain cutoff. For `resolve-purchase`, check
+   `terminal_resolution.operations` and `terminal_resolution.subscription` in
+   `inspect`. An operation qualifies for `not_sent` only with durable evidence
+   that the request was never dispatched or that transport definitively proved
+   no send. A saved `bound_id`, `receipt_id`, `point_history`, or a linked
+   subscription rules out `not_sent` even after a definitive transport no-send.
+   The CLI refuses that outcome with `purchase_resolution_not_sent_unproven`.
+   For a retained exact point, collect fresh `external_terminal` proof for the
+   same object with confirmation later than the retained open or live point.
+   If definitive proof is unavailable, keep the hold. If both operations
+   qualify as `not_sent`, proceed to step 4.
    For each `external_terminal` outcome or to close a late-object case, collect
    the exact authoritative point GET and fresh written LBX confirmation outside
    the CLI, after the drain.
@@ -641,9 +650,8 @@ independent of purchase lifecycle.
    or [late-case](../../apps/api/app/domains/billing/late_object_contracts.py)
    evidence contract. For `any821-purchase-evidence:v1`, supply the exact
    account/customer/user/product/purchase scope, `drained_at` and both original
-   operation IDs/kinds. An operation may use `not_sent` only with durable
-   never-dispatched or definitive transport no-send history. Two `not_sent`
-   outcomes also require a recorded preparation incident. Use
+   operation IDs/kinds. Two `not_sent` outcomes also require a recorded
+   preparation incident. Use
    `any821-late-object-evidence:v1` for the exact case and object. Both closing
    evidence times must be strictly newer than the newest retained live point.
    Keep raw provider bodies, correspondence and credentials in their private
@@ -666,19 +674,35 @@ independent of purchase lifecycle.
 
    Use the compatible API image and the same database, contour, billing-account
    settings and trusted OS operator as the inspected target. For a stopped
-   nonproduction Compose stack use the same project, Compose files and
-   environment. Set `EVIDENCE_FILE` to an absolute path on the Docker host.
-   Keep the file private and give the API service's authorized non-root
-   execution UID read access. Mount the file read-only in the Compose invocation.
+   nonproduction harness stack, use the [`portal_compose` helper](#startup-and-restart)
+   to select its Compose project, files and environment. For other Compose
+   stacks, use the equivalent `docker compose` prefix for the inspected target.
+   Set `EVIDENCE_FILE` to an absolute path on the Docker host. Keep the file
+   private and give the API service's authorized non-root execution UID read
+   access. Mount the file read-only in the Compose invocation.
 
    ```bash
-   run --rm --no-deps -T -e PYTHONPATH=/app/apps/api \
+   portal_compose run --rm --no-deps -T -e PYTHONPATH=/app/apps/api \
      -v "$EVIDENCE_FILE:/run/any821-evidence.json:ro" \
-     --entrypoint python api -m app.cli.billing_purchases ...
+     --entrypoint python api -m app.cli.billing_purchases resolve-purchase \
+     --user-id "$USER_ID" --purchase-id "$PURCHASE_ID" \
+     --expected-digest "$EXPECTED_DIGEST" --evidence-file /run/any821-evidence.json \
+     --reason "$REASON" --reference "$REFERENCE"
    ```
 
-   Pass `/run/any821-evidence.json` as `--evidence-file`. The one-off process
-   uses the API service's execution UID and leaves regular producers stopped.
+   To close a late-object case, use the original purchase ID and case digest.
+
+   ```bash
+   portal_compose run --rm --no-deps -T -e PYTHONPATH=/app/apps/api \
+     -v "$EVIDENCE_FILE:/run/any821-evidence.json:ro" \
+     --entrypoint python api -m app.cli.billing_purchases close-late-case \
+     --user-id "$USER_ID" --purchase-id "$ORIGINAL_PURCHASE_ID" --case-id "$CASE_ID" \
+     --expected-case-digest "$EXPECTED_CASE_DIGEST" --evidence-file /run/any821-evidence.json \
+     --reason "$REASON" --reference "$REFERENCE"
+   ```
+
+   The one-off process uses the API service's execution UID and leaves regular
+   producers stopped.
    Both maintenance writers use PostgreSQL only. If the CLI exits without a
    trustworthy outcome, replay the same normalized command and evidence with the
    same OS principal. A committed command returns the saved result on replay,
