@@ -14,18 +14,19 @@ import pytest
 from alembic import command
 from fastapi import FastAPI
 from sqlalchemy import select, text, update
-from sqlalchemy.engine import URL
+from sqlalchemy.engine import Engine, URL
 from sqlalchemy.orm import Session, sessionmaker
 from starlette.concurrency import run_in_threadpool
 
 from app.cli import billing_purchases
 from app.composition import billing_background as billing_background_jobs
-from app.composition import purchase_resolution
+from app.composition import purchase_resolution, purchases
 from app.composition.backend_consumers import initialize_backend_consumers
 from app.composition.mapping_operator import resolve_operator_principal
 from app.composition.purchase_recovery import recover_financial
 from app.composition.purchases import advance_purchase
 from app.composition.reconciliation import reconcile_subscription
+from app.composition.sources import source_resources
 from app.domains.billing import background_recovery, work
 from app.domains.billing import router as billing_routes
 from app.domains.billing.contracts import BillingRefused
@@ -43,7 +44,7 @@ from app.domains.billing.work_contracts import WorkLane
 from app.domains.purchases import financial, service
 from app.domains.purchases import router as purchase_routes
 from app.domains.purchases.contracts import PreparationIncident, Purchase, PurchaseInventoryIncomplete, PurchaseRefused
-from app.infrastructure.preflight import PreflightBudget
+from app.infrastructure.preflight import PreflightBudget, PreflightDeadlineExceeded
 from app.infrastructure.queries import billing_background, billing_work
 from app.http.dependencies import get_session_factory
 from app.integrations.lbx.errors import LbxUnavailable
@@ -68,11 +69,13 @@ from app.models import (
 )
 from apps.api.tests.support.any709_step1 import step1_settings
 from apps.api.tests.factories.original_operation import financial_claim_clock, original_proof
+from apps.api.tests.factories.reconciliation import subscription_factory
 from apps.api.tests.support.any709_step3 import PurchaseTransport
 from apps.api.tests.support.backend_consumers import backend_consumer
 from apps.api.tests.support.postgres import alembic_test_config
 from apps.api.tests.support.settings import api_test_environment
-from apps.api.tests.test_any709_step3_postgres import TOKEN, accept
+from apps.api.tests.test_any709_review_fixes_postgres import add_second_period
+from apps.api.tests.test_any709_step3_postgres import TOKEN, accept, setup_purchase
 from apps.api.tests.test_billing_background_recovery_postgres import (
     anyio_backend as anyio_backend,
     background_scenario as background_scenario,
@@ -186,6 +189,202 @@ def never_sent_after_attempt(factory: sessionmaker[Session], purchase: Purchase)
     )
     financial.proven_not_sent(factory, purchase, claimed)
     return service.read_purchase(factory, purchase.user_id, purchase.id)
+
+
+@pytest.mark.parametrize(
+    "scenario",
+    ["agreement", "customer", "scheduled_termination", "other_ended_subscription", "tariff_changes_after_list", "none"],
+)
+async def test_resolution_checks_subscription_point_after_proven_not_sent(
+    migrated_database: Engine,
+    postgres_session_factory: sessionmaker[Session],
+    monkeypatch: pytest.MonkeyPatch,
+    scenario: str,
+) -> None:
+    factory, config = postgres_session_factory, step1_settings()
+    transport = setup_purchase(factory)
+    billing_date = datetime.now(ZoneInfo("Europe/Moscow")).date()
+    monkeypatch.setattr(purchases, "current_billing_date", lambda: billing_date - timedelta(days=7))
+    attempts = 0
+    listed_tariff = None
+
+    def respond(request: httpx.Request) -> httpx.Response:
+        nonlocal attempts, listed_tariff
+        if request.url.path.endswith("/subscriptions"):
+            if request.method == "POST":
+                attempts += 1
+                raise httpx.ConnectError("synthetic pre-send failure", request=request)
+            if "agreement_id" not in json.loads(request.content):
+                if scenario == "agreement":
+                    return transport.response([])
+                if scenario == "tariff_changes_after_list" and transport.subscriptions and listed_tariff is None:
+                    response = transport.respond(request)
+                    listed_tariff = response.json()["response"][0]["tariff_id"]
+                    # A scheduled version becomes effective between the list and the point GET.
+                    point = transport.subscriptions[0]
+                    point.update(tariff_id=701)
+                    point["services"][0]["tariff_service_id"] = 1001
+                    return response
+        return transport.respond(request)
+
+    async with source_resources(
+        config, kernel_transport=httpx.MockTransport(transport.kernel), lbx_transport=httpx.MockTransport(respond)
+    ) as sources:
+        purchase = await accept(sources, factory)
+        unsent = await advance_purchase(sources, config, factory=factory, token=TOKEN, purchase_id=purchase.id)
+        agreement, subscription = unsent.operations
+        assert agreement.state == State.BOUND and subscription.state == State.PROVEN_NOT_SENT
+        assert attempts == 1 and not transport.subscriptions
+
+        if scenario != "none":
+            # A manager creates a subscription on the existing agreement outside Portal.
+            transport.subscriptions.append(
+                {
+                    "subscription_id": 567,
+                    "agreement_id": int(agreement.bound_id),
+                    "tariff_id": 701,
+                    "period_id": 901,
+                    "period_type": 3,
+                    "period_length": 1,
+                    "state": -2,
+                    "current_blocking": 0,
+                    "is_demo": False,
+                    "is_offer_agrm": False,
+                    "total_price": 100,
+                    "currency_symbol": "RUB",
+                    "services": [
+                        {
+                            "tariff_service_id": 1001,
+                            "multiplicator": 1,
+                            "price": 100,
+                            "periodic_service": 1,
+                            "bulk_service": False,
+                        }
+                    ],
+                }
+            )
+            if scenario == "tariff_changes_after_list":
+                point = transport.subscriptions[0]
+                point.update(tariff_id=702)
+                point["services"][0]["tariff_service_id"] = 1002
+            if scenario == "scheduled_termination":
+                transport.agreements[0]["close_date"] = (billing_date + timedelta(days=1)).isoformat()
+                held = await advance_purchase(sources, config, factory=factory, token=TOKEN, purchase_id=purchase.id)
+                assert held.held
+            else:
+                if scenario == "other_ended_subscription":
+                    transport.subscriptions.append(
+                        {**transport.subscriptions[0], "subscription_id": 568, "tariff_id": 702, "state": 3}
+                    )
+                expected_error = (
+                    "purchase_inventory_incomplete"
+                    if scenario in {"agreement", "tariff_changes_after_list"}
+                    else "purchase_existing_subscription_review"
+                )
+                with pytest.raises(PurchaseRefused, match=expected_error):
+                    await advance_purchase(sources, config, factory=factory, token=TOKEN, purchase_id=purchase.id)
+            assert attempts == 1
+            assert any(req.url.path.endswith("/subscriptions/567") for req in transport.requests)
+            if scenario == "tariff_changes_after_list":
+                assert listed_tariff == 702 and transport.subscriptions[0]["tariff_id"] == 701
+            if scenario == "other_ended_subscription":
+                assert any(req.url.path.endswith("/subscriptions/568") for req in transport.requests)
+
+    # Collect fresh terminal evidence for the agreement after the Portal readers have drained.
+    transport.agreements[0]["close_date"] = billing_date.isoformat()
+    if transport.subscriptions:
+        transport.subscriptions[0]["state"] = 3
+    request = request_for(factory, purchase, transport, agreement=True, sub=False)
+    if scenario == "none":
+        result = purchase_resolution.resolve_purchase(factory, config, request, PRINCIPAL)
+        assert result.state == Intent.RESOLVED_EXTERNAL_TERMINAL
+        assert not service.read_purchase(factory, purchase.user_id, purchase.id).held
+    else:
+        before = service.read_purchase(factory, purchase.user_id, purchase.id)
+        with pytest.raises(PurchaseRefused, match="purchase_resolution_not_sent_unproven"):
+            purchase_resolution.resolve_purchase(factory, config, request, PRINCIPAL)
+        retained = before.operations[1].point_history
+        assert retained is not None
+        assert retained.latest.provider_object_id == "567"
+        assert retained.latest.fact == FinancialPointFact.SUBSCRIPTION_NON_ENDED
+        assert retained.latest.point_read_at < request.evidence.drained_at
+        assert retained.conflict is None
+        assert before.held and service.read_purchase(factory, purchase.user_id, purchase.id) == before
+
+
+@pytest.mark.parametrize("mismatch", ["tariff", "period"])
+async def test_changed_subscription_terms_preserve_first_access_for_another_product(
+    migrated_database: Engine,
+    postgres_session_factory: sessionmaker[Session],
+    mismatch: str,
+) -> None:
+    factory, config = postgres_session_factory, step1_settings(paid_access_clock_skew_seconds=10)
+    transport = setup_purchase(factory)
+    if mismatch == "period":
+        add_second_period(transport)
+    candidate = subscription_factory().model_dump(mode="json")
+    candidate["total_price"] = 100
+    candidate["services"][0].update(multiplicator=1, price=100)
+    tariff_changed = False
+    unexpected_agreement_reads: list[str] = []
+
+    def respond(request: httpx.Request) -> httpx.Response:
+        nonlocal tariff_changed
+        path = request.url.path
+        if path.endswith("/subscriptions") and request.method == "POST":
+            raise httpx.ConnectError("synthetic pre-send failure", request=request)
+        if tariff_changed and path.endswith(f"/agreements/{candidate['agreement_id']}"):
+            # An unnecessary agreement GET would exhaust the shared inventory budget.
+            unexpected_agreement_reads.append(path)
+            raise PreflightDeadlineExceeded()
+        response = transport.respond(request)
+        if transport.subscriptions and not tariff_changed and path.endswith("/subscriptions"):
+            assert any(
+                row["subscription_id"] == candidate["subscription_id"] and row["tariff_id"] == 702
+                for row in response.json()["response"]
+            )
+            if mismatch == "tariff":
+                candidate["tariff_id"] = 703
+                candidate["services"][0]["tariff_service_id"] = 1003
+            else:
+                candidate.update(tariff_id=701, period_id=9902, period_length=12)
+                candidate["services"][0]["tariff_service_id"] = 1001
+            tariff_changed = True
+        return response
+
+    async with source_resources(
+        config, kernel_transport=httpx.MockTransport(transport.kernel), lbx_transport=httpx.MockTransport(respond)
+    ) as sources:
+        purchase = await accept(sources, factory)
+        unsent = await advance_purchase(sources, config, factory=factory, token=TOKEN, purchase_id=purchase.id)
+        agreement, subscription = unsent.operations
+        assert agreement.state == State.BOUND and subscription.state == State.PROVEN_NOT_SENT
+        assert purchase.accepted.selection.tariff_id == 701
+        assert purchase.accepted.selection.period_id == 901
+        assert not transport.subscriptions
+
+        candidate["agreement_id"] = int(agreement.bound_id)
+        transport.subscriptions.append(candidate)
+        sibling = historical_link(factory, purchase, transport, "brief_decoder", 1)
+        candidate.update(tariff_id=702, current_blocking=1)
+        candidate["services"][0]["tariff_service_id"] = 1002
+        with factory() as db:
+            sibling_subscription_id = db.scalar(
+                select(ExternalSubscription.subscription_id).where(
+                    ExternalSubscription.purchase_intent_id == sibling.id
+                )
+            )
+        assert sibling_subscription_id is not None
+        assert effective(factory)[1]["grants"] == []
+
+        await run_inventory(Scenario(factory, config, transport, sources, sibling_subscription_id))
+
+    assert tariff_changed
+    assert any(req.url.path.endswith(f"/subscriptions/{candidate['subscription_id']}") for req in transport.requests)
+    assert {grant["product_id"] for grant in effective(factory)[1]["grants"]} == {"brief_decoder"}, (
+        unexpected_agreement_reads
+    )
+    assert not unexpected_agreement_reads
 
 
 @pytest.mark.parametrize("expired", [False, True], ids=["before_deadline", "after_deadline"])

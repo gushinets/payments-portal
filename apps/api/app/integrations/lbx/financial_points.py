@@ -10,11 +10,11 @@ from app.domains.billing.reconciliation_contracts import (
     SubscriptionCandidateSubject,
 )
 from app.integrations.lbx.customer import LbxUser
-from app.integrations.lbx.errors import LbxError
+from app.integrations.lbx.errors import LbxError, LbxResponseInvalid
 from app.integrations.lbx.financial import (
     Agreement,
     Subscription,
-    agreement_is_closed,
+    agreement_has_no_close_date,
     prove_agreement,
     prove_effective_terms,
     subscription_lifecycle,
@@ -62,7 +62,7 @@ def subscription_identity(
     return IdentityProof.INCOMPLETE, ("ownership_incomplete",)
 
 
-def is_open_original_agreement(
+def is_original_agreement(
     agreement: Agreement,
     *,
     user_id: int,
@@ -74,9 +74,22 @@ def is_open_original_agreement(
         return False
     try:
         prove_agreement(agreement, user_id=user_id, seller_id=seller_id, number=number)
-        return not agreement_is_closed(agreement)
     except LbxError:
         return False
+    return True
+
+
+def is_open_original_agreement(
+    agreement: Agreement,
+    *,
+    user_id: int,
+    seller_id: int,
+    number: str,
+    original_date: date | None,
+) -> bool:
+    return agreement_has_no_close_date(agreement) and is_original_agreement(
+        agreement, user_id=user_id, seller_id=seller_id, number=number, original_date=original_date
+    )
 
 
 def is_non_ended_original_subscription(
@@ -102,6 +115,13 @@ def is_non_ended_original_subscription(
             prove_effective_terms(
                 subscription, agreement_id=int(subject.agreement_id), selection=accepted.selection, offer=accepted.offer
             )
-        return subscription_lifecycle(subscription)[0] != Lifecycle.ENDED
     except LbxError:
+        return False
+    return is_non_ended_subscription(subscription)
+
+
+def is_non_ended_subscription(subscription: Subscription) -> bool:
+    try:
+        return subscription_lifecycle(subscription)[0] != Lifecycle.ENDED
+    except LbxResponseInvalid:
         return False
