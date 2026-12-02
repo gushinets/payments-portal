@@ -6,6 +6,7 @@ import { createLocalizedMetadata } from "@/i18n/metadata";
 
 type ProductPageProps = Readonly<{
   params: Promise<{ locale: string; product: string }>;
+  searchParams: Promise<{ from?: string | string[] }>;
 }>;
 
 export async function generateMetadata({
@@ -22,8 +23,9 @@ export async function generateMetadata({
 }
 
 export default async function ProductDetailPage({
-  params
+  params,
+  searchParams
 }: ProductPageProps) {
-  const { product: productSlug } = await params;
-  return <ProductDetail productId={productSlug} />;
+  const [{ product: productSlug }, query] = await Promise.all([params, searchParams]);
+  return <ProductDetail productId={productSlug} redirectUnavailablePurchase={query.from === "paid-start-denied"} />;
 }
