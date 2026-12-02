@@ -5,7 +5,6 @@ from __future__ import annotations
 from dataclasses import replace
 from datetime import UTC, date, datetime
 from decimal import Decimal
-from zoneinfo import ZoneInfo
 
 from app.core.settings import Settings
 from app.domains.catalog.commercial_offer import (
@@ -19,6 +18,7 @@ from app.domains.catalog.commercial_offer import (
 )
 from app.domains.catalog.product_link import CurrentOffer, ProductLinkRequest, current_offer_fingerprint
 from app.infrastructure.preflight import PreflightBudget
+from app.integrations.lbx.calendar import billing_date_at
 from app.integrations.lbx.client import LbxServerClient
 from app.integrations.lbx.errors import LbxError
 from app.integrations.lbx.discounts import selected_discounts
@@ -39,17 +39,13 @@ from app.integrations.lbx.selected_offer import (
 )
 
 
-# LBX support confirms that price start dates are inclusive in the Moscow calendar.
-BILLING_TIMEZONE = ZoneInfo("Europe/Moscow")
-
-
 def utc_now() -> datetime:
     return datetime.now(UTC)
 
 
 def current_billing_date() -> date:
-    """The confirmed provider calendar, shared by offer reads and agreement CREATE."""
-    return utc_now().astimezone(BILLING_TIMEZONE).date()
+    """LBX confirms price start dates are inclusive in the Moscow calendar."""
+    return billing_date_at(utc_now())
 
 
 def normalize_current_offer(

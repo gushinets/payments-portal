@@ -36,6 +36,7 @@ from app.domains.purchases.contracts import PurchaseRefused
 from app.infrastructure.persistence.billing_maintenance import lock_financial_object
 from app.infrastructure.queries import billing_operator as queries
 from app.infrastructure.queries.billing_customers import BillingRowLockBusy
+from app.integrations.lbx.calendar import agreement_close_date_matches
 from app.models import ExternalBillingCustomerBindingState as Binding
 from app.models import ExternalCreateOperationKind as Kind
 from app.models import ExternalCreateOperationState as State
@@ -65,7 +66,7 @@ def _validate_proof(
             point.confirmation.meaning != ConfirmationMeaning.AGREEMENT
             or (point.seller_id, point.agreement_number, point.create_date)
             != (owner.agreement.seller_id, owner.agreement.agreement_number, owner.agreement.create_date)
-            or not point.create_date <= point.close_date <= point.point_read_at.date()
+            or not agreement_close_date_matches(point.create_date, point.close_date, point.point_read_at)
         ):
             raise PurchaseRefused("purchase_late_case_proof_unproven", 409)
     elif point.agreement_id != case.agreement_id or point.confirmation.meaning != ConfirmationMeaning.SUBSCRIPTION:

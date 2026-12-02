@@ -110,9 +110,18 @@ recovery/reconciliation and audited restore-original, bind-original and
 select-primary resolutions.
 Fresh proof, expected review/evidence/fences and OS principal are rechecked in the
 shared writer; facts/binding, review audit and scheduling commit atomically.
-`select-primary` requires a bound, freshly proven eligible source; operators
-cannot supply arbitrary objects, access flags or quota. No terminal hold
-release or arbitrary rebind is implemented.
+`select-primary` requires a bound, freshly proven eligible source. Operators
+cannot supply arbitrary objects, access flags or quota. Financial bindings are
+permanent.
+
+For quiesced maintenance, `billing-purchase resolve-purchase` records proof of
+both original financial operations and releases only the eligible purchase's
+hold. `billing-purchase close-late-case` closes one late-object review after
+fresh terminal proof for that exact object. Both commands apply audited changes
+directly in PostgreSQL in nonproduction environments. Operators stop and drain
+the affected Portal processes, collect provider evidence separately, and stay
+quiesced through commit. Follow the
+[billing maintenance procedure](docs/engineering/ANY-709-billing-runbook.md#resolve-a-held-purchase-or-close-a-late-object-case-any-821).
 
 The canonical target is defined, in precedence order, by
 [ADR 0005](docs/architecture/decisions/0005-external-billing-boundary.md), the

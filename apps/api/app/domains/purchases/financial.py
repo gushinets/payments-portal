@@ -21,10 +21,10 @@ from app.domains.billing.late_purchase_cases import require_clear_late_scope
 from app.domains.catalog.publication import SessionFactory
 from app.domains.identity.services.auth import as_utc
 from app.domains.purchases.contracts import (
-    PREPARATION_INCIDENT,
     FinancialOperation,
     FinancialRequestDocument,
     FinancialFailureFacts,
+    PreparationIncident,
     PreparedSubscriptionObservation,
     Purchase,
     PurchaseRefused,
@@ -286,8 +286,8 @@ def financial_pending(
             work.next_attempt_at = utc_now()
         if work and failure_facts:
             work.payload_document = {**work.payload_document, "last_failure": failure_facts}
-        elif failure_facts and failure_facts.get("code") == PREPARATION_INCIDENT:
-            record_preparation_incident(db, op)
+        elif failure_facts and failure_facts.get("code") == PreparationIncident.INVENTORY_INCOMPLETE:
+            record_preparation_incident(db, op, PreparationIncident.INVENTORY_INCOMPLETE)
         from app.domains.billing.paid_access import reduce_paid_access
 
         reduce_paid_access(db, row.user_id)

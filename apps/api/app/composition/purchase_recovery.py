@@ -2,6 +2,7 @@
 
 from collections.abc import Awaitable, Callable
 from dataclasses import replace
+from datetime import datetime
 from typing import Any
 from uuid import UUID
 
@@ -45,9 +46,16 @@ from app.integrations.lbx.financial import (
     prove_agreement,
     prove_effective_terms,
 )
-from app.integrations.lbx.financial_points import RetainPoint, is_non_ended_original_subscription
+from app.integrations.lbx.financial_points import is_non_ended_original_subscription
 from app.integrations.lbx.reconciliation import normalize_subscription, timely_point
 from app.models import ExternalCreateOperationKind as Kind, ExternalCreateOperationState as State
+
+
+class ClosedBoundAgreement(PurchaseRefused):
+    """The exact bound agreement stopped preparation before subscription dispatch."""
+
+    def __init__(self) -> None:
+        super().__init__("purchase_not_prepared", 409)
 
 
 def original_command(
@@ -84,8 +92,8 @@ async def find_financial(
     *,
     budget: PreflightBudget,
     require_discovery: bool = False,
-    retain_agreement: RetainPoint | None = None,
-    read_agreement: Callable[[int], Awaitable[Agreement]] | None = None,
+    retain_agreement: Callable[[str, Fact, datetime | None], Awaitable[None]] | None = None,
+    read_agreement: Callable[[int], Awaitable[LateAgreementRead]] | None = None,
     read_subscription: Callable[[int], Awaitable[Subscription]] | None = None,
 ) -> tuple[int, Agreement, Subscription | None] | None:
     """Discovery selects candidates; neither a receipt nor a listing binds them."""
@@ -107,11 +115,14 @@ async def find_financial(
             raise LbxScopeMismatch()
         if not ids:
             return None
-        agreement = (
+        read = (
             await read_agreement(ids[0])
             if read_agreement is not None
-            else await timely_point(lambda: client.get_agreement(agreement_id=ids[0], budget=budget), budget)
+            else LateAgreementRead(
+                await timely_point(lambda: client.get_agreement(agreement_id=ids[0], budget=budget), budget)
+            )
         )
+        agreement = read.point
         prove_agreement(
             agreement, user_id=int(customer.provider_id), seller_id=purchase.accepted.seller_id, number=operation.key
         )
@@ -121,7 +132,7 @@ async def find_financial(
         ):
             raise LbxResponseInvalid()
         if not agreement_is_closed(agreement) and retain_agreement is not None and operation.agreement_create_date:
-            await retain_agreement(str(ids[0]), Fact.AGREEMENT_OPEN)
+            await retain_agreement(str(ids[0]), Fact.AGREEMENT_OPEN, read.point_at)
         return ids[0], agreement, None
     agreement_op = next(op for op in purchase.operations if op.kind == Kind.AGREEMENT)
     if agreement_op.bound_id is None:
@@ -133,14 +144,14 @@ async def find_financial(
     )
     closed = agreement_is_closed(agreement)
     if closed and operation.state in {State.PENDING, State.PROVEN_NOT_SENT}:
-        raise PurchaseRefused("purchase_not_prepared", 409)
+        raise ClosedBoundAgreement()
     if (
         not closed
         and retain_agreement is not None
         and agreement_op.agreement_create_date is not None
         and agreement.create_date == agreement_op.agreement_create_date.isoformat()
     ):
-        await retain_agreement(str(agreement_id), Fact.AGREEMENT_OPEN)
+        await retain_agreement(str(agreement_id), Fact.AGREEMENT_OPEN, None)
     rows = await timely_point(
         lambda: client.discover_subscriptions(
             user_id=int(customer.provider_id), agreement_id=agreement_id, budget=budget
@@ -174,6 +185,7 @@ async def retain_financial_point(
     customer: CustomerOpen,
     provider_id: str,
     fact: Fact,
+    point_read_at: datetime | None = None,
     *,
     work_claim: WorkClaim | None = None,
     recovery_operation: FinancialOperation | None = None,
@@ -183,7 +195,7 @@ async def retain_financial_point(
         kind=fact.kind,
         provider_object_id=provider_id,
         fact=fact,
-        point_read_at=await delegate(read_source_time, factory),
+        point_read_at=point_read_at if point_read_at is not None else await delegate(read_source_time, factory),
     )
     operation = next(op for op in purchase.operations if op.kind == point.kind)
     if await delegate(
@@ -221,7 +233,7 @@ async def recover_one(
     started = await delegate(read_source_time, factory)
     agreement_op = next(op for op in purchase.operations if op.kind == Kind.AGREEMENT)
 
-    async def retain_point(provider_id: str, fact: Fact) -> None:
+    async def retain_point(provider_id: str, fact: Fact, point_read_at: datetime | None = None) -> None:
         try:
             await retain_financial_point(
                 factory,
@@ -229,6 +241,7 @@ async def recover_one(
                 customer,
                 provider_id,
                 fact,
+                point_read_at,
                 work_claim=work_claim,
                 recovery_operation=operation,
                 delegate=delegate,
@@ -238,22 +251,23 @@ async def recover_one(
                 raise PurchaseRefused("billing_review_stale", 409) from None
             raise
 
-    async def read_agreement(provider_id: int) -> Agreement:
+    async def read_agreement(provider_id: int) -> LateAgreementRead:
         witness = await delegate(
             start_late_read, factory, purchase.account_id, Kind.AGREEMENT, str(provider_id), customer.customer_id
         )
         point = await timely_point(lambda: client.get_agreement(agreement_id=provider_id, budget=budget), budget)
-        if point.agreement_id == provider_id:
-            at = await delegate(read_source_time, factory)
-            await retain_open_late_agreement(
-                factory,
-                customer,
-                LateAgreementRead(point, witness, at),
-                delegate=delegate,
-                source=FinancialRecoverySubject(purchase, operation, str(provider_id)),
-                work_claim=work_claim,
-            )
-        return point
+        if point.agreement_id != provider_id:
+            return LateAgreementRead(point)
+        read = LateAgreementRead(point, witness, await delegate(read_source_time, factory))
+        await retain_open_late_agreement(
+            factory,
+            customer,
+            read,
+            delegate=delegate,
+            source=FinancialRecoverySubject(purchase, operation, str(provider_id)),
+            work_claim=work_claim,
+        )
+        return read
 
     async def read_subscription(provider_id: int) -> Subscription:
         witness = await delegate(
