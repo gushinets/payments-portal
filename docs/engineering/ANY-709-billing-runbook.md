@@ -610,8 +610,13 @@ independent of purchase lifecycle.
    running. Inspect again. Review the exact hold, operation states/fences, work
    states and lease expiry, the subscription lease, and the case if applicable.
    Include running work or leases on shared customer work and other purchases
-   of that customer. Wait for a clean drain. The command independently checks
+   of that customer. Wait for a clean drain. Each command independently checks
    the locks, work and leases using DB time and refuses busy or stale state.
+   After a worker crash, a row can stay `running` after its lease expires.
+   Both commands return `purchase_resolution_busy` while relevant work stays in
+   that state. Use normal worker recovery outside the maintenance window to
+   reclaim and settle the work. Then repeat the drain and collect fresh proof
+   and the current digest for a new maintenance attempt.
 3. Record the maintenance drain cutoff. Use durable local evidence for each
    `not_sent` operation. If both operations are `not_sent`, proceed to step 4.
    For each `external_terminal` outcome or to close a late-object case, collect
@@ -662,7 +667,9 @@ independent of purchase lifecycle.
    Use the compatible API image and the same database, contour, billing-account
    settings and trusted OS operator as the inspected target. For a stopped
    nonproduction Compose stack use the same project, Compose files and
-   environment. Pass these arguments to that Compose invocation.
+   environment. Set `EVIDENCE_FILE` to an absolute path on the Docker host.
+   Keep the file private and give the API service's authorized non-root
+   execution UID read access. Mount the file read-only in the Compose invocation.
 
    ```bash
    run --rm --no-deps -T -e PYTHONPATH=/app/apps/api \
@@ -670,8 +677,8 @@ independent of purchase lifecycle.
      --entrypoint python api -m app.cli.billing_purchases ...
    ```
 
-   Pass `/run/any821-evidence.json` as `--evidence-file`. Use the API service's
-   authorized execution UID. This keeps the stopped API and workers stopped.
+   Pass `/run/any821-evidence.json` as `--evidence-file`. The one-off process
+   uses the API service's execution UID and leaves regular producers stopped.
    Both maintenance writers use PostgreSQL only. If the CLI exits without a
    trustworthy outcome, replay the same normalized command and evidence with the
    same OS principal. A committed command returns the saved result on replay,
