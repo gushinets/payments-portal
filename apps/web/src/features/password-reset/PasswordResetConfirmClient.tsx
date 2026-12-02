@@ -18,7 +18,7 @@ export function PasswordResetConfirmClient() {
   const tokenRef = useRef("");
   const [password, setPassword] = useState("");
   const [passwordConfirm, setPasswordConfirm] = useState("");
-  const [notice, setNotice] = useState("");
+  const [completed, setCompleted] = useState(false);
   const [error, setError] = useState("");
   const [loading, setLoading] = useState(false);
 
@@ -38,7 +38,6 @@ export function PasswordResetConfirmClient() {
 
   async function submit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
-    setNotice("");
     setError("");
 
     const token = tokenRef.current;
@@ -64,7 +63,7 @@ export function PasswordResetConfirmClient() {
       }
       setPassword("");
       setPasswordConfirm("");
-      setNotice(t("confirm.notices.success"));
+      setCompleted(true);
     } catch (requestError) {
       if (operation.isLatest()) {
         setError(t(passwordResetErrorMessageKey(requestError)));
@@ -76,61 +75,59 @@ export function PasswordResetConfirmClient() {
 
   return (
     <section className="page-section compact auth-page-section">
-      <div className="form-panel auth-page-panel">
-        <form className="form-grid" onSubmit={submit}>
-          <span className="badge badge-running">
-            <KeyRound size={12} aria-hidden="true" />
-            {t("confirm.badge")}
-          </span>
-          <h1 className="result-title">{t("confirm.title")}</h1>
-          <p className="card-copy">{t("confirm.description")}</p>
+      <div className="form-panel auth-page-panel form-grid">
+        <span className="badge badge-running">
+          <KeyRound size={12} aria-hidden="true" />
+          {t("confirm.badge")}
+        </span>
+        <h1 className="result-title">{t("confirm.title")}</h1>
+        {!completed ? <p className="card-copy">{t("confirm.description")}</p> : null}
 
-          <div aria-live="polite">
-            {notice ? <div className="notice">{notice}</div> : null}
-            {error ? <div className="notice error">{error}</div> : null}
-          </div>
+        <div aria-live="polite">
+          {completed ? <div className="notice">{t("confirm.notices.success")}</div> : null}
+          {error ? <div className="notice error">{error}</div> : null}
+        </div>
 
-          <label className="field-label">
-            {t("confirm.fields.passwordLabel")}
-            <input
-              className="input"
-              type="password"
-              autoComplete="new-password"
-              aria-describedby="reset-password-hint"
-              value={password}
-              onChange={(event) => setPassword(event.target.value)}
-            />
-          </label>
+        {!completed ? (
+          <form className="form-grid" onSubmit={submit}>
+            <label className="field-label">
+              {t("confirm.fields.passwordLabel")}
+              <input
+                className="input"
+                type="password"
+                autoComplete="new-password"
+                aria-describedby="reset-password-hint"
+                value={password}
+                onChange={(event) => setPassword(event.target.value)}
+              />
+            </label>
 
-          <p className="password-hint" id="reset-password-hint">
-            {t("confirm.passwordLengthHint")}
-          </p>
+            <p className="password-hint" id="reset-password-hint">
+              {t("confirm.passwordLengthHint")}
+            </p>
 
-          <label className="field-label">
-            {t("confirm.fields.passwordConfirmLabel")}
-            <input
-              className="input"
-              type="password"
-              autoComplete="new-password"
-              placeholder={t("confirm.fields.passwordConfirmPlaceholder")}
-              value={passwordConfirm}
-              onChange={(event) => setPasswordConfirm(event.target.value)}
-            />
-          </label>
+            <label className="field-label">
+              {t("confirm.fields.passwordConfirmLabel")}
+              <input
+                className="input"
+                type="password"
+                autoComplete="new-password"
+                placeholder={t("confirm.fields.passwordConfirmPlaceholder")}
+                value={passwordConfirm}
+                onChange={(event) => setPasswordConfirm(event.target.value)}
+              />
+            </label>
 
-          <button
-            className="btn-primary"
-            type="submit"
-            disabled={loading}
-          >
-            {t("confirm.actions.submit")}
-            <ArrowRight size={15} aria-hidden="true" />
-          </button>
+            <button className="btn-primary" type="submit" disabled={loading}>
+              {t("confirm.actions.submit")}
+              <ArrowRight size={15} aria-hidden="true" />
+            </button>
+          </form>
+        ) : null}
 
-          <Link className="btn-secondary" href="/account">
-            {t("confirm.actions.signIn")}
-          </Link>
-        </form>
+        <Link className="btn-secondary" href="/account">
+          {t("confirm.actions.signIn")}
+        </Link>
       </div>
     </section>
   );
