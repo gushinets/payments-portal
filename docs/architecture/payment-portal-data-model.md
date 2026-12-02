@@ -483,10 +483,14 @@ or force override supplies it. Audit, permitted shared apply/bind and scheduling
 commit atomically; terminal holds remain. No Step 5 DDL is required.
 
 ANY-821 uses the same table for the purchase-scoped
-`any821-terminal-purchase:v1` audit and exact `any821-late-object:v1` cases.
+`any821-terminal-purchase:v1` audit, `any821-terminal-object:v1` retirement
+markers and exact `any821-late-object:v1` cases.
 The terminal audit records normalized request identity, digest and principal,
-before/after evidence and the saved replay result. A late live point opens
-one review for the exact account, terminal purchase and financial object.
+before/after evidence and the saved replay result. Each terminal object gets a
+`terminal_financial_object` marker linked to that audit and keyed by billing
+account, operation kind and exact provider object ID. First binding checks the
+marker to prevent reuse of that ID. A late live point opens one review for the
+exact account, terminal purchase and financial object.
 An open case blocks affected CREATE, first binding and primary selection.
 `any821-late-object-closure:v1` records its terminal proof and closure.
 Retired IDs stay unavailable for reuse. A newer exact live point dispatched
