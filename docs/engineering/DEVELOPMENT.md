@@ -202,6 +202,21 @@ contains no price or file approval. Current prices come from LBX without
 re-publication; implemented purchase consent freezes the accepted exact terms. The
 v1 history reader and test-only fixture harness retain the old evidence format.
 
+### Live catalog list deadlines
+
+Set `CATALOG_SOURCE_TIMEOUT_SECONDS` (default `2.0`) and
+`CATALOG_TOTAL_TIMEOUT_SECONDS` (default `3.0`) independently in the environment or
+`.env`. The local harness forwards the values to the development and agent API.
+Production Compose reads them from the deployment environment. Both parameters
+accept finite values from 0.001 through 120 seconds. Source retries and stream
+cleanup use the source's remaining budget. Admission wait counts toward the
+whole-list budget. The earlier deadline always applies. The cleanup allowance
+is capped at half of each catalog budget.
+
+A later request tries the applicable sources again. A slow or unavailable
+source leaves the healthy sources' results in the list. Selected-product detail,
+purchase, and operator commands use their existing preflight settings.
+
 ### Operator publication bounds
 
 Every operator `dry-run`/`publish` requires `MAPPING_OPERATOR_LOCK_FILE`: one

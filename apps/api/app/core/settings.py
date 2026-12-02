@@ -95,6 +95,8 @@ class Settings(BaseSettings):
     # Deployment supplies its supported clock guarantee; no guessed default.
     paid_access_clock_skew_seconds: int | None = Field(default=None, gt=0, lt=300)
     # Application policy, in seconds/bytes/operations; not a source-provider SLA.
+    catalog_source_timeout_seconds: float = Field(default=2.0, ge=0.001, le=120, allow_inf_nan=False)
+    catalog_total_timeout_seconds: float = Field(default=3.0, ge=0.001, le=120, allow_inf_nan=False)
     preflight_total_timeout_seconds: float = Field(default=10.0, gt=0, le=120, allow_inf_nan=False)
     preflight_cleanup_timeout_seconds: float = Field(default=0.25, gt=0, le=5, allow_inf_nan=False)
     preflight_max_active: int = Field(default=8, ge=1, le=128)

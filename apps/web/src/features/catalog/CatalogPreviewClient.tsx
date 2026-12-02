@@ -7,15 +7,25 @@ import type { CatalogProductResponse, SessionUserResponse } from "@/generated/ap
 import { ProductBilling } from "@/features/billing";
 import { Link } from "@/i18n/navigation";
 import { useIntlLocale } from "@/i18n/use-formatting-locale";
-import { getCatalogProduct, getCatalogProducts } from "@/shared/api/catalog";
+import { getCatalogProduct, getCatalogProducts, type CatalogList } from "@/shared/api/catalog";
 import { ApiError, apiErrorCode } from "@/shared/api/transport";
 import { formatCatalogMoney } from "./format-money";
 
+const PreviewKind = {
+  Loading: "loading",
+  List: "list",
+  Detail: "detail",
+  NotFound: "notFound",
+  Failed: "failed"
+} as const;
+
+type ReadyPreview =
+  | { kind: typeof PreviewKind.List; catalog: CatalogList }
+  | { kind: typeof PreviewKind.Detail; product: CatalogProductResponse };
+
 type PreviewState =
-  | { kind: "loading" }
-  | { kind: "ready"; products: CatalogProductResponse[] }
-  | { kind: "notFound" }
-  | { kind: "failed" };
+  | ReadyPreview
+  | { kind: typeof PreviewKind.Loading | typeof PreviewKind.NotFound | typeof PreviewKind.Failed };
 
 function OfferPreview({ product }: { product: CatalogProductResponse }) {
   const t = useTranslations("CatalogPreview");
@@ -89,7 +99,7 @@ export function CatalogPreviewClient({
   };
 }) {
   const t = useTranslations("CatalogPreview");
-  const [state, setState] = useState<PreviewState>({ kind: "loading" });
+  const [state, setState] = useState<PreviewState>({ kind: PreviewKind.Loading });
   const [attempt, setAttempt] = useState(0);
   // Associate state with its requested ID so navigation never shows old terms.
   const [loadedId, setLoadedId] = useState(productId);
@@ -98,14 +108,16 @@ export function CatalogPreviewClient({
     let current = true;
     onOfferAvailability?.(false);
     const request = productId === undefined
-      ? getCatalogProducts().then((response) => response.products)
-      : getCatalogProduct(productId).then((product) => [product]);
+      ? getCatalogProducts().then<ReadyPreview>((catalog) => ({ kind: PreviewKind.List, catalog }))
+      : getCatalogProduct(productId).then<ReadyPreview>((product) => ({ kind: PreviewKind.Detail, product }));
     request.then(
-      (products) => {
+      (result) => {
         if (current) {
           setLoadedId(productId);
-          setState({ kind: "ready", products });
-          onOfferAvailability?.(products[0]?.availability === "CURRENT_OFFER");
+          setState(result);
+          if (result.kind === PreviewKind.Detail) {
+            onOfferAvailability?.(result.product.availability === "CURRENT_OFFER");
+          }
         }
       },
       (error: unknown) => {
@@ -113,7 +125,7 @@ export function CatalogPreviewClient({
           setLoadedId(productId);
           setState({ kind: productId !== undefined && error instanceof ApiError &&
             error.status === 404 && apiErrorCode(error) === "catalog_product_not_found"
-            ? "notFound" : "failed" });
+            ? PreviewKind.NotFound : PreviewKind.Failed });
         }
       }
     );
@@ -121,52 +133,61 @@ export function CatalogPreviewClient({
   }, [productId, attempt, onOfferAvailability]);
 
   const ProductHeading = headingLevel === 2 ? "h2" : "h3";
-  const visible: PreviewState = loadedId === productId ? state : { kind: "loading" };
+  const visible: PreviewState = loadedId === productId ? state : { kind: PreviewKind.Loading };
   switch (visible.kind) {
-    case "loading":
+    case PreviewKind.Loading:
       return <p role="status">{t("loading")}</p>;
-    case "notFound":
+    case PreviewKind.NotFound:
       return <p role="status">{t("notFound")}</p>;
-    case "failed":
+    case PreviewKind.Failed:
       return (
         <div role="status">
           <p>{t("failed")}</p>
           <button className="btn-secondary" type="button" onClick={() => {
-            setState({ kind: "loading" });
+            setState({ kind: PreviewKind.Loading });
             setAttempt((value) => value + 1);
           }}>{t("retry")}</button>
         </div>
       );
-    case "ready":
-      if (!visible.products.length) return <p role="status">{t("empty")}</p>;
+    case PreviewKind.List:
+    case PreviewKind.Detail: {
+      const products = visible.kind === PreviewKind.List ? visible.catalog.products : [visible.product];
+      const partial = visible.kind === PreviewKind.List && visible.catalog.completeness === "partial";
+      if (!products.length && !partial) return <p role="status">{t("empty")}</p>;
       return (
-        <div className={productId === undefined ? "tools-grid" : "approved-offer-detail"}>
-          {visible.products.map((product) => (
-            <article className="tool-card" key={product.product_id}>
-              <ProductHeading>{t("productTitle")}</ProductHeading>
-              <p className="catalog-product-id">{product.product_id}</p>
-              <OfferPreview product={product} />
-              {accountStatuses && (
-                <dl className="account-product-statuses">
-                  {(["access", "usage"] as const).map((slot) => (
-                    <div className="account-product-status" key={slot}>
-                      <dt>{accountStatuses[slot].label}</dt>
-                      <dd>{accountStatuses[slot].description}</dd>
+        <>
+          {partial && <p className="notice" role="status">{t("partial")}</p>}
+          {products.length > 0 && (
+            <div className={visible.kind === PreviewKind.List ? "tools-grid" : "approved-offer-detail"}>
+              {products.map((product) => (
+                <article className="tool-card" key={product.product_id}>
+                  <ProductHeading>{t("productTitle")}</ProductHeading>
+                  <p className="catalog-product-id">{product.product_id}</p>
+                  <OfferPreview product={product} />
+                  {accountStatuses && (
+                    <dl className="account-product-statuses">
+                      {(["access", "usage"] as const).map((slot) => (
+                        <div className="account-product-status" key={slot}>
+                          <dt>{accountStatuses[slot].label}</dt>
+                          <dd>{accountStatuses[slot].description}</dd>
+                        </div>
+                      ))}
+                    </dl>
+                  )}
+                  {billingUser && <ProductBilling productId={product.product_id} offerAvailable={product.availability === "CURRENT_OFFER"} user={billingUser} headingLevel={4} />}
+                  {productId === undefined && (
+                    <div className="tool-card-bottom">
+                      <Link className="tool-detail-action" href={`/products/${encodeURIComponent(product.product_id)}`}>
+                        {t("details")}
+                      </Link>
                     </div>
-                  ))}
-                </dl>
-              )}
-              {billingUser && <ProductBilling productId={product.product_id} offerAvailable={product.availability === "CURRENT_OFFER"} user={billingUser} headingLevel={4} />}
-              {productId === undefined && (
-                <div className="tool-card-bottom">
-                  <Link className="tool-detail-action" href={`/products/${encodeURIComponent(product.product_id)}`}>
-                    {t("details")}
-                  </Link>
-                </div>
-              )}
-            </article>
-          ))}
-        </div>
+                  )}
+                </article>
+              ))}
+            </div>
+          )}
+        </>
       );
+    }
   }
 }

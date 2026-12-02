@@ -7,18 +7,23 @@ import pt from "../src/messages/pt.json";
 import { simulatedProduct } from "../tests/fixtures/catalog";
 import { emptyPaidState } from "../tests/fixtures/paid-access";
 import { savedPurchase } from "../tests/fixtures/purchase";
-import type { AccountPurchaseResponse } from "../src/generated/api-contracts/types.gen";
+import type { AccountPurchaseResponse, CatalogCompleteness } from "../src/generated/api-contracts/types.gen";
 
 async function mockCatalog(page: Page, path: "" | "/products" | "/account") {
   const owned: AccountPurchaseResponse = { purchase_intent_id: savedPurchase.purchase_intent_id, product_id: savedPurchase.product_id, state: "linked", created_at: "2026-10-27T12:00:00Z" };
-  const state = { products: [simulatedProduct], unavailable: false, purchases: [owned], inventoryUnavailable: false, catalogReads: 0 };
+  const state = {
+    products: [simulatedProduct], unavailable: false, completeness: "complete" as CatalogCompleteness,
+    purchases: [owned], inventoryUnavailable: false, catalogReads: 0
+  };
   await page.route("**/api/catalog/products{,/*}", async (route) => {
     state.catalogReads += 1;
     expect(route.request().headers().authorization).toBeUndefined();
     const productId = new URL(route.request().url()).pathname.split("/")[4];
     await route.fulfill(state.unavailable
       ? { status: 503, json: { detail: { code: "catalog_unavailable" } } }
-      : { json: productId ? state.products.find((product) => product.product_id === productId) : { products: state.products } });
+      : { json: productId ? state.products.find((product) => product.product_id === productId) : {
+        products: state.products, completeness: state.completeness
+      } });
   });
   if (path === "/account") {
     await page.addInitScript(() => localStorage.setItem("anytoolai_session_token_v1", "catalog-session"));
@@ -238,11 +243,47 @@ test("unknown ID and API failure remain distinct from an empty catalog", async (
   await page.goto("/ru/products");
   await expect(page.getByRole("main").getByRole("status")).toHaveText(ru.CatalogPreview.empty);
   await page.goto("/ru/products/unknown-source-id");
-  await expect(page.getByRole("main").getByRole("status")).toHaveText(ru.CatalogPreview.notFound);
+  await expect(page.getByRole("main").getByRole("status").filter({ hasText: ru.CatalogPreview.notFound }))
+    .toHaveText(ru.CatalogPreview.notFound);
   await page.route("**/api/catalog/products/*", (route) => route.fulfill({
     status: 503, json: { detail: { code: "catalog_unavailable" } }
   }));
   await page.reload();
-  await expect(page.getByRole("main").getByRole("status")).toContainText(ru.CatalogPreview.failed);
+  await expect(page.getByRole("main").getByRole("status").filter({ hasText: ru.CatalogPreview.failed }))
+    .toContainText(ru.CatalogPreview.failed);
   await expect(page.getByRole("main")).not.toContainText("RUB");
 });
+
+
+for (const [locale, viewport, messages] of [
+  ["ru", { width: 1280, height: 900 }, ru],
+  ["pt", { width: 390, height: 844 }, pt]
+] as const) {
+  test(`${locale} partial catalog keeps healthy navigation and recovers after retry`, async ({ page }, testInfo) => {
+    await page.setViewportSize(viewport);
+    const state = await mockCatalog(page, "/products");
+    state.completeness = "partial";
+    await page.goto(`/${locale}/products`);
+    const main = page.getByRole("main");
+    await expect(main.getByRole("status")).toHaveText(messages.CatalogPreview.partial);
+    await page.getByRole("button", { name: messages.CookieBanner.acceptAction, exact: true }).click();
+    const accessibility = await new AxeBuilder({ page }).analyze();
+    expect(accessibility.violations.filter(({ impact }) => impact === "critical" || impact === "serious")).toEqual([]);
+    expect(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth)).toBe(true);
+    await testInfo.attach(`partial-catalog-${locale}`, { body: await page.screenshot(), contentType: "image/png" });
+    await main.getByRole("link", { name: messages.CatalogPreview.details }).click();
+    await expect(page).toHaveURL(new RegExp(`/${locale}/products/proposal_ai$`));
+    await expect(main.getByText(messages.CatalogPreview.simulated)).toBeVisible();
+
+    state.unavailable = true;
+    await page.goto(`/${locale}/products`);
+    const retry = main.getByRole("button", { name: messages.CatalogPreview.retry });
+    await expect(retry).toBeVisible();
+    state.unavailable = false;
+    state.completeness = "complete";
+    await retry.focus();
+    await page.keyboard.press("Enter");
+    await expect(main.getByRole("link", { name: messages.CatalogPreview.details })).toBeVisible();
+    await expect(main.getByText(messages.CatalogPreview.partial)).toHaveCount(0);
+  });
+}

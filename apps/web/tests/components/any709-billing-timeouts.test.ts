@@ -9,7 +9,7 @@ import { purchaseReview, savedPurchase, widgetResponse } from "../fixtures/purch
 
 const fetcher = vi.fn<typeof fetch>();
 const liveRequests: [string, () => Promise<unknown>, unknown][] = [
-  ["catalog", () => getCatalogProducts(), { products: [] }],
+  ["catalog", () => getCatalogProducts(), { products: [], completeness: "complete" }],
   ["catalog detail", () => getCatalogProduct("proposal_ai"), { product_id: "proposal_ai" }],
   ["review", () => reviewPurchase("synthetic-session", "proposal_ai", "synthetic-request"), purchaseReview],
   ["confirm", () => confirmPurchase("synthetic-session", {

@@ -328,3 +328,47 @@ async def test_shutdown_keeps_already_running_protected_cleanup_counted_and_unca
         await asyncio.wait({caller}, timeout=0.5)
         if caller.done() and not caller.cancelled():
             caller.exception()
+
+
+async def test_external_deadline_expires_before_queue_starts_any_source() -> None:
+    owner = _owner()
+
+    async def queued_read() -> None:
+        with pytest.raises(PreflightDeadlineExceeded):
+            async with owner.operation(deadline=time.monotonic() + 0.06):
+                pytest.fail("the expired waiter was admitted")
+
+    async with owner.operation():
+        task = asyncio.create_task(queued_read())
+        await asyncio.sleep(0)
+        assert owner.waiting_count == 1
+        await task
+        assert owner.active_count == 1 and owner.waiting_count == 0
+
+    with pytest.raises(PreflightDeadlineExceeded):
+        async with owner.operation(deadline=time.monotonic() - 1):
+            pytest.fail("expired request was admitted despite free capacity")
+    assert owner.active_count == owner.waiting_count == 0
+
+
+async def test_cancelled_fifo_handoff_releases_the_newly_assigned_slot() -> None:
+    owner = _owner(waiting=2)
+    order: list[str] = []
+
+    async def queued(identity: str) -> None:
+        async with owner.operation(deadline=time.monotonic() + 1):
+            order.append(identity)
+
+    async with owner.operation():
+        first = asyncio.create_task(queued("cancelled"))
+        second = asyncio.create_task(queued("next"))
+        await asyncio.sleep(0)
+        assert owner.waiting_count == 2
+
+    # The first waiter owns the slot, but has not resumed into the context yet.
+    first.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await first
+    await second
+    assert order == ["next"]
+    assert owner.active_count == owner.waiting_count == 0

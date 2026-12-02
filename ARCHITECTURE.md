@@ -127,8 +127,11 @@ the current implementation, while the accepted specification bodies stay intact.
 Each publication and genuinely new purchase requires its live configured
 technical source and complete selected-offer LBX reads. ANY-709 Step 1 separates immutable product links from transient current offers
 and immutable accepted purchase snapshots. PostgreSQL retains links/history. Catalog
-listing reads enabled products from configured backend-owned manifests;
-selected detail reads current LBX values with bounded work. A current offer does not grant access. New purchase admission independently
+listing reads enabled products from configured backend-owned manifests. ANY-963 isolates
+each discovery source with independent admission and configurable source and list deadlines.
+Each new catalog request attempts the applicable sources within those limits.
+The list marks partial results and keeps the products that were found. Selected detail
+reads the product's own manifest and current LBX values with bounded work. A current offer does not grant access. New purchase admission independently
 revalidates it and pins exact terms and append-only legal evidence. See the [normal connection/link runbook](docs/engineering/ANY-709-billing-runbook.md). There are no periodic source-catalog synchronization jobs.
 ANY-766 Step 11 routes source reads by configured product ownership and writes
 versioned source/backend metadata without converting historical documents or

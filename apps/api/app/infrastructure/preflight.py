@@ -238,7 +238,9 @@ class PreflightAdmission:
             waiter.set_result(None)
 
     @asynccontextmanager
-    async def operation(self, *, bound_scope: bool = True) -> AsyncIterator[PreflightBudget]:
+    async def operation(
+        self, *, bound_scope: bool = True, deadline: float | None = None
+    ) -> AsyncIterator[PreflightBudget]:
         loop = asyncio.get_running_loop()
         if self.closed:
             raise PreflightClosed()
@@ -246,6 +248,9 @@ class PreflightAdmission:
             raise RuntimeError("preflight owner cannot cross event loops")
         self._loop = loop
         budget = PreflightBudget(self)
+        if deadline is not None:
+            budget.limit_deadline(deadline, max_cleanup_seconds=self.policy.cleanup_timeout_seconds)
+        budget.check()
         waiter: asyncio.Future[None] | None = None
         try:
             if self.active_count < self.policy.max_active and not self._waiting:

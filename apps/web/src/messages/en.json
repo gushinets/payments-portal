@@ -275,6 +275,7 @@
     }
   },
   "CatalogPreview": {
+    "partial": "Part of the catalog is temporarily unavailable.",
     "loading": "Loading products…",
     "empty": "No enabled products are available.",
     "failed": "Products or current offers are unavailable. Try again.",

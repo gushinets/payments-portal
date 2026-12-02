@@ -275,6 +275,7 @@
     }
   },
   "CatalogPreview": {
+    "partial": "Parte del catálogo no está disponible temporalmente.",
     "loading": "Cargando productos…",
     "empty": "No hay productos activos disponibles.",
     "failed": "Productos u ofertas actuales no disponibles. Inténtalo de nuevo.",
