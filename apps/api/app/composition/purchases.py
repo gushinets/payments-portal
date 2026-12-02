@@ -12,6 +12,7 @@ from app.composition.catalog import catalog_preview
 from app.composition.purchase_offer import live_original, require_configured_seller
 from app.composition.purchase_terms import current_technical_terms
 from app.composition.purchase_recovery import (
+    ClosedBoundAgreement,
     recover_financial as recover_financial,
     find_financial as _find_financial,
     recover_one as _recover_one,
@@ -32,9 +33,9 @@ from app.domains.catalog.link_publication import StoredProductLink
 from app.domains.catalog.product_link import CurrentOffer
 from app.domains.catalog.publication import SessionFactory
 from app.domains.purchases.contracts import (
-    PREPARATION_INCIDENT,
     FinancialOperation,
     LegalEvidence,
+    PreparationIncident,
     Purchase,
     PurchaseMeaning,
     PurchaseRefused,
@@ -42,7 +43,7 @@ from app.domains.purchases.contracts import (
 )
 from app.domains.purchases import financial, service
 from app.domains.purchases.technical_terms import AcceptedTechnicalTerms
-from app.domains.purchases.inventory import block_admission
+from app.domains.purchases.inventory import block_admission, record_closed_agreement_incident
 from app.composition.purchase_inventory import collect_inventory
 from app.infrastructure.preflight import PreflightBudget, PreflightDeadlineExceeded
 from app.integrations.lbx._transport import customer_diagnostics
@@ -213,12 +214,13 @@ async def _prepare(
                     factory,
                     purchase,
                     operation,
-                    failure_facts={"code": PREPARATION_INCIDENT},
+                    failure_facts={"code": PreparationIncident.INVENTORY_INCOMPLETE},
                 )
                 raise
+            except ClosedBoundAgreement:
+                await run_in_threadpool(record_closed_agreement_incident, factory, purchase, customer)
+                break
             except (LbxScopeMismatch, PurchaseRefused) as error:
-                if isinstance(error, PurchaseRefused) and error.code == "purchase_not_prepared":
-                    break  # A recovered closed agreement never authorizes a new subscription.
                 if isinstance(error, PurchaseRefused) and error.code == "purchase_existing_subscription_review":
                     raise
                 await run_in_threadpool(block_admission, factory, inventory, purchase)

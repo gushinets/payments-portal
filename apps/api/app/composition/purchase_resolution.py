@@ -37,11 +37,11 @@ from app.domains.billing.purchase_resolution_state import (
 from app.domains.catalog.publication import SessionFactory
 from app.domains.identity.services.auth import as_utc
 from app.domains.purchases import service
-from app.domains.purchases.contracts import Purchase, PurchaseRefused
-from app.domains.purchases.contracts import PREPARATION_INCIDENT
+from app.domains.purchases.contracts import PreparationIncident, Purchase, PurchaseRefused
 from app.domains.purchases.financial_points import frozen_financial_request
 from app.infrastructure.queries import purchases
 from app.infrastructure.queries.billing_customers import BillingRowLockBusy
+from app.integrations.lbx.calendar import agreement_close_date_matches
 from app.integrations.lbx.errors import LbxError
 from app.integrations.lbx.financial import (
     Agreement,
@@ -124,7 +124,7 @@ def _require_not_sent(target: ResolutionState, op: Operation, snapshot: Resoluti
     raise PurchaseRefused("purchase_resolution_not_sent_unproven", 409)
 
 
-def _require_incident(target: ResolutionState, request: PurchaseResolutionRequest) -> None:
+def _require_incident(db: Session, target: ResolutionState, request: PurchaseResolutionRequest) -> None:
     intent = target.row.state
     if target.hold is None or (target.hold.purchase_intent_id, target.hold.external_billing_account_id) != (
         target.row.purchase_intent_id,
@@ -139,17 +139,26 @@ def _require_incident(target: ResolutionState, request: PurchaseResolutionReques
         and target.subscription
     ):
         return
-    incident = any(
-        operation.state != State.BOUND
-        and (operation.unknown_since is not None or operation.last_failure_code == PREPARATION_INCIDENT)
-        for operation in target.snapshot.operations
-    )
-    if (
-        not incident
-        or intent not in {Intent.AWAITING_EXTERNAL_RESULT, Intent.MANUAL_REVIEW, Intent.PREPARING}
-        or (intent == Intent.MANUAL_REVIEW and not target.reviews)
+    if intent not in {Intent.AWAITING_EXTERNAL_RESULT, Intent.MANUAL_REVIEW, Intent.PREPARING} or (
+        intent == Intent.MANUAL_REVIEW and not target.reviews
     ):
         raise PurchaseRefused("purchase_resolution_ineligible", 409)
+    if any(
+        operation.state != State.BOUND
+        and (operation.unknown_since is not None or operation.last_failure_code in PreparationIncident)
+        for operation in target.snapshot.operations
+    ):
+        return
+    agreement = target.snapshot.operations[0]
+    if (
+        isinstance(request.evidence.agreement, TerminalAgreement)
+        and isinstance(request.evidence.subscription, NotSent)
+        and agreement.state == State.BOUND
+        and agreement.bound_id is not None
+        and purchases.closed_original_agreement(db, target.row.purchase_intent_id, agreement.bound_id)
+    ):
+        return
+    raise PurchaseRefused("purchase_resolution_ineligible", 409)
 
 
 def _verify_terminal_terms(
@@ -179,9 +188,8 @@ def _verify_terminal_terms(
             seller_id=expected.organization_id,
             number=expected.agreement_number,
         )
-        if (
-            frozen == expected.request_document()
-            and proof.create_date <= proof.close_date <= proof.point_read_at.date()
+        if frozen == expected.request_document() and agreement_close_date_matches(
+            proof.create_date, proof.close_date, proof.point_read_at
         ):
             return
     else:
@@ -436,7 +444,7 @@ def resolve_purchase(
             if digest(target.snapshot.model_dump(mode="json")) != request.expected_digest:
                 raise PurchaseRefused("purchase_resolution_stale", 409)
             now = check_maintenance_drain(db, target)
-            _require_incident(target, request)
+            _require_incident(db, target, request)
             terminal = _validate_proofs(db, target, request, now)
             for proof in sorted(terminal, key=lambda item: (item.kind, item.provider_object_id)):
                 require_available_object(db, scope.account_id, proof.kind, proof.provider_object_id)

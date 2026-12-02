@@ -4,6 +4,7 @@ from collections.abc import Callable
 from dataclasses import replace
 from datetime import UTC, date, datetime, time, timedelta, tzinfo
 from enum import Enum, auto
+from zoneinfo import ZoneInfo
 
 from pydantic import AwareDatetime, BaseModel, ValidationError
 
@@ -30,6 +31,18 @@ class _ObservedClose(BaseModel):
     cycle: CalendarEvidence | None
     preserved_close_day: date | None = None
     reencoded_close_restricted_cycle: CalendarEvidence | None = None
+
+
+BILLING_TIMEZONE = ZoneInfo("Europe/Moscow")
+
+
+def billing_date_at(instant: datetime) -> date:
+    return instant.astimezone(BILLING_TIMEZONE).date()
+
+
+def agreement_close_date_matches(create_date: date, close_date: date, point_read_at: datetime) -> bool:
+    """Validate agreement date ordering for local maintenance in the Portal RU calendar."""
+    return create_date <= close_date <= billing_date_at(point_read_at)
 
 
 def normalize_access_end(value: str | None) -> datetime | None:

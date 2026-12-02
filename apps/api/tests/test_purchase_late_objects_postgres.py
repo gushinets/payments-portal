@@ -4,9 +4,10 @@ from copy import copy, deepcopy
 from dataclasses import replace
 import json
 import subprocess
-from datetime import datetime, timedelta
+from datetime import date, datetime, timedelta, timezone
 from pathlib import Path
 from uuid import UUID
+from zoneinfo import ZoneInfo
 
 import anyio
 import httpx
@@ -436,6 +437,34 @@ async def test_open_list_case_blocks_primary_only_in_affected_scope(
     (reopened,) = cases_for(factory, replacement)
     assert reopened.case_id != case.case_id and reopened.evidence.point.provider_object_id == "990"
     assert all(not request.url.path.endswith("/subscriptions") for request in transport.requests)
+
+
+async def test_closure_checks_agreement_close_date_in_one_calendar(
+    background_scenario: tuple, postgres_session_factory: sessionmaker[Session]
+) -> None:
+    transport, sources, purchase = background_scenario
+    factory, config = postgres_session_factory, step1_settings()
+    original = synthetic_prepare(factory, transport, purchase, uncertain=False)
+    resolve_purchase(factory, config, request_for(factory, original, transport, agreement=True, sub=True), PRINCIPAL)
+    transport.subscriptions[0]["state"] = 3
+    await recover_financial(sources, config, factory=factory, user_id=original.user_id, purchase_id=original.id)
+    (case,) = cases_for(factory, original)
+    request = closure_request(factory, original, case)
+    point = request.evidence.point.point_read_at
+    today = point.astimezone(ZoneInfo("Europe/Moscow")).date()
+    offsets = (point.astimezone(timezone(timedelta(hours=-12))), point.astimezone(timezone(timedelta(hours=14))))
+
+    def with_close_date(at: datetime, value: date) -> LateClosureRequest:
+        packet = request.model_dump(mode="json")
+        packet["evidence"]["point"].update(point_read_at=at.isoformat(), close_date=value.isoformat())
+        return LateClosureRequest.model_validate(packet)
+
+    for at in offsets:
+        with pytest.raises(PurchaseRefused, match="purchase_late_case_proof_unproven"):
+            close_late_case(factory, config, with_close_date(at, today + timedelta(days=1)), PRINCIPAL)
+    assert cases_for(factory, original) == [case]
+    result = close_late_case(factory, config, with_close_date(offsets[0], today), PRINCIPAL)
+    assert result.case_id == case.case_id and cases_for(factory, original) == []
 
 
 async def test_closure_command_replay_and_reads_straddling_the_commit(

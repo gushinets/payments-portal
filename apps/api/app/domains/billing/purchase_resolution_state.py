@@ -23,7 +23,7 @@ from app.domains.billing.reconciliation_contracts import RECONCILIATION_READ_SCH
 from app.domains.billing.reconciliation_evidence import SUBSCRIPTION_POINT_SCHEMA, retained_subscription_point
 from app.domains.identity.services.auth import as_utc
 from app.domains.purchases import service
-from app.domains.purchases.contracts import PREPARATION_INCIDENT, PurchaseRefused
+from app.domains.purchases.contracts import PreparationIncident, PurchaseRefused
 from app.infrastructure.persistence.billing_maintenance import lock_maintenance_customer
 from app.infrastructure.queries import billing_operator, billing_reconciliation, billing_work, purchases
 from app.infrastructure.queries.billing_customers import customer_operation
@@ -155,7 +155,7 @@ def _operation(
         if work and work.active_recovery_deadline_at
         else None,
         last_failure_code=code
-        if isinstance(code, str) and code in {"lbx_create_not_sent", PREPARATION_INCIDENT}
+        if isinstance(code, str) and (code == "lbx_create_not_sent" or code in PreparationIncident)
         else None,
     )
 

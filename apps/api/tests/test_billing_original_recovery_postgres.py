@@ -15,11 +15,13 @@ from sqlalchemy.orm import Session, sessionmaker
 from starlette.concurrency import run_in_threadpool
 
 from app.composition.billing import bootstrap_account
+from app.composition.purchase_late_objects import LateAgreementRead
 from app.composition.purchases import advance_purchase, recover_financial
 from app.composition import purchase_recovery
-from app.composition.sources import source_resources
-from app.domains.billing.contracts import BillingRefused
+from app.composition.sources import SourceResources, source_resources
+from app.domains.billing.contracts import BillingRefused, CustomerOpen
 from app.domains.purchases import financial, service
+from app.domains.purchases.contracts import Purchase
 from app.infrastructure.preflight import PreflightBudget
 from app.infrastructure.queries.billing_customers import recovery_work
 from app.integrations.lbx.errors import LbxUnavailable
@@ -32,6 +34,7 @@ from app.models import (
     ManualReviewCase,
 )
 from apps.api.tests.support.any709_step1 import step1_settings
+from apps.api.tests.support.any709_step3 import PurchaseTransport
 from apps.api.tests.test_billing_background_recovery_postgres import background_scenario as background_scenario
 from apps.api.tests.test_any709_step3_postgres import TOKEN, accept, setup_purchase
 
@@ -105,6 +108,33 @@ async def test_original_terminal_recovery_binds_history_without_another_financia
             row = db.get(ExternalCreateOperation, operation.id)
             assert (row.unknown_since, row.unknown_recovery_deadline_at, row.recovery_hint_document) == history
             assert db.scalar(select(func.count()).select_from(ManualReviewCase)) == 0
+
+
+async def test_original_agreement_history_uses_the_point_get_timestamp(
+    background_scenario: tuple[PurchaseTransport, SourceResources, Purchase],
+    postgres_session_factory: sessionmaker[Session],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    transport, sources, purchase = background_scenario
+    factory, configuration = postgres_session_factory, step1_settings()
+    transport.fail_create = "/agreements"
+    await advance_purchase(sources, configuration, factory=factory, token=TOKEN, purchase_id=purchase.id)
+    observed_at: list[datetime | None] = []
+    retain_late = purchase_recovery.retain_open_late_agreement
+
+    async def observe_read(
+        factory: sessionmaker[Session], customer: CustomerOpen, read: LateAgreementRead, **kwargs: Any
+    ) -> None:
+        observed_at.append(read.point_at)
+        await retain_late(factory, customer, read, **kwargs)
+
+    monkeypatch.setattr(purchase_recovery, "retain_open_late_agreement", observe_read)
+    recovered = await recover_financial(
+        sources, configuration, factory=factory, user_id=purchase.user_id, purchase_id=purchase.id
+    )
+    agreement = next(op for op in recovered.operations if op.kind == Kind.AGREEMENT)
+    assert agreement.bound_id == "456" and agreement.point_history is not None
+    assert observed_at == [agreement.point_history.latest.point_read_at]
 
 
 @pytest.mark.parametrize("failure", ["tariff", "binding"])

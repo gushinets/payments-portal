@@ -4,9 +4,10 @@ import json
 import copy
 import subprocess
 import sys
-from datetime import UTC, date, datetime, timedelta
+from datetime import UTC, date, datetime, timedelta, timezone
 from pathlib import Path
 from uuid import uuid4
+from zoneinfo import ZoneInfo
 
 import httpx
 import pytest
@@ -18,9 +19,11 @@ from sqlalchemy.orm import Session, sessionmaker
 from starlette.concurrency import run_in_threadpool
 
 from app.cli import billing_purchases
+from app.composition import billing_background as billing_background_jobs
 from app.composition import purchase_resolution
 from app.composition.backend_consumers import initialize_backend_consumers
 from app.composition.mapping_operator import resolve_operator_principal
+from app.composition.purchase_recovery import recover_financial
 from app.composition.purchases import advance_purchase
 from app.composition.reconciliation import reconcile_subscription
 from app.domains.billing import background_recovery, work
@@ -39,11 +42,13 @@ from app.domains.billing.reconciliation_evidence import retain_canonical_point
 from app.domains.billing.work_contracts import WorkLane
 from app.domains.purchases import financial, service
 from app.domains.purchases import router as purchase_routes
-from app.domains.purchases.contracts import Purchase, PurchaseInventoryIncomplete, PurchaseRefused
+from app.domains.purchases.contracts import PreparationIncident, Purchase, PurchaseInventoryIncomplete, PurchaseRefused
+from app.infrastructure.preflight import PreflightBudget
 from app.infrastructure.queries import billing_background, billing_work
 from app.http.dependencies import get_session_factory
 from app.integrations.lbx.errors import LbxUnavailable
-from app.integrations.lbx.financial import NewAgreement
+from app.integrations.lbx.financial import Agreement, NewAgreement
+from app.jobs.billing import BillingWorker
 from app.models import (
     AccessInvalidationOutbox,
     BillingProductAccessScope,
@@ -52,6 +57,7 @@ from app.models import (
     BillingWorkKind as Work,
     BillingWorkState,
     ExternalBillingCustomer,
+    ExternalCreateOperation,
     ExternalCreateOperationKind as Kind,
     ExternalCreateOperationState as State,
     ExternalSubscription,
@@ -61,7 +67,7 @@ from app.models import (
     PurchasedAllowance,
 )
 from apps.api.tests.support.any709_step1 import step1_settings
-from apps.api.tests.factories.original_operation import original_proof
+from apps.api.tests.factories.original_operation import financial_claim_clock, original_proof
 from apps.api.tests.support.any709_step3 import PurchaseTransport
 from apps.api.tests.support.backend_consumers import backend_consumer
 from apps.api.tests.support.postgres import alembic_test_config
@@ -70,6 +76,7 @@ from apps.api.tests.test_any709_step3_postgres import TOKEN, accept
 from apps.api.tests.test_billing_background_recovery_postgres import (
     anyio_backend as anyio_backend,
     background_scenario as background_scenario,
+    job,
     original,
     synthetic_prepare,
 )
@@ -179,6 +186,128 @@ def never_sent_after_attempt(factory: sessionmaker[Session], purchase: Purchase)
     )
     financial.proven_not_sent(factory, purchase, claimed)
     return service.read_purchase(factory, purchase.user_id, purchase.id)
+
+
+@pytest.mark.parametrize("expired", [False, True], ids=["before_deadline", "after_deadline"])
+async def test_resolution_accepts_a_closed_agreement_bound_by_recovery(
+    background_scenario: tuple,
+    postgres_session_factory: sessionmaker[Session],
+    monkeypatch: pytest.MonkeyPatch,
+    expired: bool,
+) -> None:
+    transport, sources, purchase = background_scenario
+    factory, config = postgres_session_factory, step1_settings()
+    if expired:
+        financial_claim_clock(monkeypatch, lambda: financial.utc_now())
+        monkeypatch.setattr(financial, "utc_now", lambda: datetime.now(UTC) - timedelta(hours=3))
+        monkeypatch.setattr(billing_background_jobs, "report_billing_recovery_exhausted", lambda notice: True)
+    transport.fail_create = "/agreements"
+    uncertain = await advance_purchase(sources, config, factory=factory, token=TOKEN, purchase_id=purchase.id)
+    if expired:
+        worker = BillingWorker(config, factory, sources.require_lbx())
+        try:
+            for _ in range(3):
+                if job(factory, background_recovery.DEADLINE, uncertain.operations[0].id).work_state == "completed":
+                    break
+                assert await worker.tick(WorkLane.LOCAL)
+        finally:
+            await worker.aclose()
+        assert service.read_purchase(factory, purchase.user_id, purchase.id).state == Intent.MANUAL_REVIEW
+
+    transport.agreements[0]["close_date"] = "2026-10-28"
+    recovered = await recover_financial(
+        sources, config, factory=factory, user_id=purchase.user_id, purchase_id=purchase.id
+    )
+    agreement, subscription = recovered.operations
+    assert recovered.held and recovered.state == (Intent.PREPARING if expired else Intent.AWAITING_EXTERNAL_RESULT)
+    assert agreement.state == State.BOUND and agreement.agreement_closed and subscription.state == State.PENDING
+    request = request_for(factory, recovered, transport, agreement=True, sub=False)
+    result = purchase_resolution.resolve_purchase(factory, config, request, PRINCIPAL)
+    assert result.state == Intent.RESOLVED_EXTERNAL_TERMINAL
+    assert not service.read_purchase(factory, purchase.user_id, purchase.id).held
+    assert purchase_resolution.resolve_purchase(factory, config, request, PRINCIPAL) == result
+    assert transport.creates("/agreements") == 1 and transport.creates("/subscriptions") == 0
+
+
+@pytest.mark.parametrize("outcome", ["resolve", "reopen", "stale"])
+async def test_closed_bound_agreement_interrupts_first_subscription_without_retiring_it(
+    background_scenario: tuple,
+    postgres_session_factory: sessionmaker[Session],
+    monkeypatch: pytest.MonkeyPatch,
+    outcome: str,
+) -> None:
+    transport, sources, purchase = background_scenario
+    factory, config = postgres_session_factory, step1_settings()
+    transport.fail_create = "/agreements"
+    await advance_purchase(sources, config, factory=factory, token=TOKEN, purchase_id=purchase.id)
+    recovered = await recover_financial(
+        sources, config, factory=factory, user_id=purchase.user_id, purchase_id=purchase.id
+    )
+    agreement, subscription = recovered.operations
+    assert recovered.held and recovered.state == Intent.PREPARING
+    assert agreement.state == State.BOUND and not agreement.agreement_closed and subscription.state == State.PENDING
+
+    transport.agreements[0]["close_date"] = "2026-10-28"
+    if outcome == "stale":
+        client = sources.require_lbx()
+        get_agreement = client.get_agreement
+
+        async def after_agreement_version_changed(*, agreement_id: int, budget: PreflightBudget) -> Agreement:
+            point = await get_agreement(agreement_id=agreement_id, budget=budget)
+            with factory() as db:
+                db.get(ExternalCreateOperation, agreement.id).send_fence = uuid4()
+                db.commit()
+            return point
+
+        monkeypatch.setattr(client, "get_agreement", after_agreement_version_changed)
+    blocked = await advance_purchase(sources, config, factory=factory, token=TOKEN, purchase_id=purchase.id)
+    assert blocked.held and not blocked.operations[0].agreement_closed
+    assert blocked.operations[1].state == State.PENDING
+    assert transport.creates("/agreements") == 1 and transport.creates("/subscriptions") == 0
+    incident = inspect_evidence(factory, config, purchase.user_id, purchase.id)["terminal_resolution"]["operations"][1]
+    if outcome == "stale":
+        assert blocked.operations[0].fence != agreement.fence
+        assert incident["last_failure_code"] is None
+        return
+    assert incident["last_failure_code"] == PreparationIncident.AGREEMENT_CLOSED
+    if outcome == "reopen":
+        transport.agreements[0]["close_date"] = None
+        continued = await advance_purchase(sources, config, factory=factory, token=TOKEN, purchase_id=purchase.id)
+        assert continued.held and continued.state == Intent.LINKED
+        assert transport.creates("/agreements") == transport.creates("/subscriptions") == 1
+    else:
+        request = request_for(factory, blocked, transport, agreement=True, sub=False)
+        result = purchase_resolution.resolve_purchase(factory, config, request, PRINCIPAL)
+        assert result.state == Intent.RESOLVED_EXTERNAL_TERMINAL
+        assert not service.read_purchase(factory, purchase.user_id, purchase.id).held
+        assert transport.creates("/subscriptions") == 0
+
+
+async def test_resolution_checks_agreement_close_date_in_one_calendar(
+    background_scenario: tuple, postgres_session_factory: sessionmaker[Session]
+) -> None:
+    transport, sources, purchase = background_scenario
+    factory, config = postgres_session_factory, step1_settings()
+    transport.fail_create = "/agreements"
+    uncertain = await advance_purchase(sources, config, factory=factory, token=TOKEN, purchase_id=purchase.id)
+    request = request_for(factory, uncertain, transport, agreement=True, sub=False)
+    point = request.evidence.agreement.point_read_at
+    today = point.astimezone(ZoneInfo("Europe/Moscow")).date()
+    offsets = (point.astimezone(timezone(timedelta(hours=-12))), point.astimezone(timezone(timedelta(hours=14))))
+
+    def with_close_date(at: datetime, value: date) -> PurchaseResolutionRequest:
+        packet = request.model_dump(mode="json")
+        packet["evidence"]["agreement"].update(point_read_at=at.isoformat(), close_date=value.isoformat())
+        return PurchaseResolutionRequest.model_validate(packet)
+
+    for at in offsets:
+        with pytest.raises(PurchaseRefused, match="purchase_resolution_proof_unproven"):
+            purchase_resolution.resolve_purchase(
+                factory, config, with_close_date(at, today + timedelta(days=1)), PRINCIPAL
+            )
+    assert service.read_purchase(factory, purchase.user_id, purchase.id).held
+    result = purchase_resolution.resolve_purchase(factory, config, with_close_date(offsets[0], today), PRINCIPAL)
+    assert result.state == Intent.RESOLVED_EXTERNAL_TERMINAL
 
 
 @pytest.mark.parametrize("mode", ["neither", "agreement", "both"])

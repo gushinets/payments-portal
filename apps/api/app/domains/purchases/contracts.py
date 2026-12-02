@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass, field, replace
 from datetime import date, datetime
+from enum import StrEnum
 from typing import Literal
 from uuid import UUID
 
@@ -50,14 +51,16 @@ class PurchaseRefused(BillingRefused):
     pass
 
 
-PREPARATION_INCIDENT = "purchase_inventory_incomplete"
+class PreparationIncident(StrEnum):
+    INVENTORY_INCOMPLETE = "purchase_inventory_incomplete"
+    AGREEMENT_CLOSED = "purchase_agreement_closed_before_subscription"
 
 
 class PurchaseInventoryIncomplete(PurchaseRefused):
     """Absence of complete inventory proof permits a later read, never a send."""
 
     def __init__(self) -> None:
-        super().__init__(PREPARATION_INCIDENT, 409)
+        super().__init__(PreparationIncident.INVENTORY_INCOMPLETE, 409)
 
 
 class LegalSelection(BaseModel):

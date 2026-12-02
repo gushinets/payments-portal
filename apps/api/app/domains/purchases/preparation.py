@@ -13,7 +13,7 @@ from app.infrastructure.persistence.billing_work import ensure_recovery
 from app.infrastructure.queries.billing_customers import recovery_work
 from app.infrastructure.queries.billing_reconciliation import database_now
 from app.infrastructure.queries.billing_reconciliation import scope as access_scope
-from app.domains.purchases.contracts import PREPARATION_INCIDENT, PreparedSubscriptionObservation, PurchaseRefused
+from app.domains.purchases.contracts import PreparationIncident, PreparedSubscriptionObservation, PurchaseRefused
 from app.models import (
     BillingProductAccessScope,
     BillingStateObservation,
@@ -30,7 +30,7 @@ from app.models import (
 )
 
 
-def record_preparation_incident(db: Session, operation: ExternalCreateOperation) -> None:
+def record_preparation_incident(db: Session, operation: ExternalCreateOperation, incident: PreparationIncident) -> None:
     if operation.operation_state != State.PENDING or operation.unknown_since is not None:
         return
     work = recovery_work(db, operation.create_operation_id)
@@ -39,7 +39,7 @@ def record_preparation_incident(db: Session, operation: ExternalCreateOperation)
         work = recovery_work(db, operation.create_operation_id)
         assert work is not None
         work.work_state = BillingWorkState.DONE
-    work.payload_document = {**work.payload_document, "last_failure": {"code": PREPARATION_INCIDENT}}
+    work.payload_document = {**work.payload_document, "last_failure": {"code": incident.value}}
 
 
 def record_first_binding(

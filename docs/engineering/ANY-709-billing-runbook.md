@@ -589,7 +589,15 @@ independent of purchase lifecycle.
 
 1. Use `inspect` above for the owned purchase UUID. When applicable, attempt
    `recover` first. A uniquely proven payable original can continue on its
-   accepted terms. If a completed purchase later has an exact live old object,
+   accepted terms. Recovery can also bind the closed original agreement as
+   history while leaving the purchase held. If an already bound agreement is
+   later found closed during the first subscription preflight, Portal retains
+   `purchase_agreement_closed_before_subscription` in the subscription
+   operation's inspection evidence and stops before CREATE. A subsequent fresh open
+   read can still allow normal preparation in that second scenario. Either
+   interruption can qualify for local resolution with fresh terminal proof
+   for the agreement and durable proof that the subscription was never sent.
+   If a completed purchase later has an exact live old object,
    bounded GET recovery by its original purchase ID or ordinary inventory can
    retain a blocking case. `inspect` includes open `late_cases` for the selected
    product, including cases owned by an earlier purchase. Use the case's own
@@ -604,8 +612,11 @@ independent of purchase lifecycle.
    Include running work or leases on shared customer work and other purchases
    of that customer. Wait for a clean drain. The command independently checks
    the locks, work and leases using DB time and refuses busy or stale state.
-3. Record the maintenance drain cutoff. Collect the exact authoritative point
-   GET and fresh written LBX confirmation outside the CLI, after the drain.
+3. Record the maintenance drain cutoff. Use durable local evidence for each
+   `not_sent` operation. If both operations are `not_sent`, proceed to step 4.
+   For each `external_terminal` outcome or to close a late-object case, collect
+   the exact authoritative point GET and fresh written LBX confirmation outside
+   the CLI, after the drain.
    For an agreement require irreversible closure. For a subscription require
    definitive termination with no future reactivation or billing. Capture aware
    completion and confirmation times, stable references, and the normalized
@@ -614,6 +625,12 @@ independent of purchase lifecycle.
    include bounded unique-original discovery as required by the evidence
    contract. A scheduled close date, an `ENDED` value alone, a 404, list omission
    or an expired deadline cannot establish terminal proof.
+   Both local commands compare the agreement's date-only `close_date` with
+   the point read's date in the Portal RU billing calendar (`Europe/Moscow`).
+   Record the actual point completion time with its offset. The date check
+   supplements the required written confirmation of irreversible closure.
+   Confirm the calendar used by LBX for `close_date` as part of production
+   evidence approval.
 4. Build a private JSON file of at most 24 KiB using the
    [purchase](../../apps/api/app/domains/billing/purchase_resolution_contracts.py)
    or [late-case](../../apps/api/app/domains/billing/late_object_contracts.py)
@@ -761,8 +778,8 @@ the selected purchase is unavailable for payment, the cabinet closes its
 payment Widget or cancels its opening. Temporary read failures leave the open
 Widget in place. When an update removes or disables the focused control and
 focus falls back to the document, the cabinet moves it to Retry after a session
-refusal, to the purchase selector after closing payment for an unavailable
-purchase, or to the payment action when the selected purchase becomes payable.
+refusal, to the product link after a confirmed release, to the payment action
+when it becomes available, or to the purchase selector otherwise.
 Retry reloads the cabinet and checks the session before offering billing again.
 A manual status check on the product page can restore continuation once the
 purchase is readable.

@@ -4,11 +4,13 @@ from uuid import UUID, uuid4
 
 from sqlalchemy.orm import Session
 
+from app.domains.billing.contracts import CustomerOpen
 from app.domains.billing.customers import lock_customer
 from app.domains.billing.customer_reviews import customer_admission_reviews
 from app.domains.catalog.publication import SessionFactory
 from app.domains.purchases import service
-from app.domains.purchases.contracts import Purchase
+from app.domains.purchases.contracts import PreparationIncident, Purchase
+from app.domains.purchases.financial_points import lock_original_customer
 from app.domains.purchases.inventory_contracts import InventoryResult, InventoryStale
 from app.domains.purchases.preparation import record_preparation_incident
 from app.infrastructure.queries import purchases as queries
@@ -72,6 +74,18 @@ def invalidate_unsent(db: Session, purchase: Purchase) -> bool:
     return changed
 
 
+def record_closed_agreement_incident(factory: SessionFactory, purchase: Purchase, customer: CustomerOpen) -> None:
+    """Retain a pre-send interruption while the point read's bindings are current."""
+    with factory() as db:
+        row = service._locked(db, purchase)
+        _, subscription = queries.operations(db, purchase.id, lock=True)
+        if not same_purchase(service._snapshot(db, row), purchase):
+            return
+        lock_original_customer(db, row, purchase, customer)
+        record_preparation_incident(db, subscription, PreparationIncident.AGREEMENT_CLOSED)
+        db.commit()
+
+
 def block_admission(
     factory: SessionFactory, result: InventoryResult, purchase: Purchase, *, record_incident_for: UUID | None = None
 ) -> None:
@@ -90,5 +104,5 @@ def block_admission(
                 for op in queries.operations(db, purchase.id, lock=True)
                 if op.create_operation_id == record_incident_for
             )
-            record_preparation_incident(db, operation)
+            record_preparation_incident(db, operation, PreparationIncident.INVENTORY_INCOMPLETE)
         db.commit()
