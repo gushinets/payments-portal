@@ -1747,9 +1747,9 @@ async def test_late_case_requires_the_exact_agreement_response_id(
         assert grants == ({"brief_decoder"} if agreement_id == 456 else set())
 
 
-@pytest.mark.parametrize("response_agreement_id", [457, 902], ids=["exact-id", "wrong-id"])
+@pytest.mark.parametrize("response_agreement_id", [457, 902], ids=["matching-body-id", "different-body-id"])
 @pytest.mark.parametrize("closed", [False, True], ids=["open-agreement", "closed-agreement"])
-async def test_early_inventory_requires_exact_agreement_id_before_retaining_or_applying_status(
+async def test_inventory_reconciles_bound_agreement_by_the_point_url(
     background_scenario: tuple,
     postgres_session_factory: sessionmaker[Session],
     monkeypatch: pytest.MonkeyPatch,
@@ -1791,31 +1791,22 @@ async def test_early_inventory_requires_exact_agreement_id_before_retaining_or_a
     assert returned_ids and set(returned_ids) == {response_agreement_id}
     assert any(request.url.path.endswith("/agreements/457") for request in transport.requests)
     assert cases_for(factory, original) == []
-    exact = response_agreement_id == 457
-    terminal = exact and closed
     updated = service.read_purchase(factory, sibling.user_id, sibling.id)
+    assert updated.state == Intent.LINKED
+    history = updated.operations[0].point_history
+    if closed:
+        assert history == history_before
+    else:
+        assert history is not None and history.conflict is None
+        assert history.latest.provider_object_id == "457"
+        assert history.latest.point_read_at >= cutoff
+
     with factory() as db:
         sub = db.get(ExternalSubscription, scenario.subscription_id)
         scope = db.scalar(scope_query)
         assert (sub.external_agreement_id, sub.external_subscription_id) == ("457", "568")
         assert (sub.lifecycle_status, scope.primary_subscription_id, scope.primary_retired_at is not None) == (
-            ("ended", None, True) if terminal else ("active", scenario.subscription_id, False)
+            ("ended", None, True) if closed else ("active", scenario.subscription_id, False)
         )
-        observations = db.scalars(
-            select(BillingStateObservation).where(
-                BillingStateObservation.subscription_id == scenario.subscription_id,
-                BillingStateObservation.observation_kind == BillingStateObservationKind.AUTHORITATIVE_SUBSCRIPTION_READ,
-                BillingStateObservation.observed_at >= cutoff,
-            )
-        ).all()
-    assert observations
-    if not exact:
-        assert updated.operations[0].point_history == history_before
-        assert updated.state == Intent.MANUAL_REVIEW
-        for observation in observations:
-            assert observation.result_classification == "subscription_identity_conflict"
-            evidence = observation.evidence_document
-            assert evidence["point_fact"] is None
-            assert "agreement" not in evidence["reads"] and "agreement_close_date" not in evidence["calendar"]
     grants = {grant["product_id"] for grant in effective(factory)[1]["grants"]}
-    assert grants == ({product} if exact and not closed else set())
+    assert grants == (set() if closed else {product})

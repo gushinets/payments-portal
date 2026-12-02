@@ -276,17 +276,14 @@ async def read_subscription_proof(
         reads.append("customer")
     except (LbxError, PreflightDeadlineExceeded) as error:
         failures.append("customer:" + error.code)
-    agreement_id = int(subject.agreement_id)
+    # The authenticated point URL selects the agreement (ADR 0005).
     try:
-        returned_agreement = await timely_point(
-            lambda: client.get_agreement(agreement_id=agreement_id, budget=budget), budget
+        agreement = await timely_point(
+            lambda: client.get_agreement(agreement_id=int(subject.agreement_id), budget=budget), budget
         )
-        if returned_agreement.agreement_id != agreement_id:
-            raise LbxScopeMismatch()
     except (LbxError, PreflightDeadlineExceeded) as error:
         failures.append("agreement:" + error.code)
     else:
-        agreement = returned_agreement
         reads.append("agreement")
         if retain_point is not None and user is not None and user.outer_id == subject.customer.outer_key:
             original = next(op for op in subject.purchase.operations if op.kind == Kind.AGREEMENT)
