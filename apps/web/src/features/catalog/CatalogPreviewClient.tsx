@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useState } from "react";
+import { useEffect, useState, type ReactNode } from "react";
 import { useTranslations } from "next-intl";
 
 import type { CatalogProductResponse, SessionUserResponse } from "@/generated/api-contracts/types.gen";
@@ -88,12 +88,14 @@ export function CatalogPreviewClient({
   headingLevel = 2,
   accountStatuses,
   billingUser,
-  onOfferAvailability
+  onOfferAvailability,
+  notFoundFallback
 }: {
   productId?: string;
   headingLevel?: 2 | 3;
   billingUser?: SessionUserResponse;
   onOfferAvailability?: (available: boolean) => void;
+  notFoundFallback?: ReactNode;
   accountStatuses?: {
     [slot in "access" | "usage"]: { label: string; description: string };
   };
@@ -138,7 +140,7 @@ export function CatalogPreviewClient({
     case PreviewKind.Loading:
       return <p role="status">{t("loading")}</p>;
     case PreviewKind.NotFound:
-      return <p role="status">{t("notFound")}</p>;
+      return notFoundFallback ?? <p role="status">{t("notFound")}</p>;
     case PreviewKind.Failed:
       return (
         <div role="status">

@@ -208,6 +208,9 @@ are excluded. Local acceptance changes no commercial flags or deployed configura
   Focused paired local acceptance and the PR correction scenarios passed; the
   broader matrix and remote/live acceptance remain ANY-767 work. Kernel product-to-product handoff is not Portal
   login handoff; common product IDs do not imply common origins or sessions.
+- **Paid-start refusal (ANY-934):** Kernel sends the selected product and the
+  `from=paid-start-denied` marker. Portal owns the destination and purchase
+  availability UI described in the [Portal routes](../product/ru-mvp.md#current-routes).
 - **Commercial meaning:** Kernel product configs and guest quotas do not
   approve a paid registry. `proposal_ai.test_generations` is TEST-ONLY. Live
   source reads gate publication/new purchase; subscription trust and bounded

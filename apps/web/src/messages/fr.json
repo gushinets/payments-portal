@@ -115,6 +115,7 @@
     }
   },
   "Account": {
+    "purchaseUnavailable": "Ce produit n’est pas disponible à l’achat. Si vous l’avez déjà payé, vérifiez votre accès dans la rubrique « Mes produits ».",
     "loading": "Chargement du compte...",
     "badge": "Compte",
     "eyebrow": "Compte",

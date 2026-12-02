@@ -63,6 +63,14 @@ confirmation through the separate Region Resolver remains planned.
 | `/ru/cookies` | Cookie policy |
 | `/ru/security` | Information security policy |
 
+After a definitive `403 paid_access_denied`, the product link in Kernel opens the
+selected product with `?from=paid-start-denied`. If the catalog returns
+`404 catalog_product_not_found`, Portal opens `/[locale]/account?purchaseUnavailable=1`
+with a purchase-unavailable notice and guidance to check **My products**. A
+visible product stays on its card. An active offer enables the usual purchase
+entry, and a temporary catalog error offers Retry on the card. The query
+parameters control presentation only.
+
 `/` is the existing Accept-Language negotiation entry; explicit locale-prefixed
 URLs remain authoritative. Other unprefixed application paths are not
 implicitly localized. Legal paths have no invented locale alternates.
