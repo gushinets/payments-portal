@@ -6,6 +6,7 @@ import json
 import subprocess
 from datetime import date, datetime, timedelta, timezone
 from pathlib import Path
+from time import monotonic
 from uuid import UUID
 from zoneinfo import ZoneInfo
 
@@ -18,10 +19,10 @@ from sqlalchemy.orm import Session, sessionmaker
 from starlette.concurrency import run_in_threadpool
 
 from app.cli import billing_purchases
-from app.composition import late_case_closure, purchase_late_objects, reconciliation
+from app.composition import late_case_closure, purchase_inventory_history, reconciliation
 from app.composition.billing_operator import resolve_review
 from app.composition.late_case_closure import close_late_case
-from app.composition.purchases import advance_purchase
+from app.composition.purchases import advance_purchase, confirm_purchase, review_purchase
 from app.core import database
 from app.core.settings import Settings
 from app.domains.billing.contracts import BillingRefused
@@ -993,7 +994,7 @@ async def test_inventory_retains_open_agreement_when_subscription_point_time_is_
         return read
 
     with monkeypatch.context() as patch:
-        patch.setattr(purchase_late_objects, "start_late_read", start_before_clock_step)
+        patch.setattr(purchase_inventory_history, "start_late_read", start_before_clock_step)
         result = await inventory(sources, factory, replacement)
 
     assert not result.complete
@@ -1511,6 +1512,164 @@ async def test_operator_selection_uses_latest_proof_under_its_lease(
     assert cases_for(factory, original) == []
     grants = {grant["product_id"] for grant in effective(factory)[1]["grants"]}
     assert grants == (set() if ended else {"brief_decoder"})
+
+
+@pytest.mark.parametrize("historical_tariff", [701, 999], ids=["shared-tariff", "distinct-tariff"])
+async def test_slow_retired_subscription_does_not_block_another_products_first_grant(
+    background_scenario: tuple,
+    postgres_session_factory: sessionmaker[Session],
+    monkeypatch: pytest.MonkeyPatch,
+    historical_tariff: int,
+) -> None:
+    factory = postgres_session_factory
+    original, _, scenario = terminal_with_active_sibling(background_scenario, factory)
+    old_subscription = scenario.transport.subscriptions[0]
+    old_subscription["tariff_id"] = historical_tariff
+    client = scenario.sources.require_lbx()
+    get_subscription = client.get_subscription
+    historical_reads = 0
+
+    async def stall() -> Subscription:
+        await anyio.sleep_forever()
+        raise AssertionError("The deadline must cancel the stalled source read")
+
+    async def read_subscription(*, subscription_id: int, budget: PreflightBudget) -> Subscription:
+        nonlocal historical_reads
+        if subscription_id != old_subscription["subscription_id"]:
+            return await get_subscription(subscription_id=subscription_id, budget=budget)
+        historical_reads += 1
+        budget.limit_deadline(monotonic() + 0.05, max_cleanup_seconds=0.01)
+        return await budget.run(stall)
+
+    monkeypatch.setattr(client, "get_subscription", read_subscription)
+    scenario.transport.requests.clear()
+    assert effective(factory)[1]["grants"] == []
+
+    await run_inventory(scenario)
+
+    assert historical_reads == 1
+    assert sum(request.url.path.endswith("/subscriptions") for request in scenario.transport.requests) == 2
+    assert cases_for(factory, original) == []
+    assert {grant["product_id"] for grant in effective(factory)[1]["grants"]} == {"brief_decoder"}
+
+
+@pytest.mark.parametrize("failure_at", ["repeat-list", "ordinary-candidate"])
+async def test_late_history_survives_incomplete_inventory_and_blocks_replacement_after_omission(
+    background_scenario: tuple,
+    postgres_session_factory: sessionmaker[Session],
+    monkeypatch: pytest.MonkeyPatch,
+    failure_at: str,
+) -> None:
+    factory = postgres_session_factory
+    transport, sources, original = background_scenario
+    config = step1_settings()
+    original = synthetic_prepare(factory, transport, original, uncertain=False)
+    resolve_terminal_fixture(factory, config, original, transport)
+    replacement = await accept(sources, factory, key=f"late-after-{failure_at}")
+    old_subscription = transport.subscriptions[0]
+    old_id = old_subscription["subscription_id"]
+    old_subscription["state"] = 2
+    transport.agreements[0]["close_date"] = None
+    if failure_at == "ordinary-candidate":
+        sibling = historical_link(factory, replacement, transport, "brief_decoder", 1)
+        assert sibling.accepted.selection.tariff_id == replacement.accepted.selection.tariff_id
+        transport.agreements.append(
+            {**transport.agreements[0], "agreement_id": 901, "agreement_number": "ordinary-candidate"}
+        )
+        transport.subscriptions.append({**old_subscription, "subscription_id": 990, "agreement_id": 901, "state": 1})
+
+    client = sources.require_lbx()
+    discover = client.discover_subscriptions
+    list_reads = 0
+
+    async def list_during_failure_and_retry(**kwargs: object) -> tuple[Subscription, ...]:
+        nonlocal list_reads
+        list_reads += 1
+        if failure_at == "repeat-list" and list_reads == 2:
+            raise LbxUnavailable()
+        rows = await discover(**kwargs)
+        if list_reads == 1:
+            return tuple(row.model_copy(update={"state": 3}) if row.subscription_id == old_id else row for row in rows)
+        return tuple(row for row in rows if row.subscription_id not in {old_id, 990})
+
+    monkeypatch.setattr(client, "discover_subscriptions", list_during_failure_and_retry)
+    result = await inventory(sources, factory, replacement)
+    failed_scan_list_reads = 2 if failure_at == "repeat-list" else 1
+    assert list_reads == failed_scan_list_reads and not result.complete
+    assert any(
+        case.evidence.point.kind == Kind.SUBSCRIPTION and case.evidence.point.provider_object_id == str(old_id)
+        for case in cases_for(factory, original)
+    )
+
+    transport.requests.clear()
+    with pytest.raises(PurchaseRefused, match="purchase_late_object_review_required"):
+        await advance_purchase(sources, config, factory=factory, token=TOKEN, purchase_id=replacement.id)
+    assert list_reads > failed_scan_list_reads
+    assert (transport.creates("/agreements"), transport.creates("/subscriptions")) == (0, 0)
+
+
+async def test_reactivation_on_repeat_list_blocks_replacement_after_omission(
+    background_scenario: tuple,
+    postgres_session_factory: sessionmaker[Session],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    factory = postgres_session_factory
+    transport, sources, original_other = background_scenario
+    config = step1_settings()
+    original_other = synthetic_prepare(factory, transport, original_other, uncertain=False)
+    original = historical_link(factory, original_other, transport, "brief_decoder", 1)
+    resolve_terminal_fixture(factory, config, original_other, transport)
+    resolve_terminal_fixture(factory, config, original, transport)
+    serve_replacement_tariff(transport, monkeypatch)
+    other = await accept(sources, factory, key="other-product-with-late-history")
+    link, offer, documents, terms = await review_purchase(
+        sources, config, factory=factory, token=TOKEN, product_id="brief_decoder"
+    )
+    meaning = original.accepted.meaning.model_copy(
+        update={"revision_id": link.mapping_revision_id, "expected_fingerprint": offer.fingerprint}
+    )
+    replacement = await confirm_purchase(
+        sources, config, factory=factory, token=TOKEN, key="replacement-after-reactivation", meaning=meaning
+    )
+    assert terms is None and documents == original.accepted.documents
+    old_subscription = transport.subscriptions[1]
+    old_id = old_subscription["subscription_id"]
+    old_subscription["state"] = 2
+    transport.agreements[1]["close_date"] = None
+    client = sources.require_lbx()
+    discover = client.discover_subscriptions
+    observed_states: list[int] = []
+
+    async def stale_then_live_then_omitted(**kwargs: object) -> tuple[Subscription, ...]:
+        rows = await discover(**kwargs)
+        if kwargs.get("agreement_id") is not None:
+            return rows
+        if len(observed_states) == 2:
+            return tuple(row for row in rows if row.subscription_id != old_id)
+        (old_row,) = (row for row in rows if row.subscription_id == old_id)
+        state = 3 if not observed_states else old_row.state
+        assert state is not None
+        observed_states.append(state)
+        return tuple(row.model_copy(update={"state": state}) if row.subscription_id == old_id else row for row in rows)
+
+    monkeypatch.setattr(client, "discover_subscriptions", stale_then_live_then_omitted)
+    transport.requests.clear()
+    completed_other = await advance_purchase(sources, config, factory=factory, token=TOKEN, purchase_id=other.id)
+    assert completed_other.state == Intent.LINKED
+    assert observed_states == [3, 2]
+    assert (transport.creates("/agreements"), transport.creates("/subscriptions")) == (1, 1)
+    exact_read = any(request.url.path.endswith(f"/subscriptions/{old_id}") for request in transport.requests)
+    cases = cases_for(factory, original)
+
+    transport.requests.clear()
+    with pytest.raises(PurchaseRefused, match="purchase_late_object_review_required"):
+        await advance_purchase(sources, config, factory=factory, token=TOKEN, purchase_id=replacement.id)
+    assert (transport.creates("/agreements"), transport.creates("/subscriptions")) == (0, 0)
+    assert exact_read and cases_for(factory, original) == cases
+    assert any(
+        case.evidence.point.kind == Kind.SUBSCRIPTION and case.evidence.point.provider_object_id == str(old_id)
+        for case in cases
+    )
 
 
 @pytest.mark.parametrize("listed_agreement", [456, 458, 902], ids=["retired", "held-sibling", "unknown"])
