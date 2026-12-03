@@ -14,7 +14,9 @@ import tempfile
 import time
 from pathlib import Path
 from types import FrameType
-from typing import BinaryIO
+from typing import BinaryIO, NotRequired, TypedDict, TypeVar
+
+from openssl_probe_contract import DatabaseProbeResult, HttpsProbeResult, Manifest, NativeProbeResult, RejectionReason
 
 HERE = Path(__file__).resolve().parent
 PG_IMAGE = "postgres:18.4-alpine3.22@sha256:774521500f4c22761b25a6bdb772a0a3c2e8dd32468210bdad9231c5752ea398"
@@ -25,6 +27,7 @@ PG = "pg.any972.test"
 HTTPS = "https://https.any972.test:8443/health"
 MAX_JSON = 32768
 REPORT_SCHEMA = 2
+ProbeResult = TypeVar("ProbeResult", DatabaseProbeResult, NativeProbeResult, HttpsProbeResult)
 HBA = """local all all trust
 hostssl all all all scram-sha-256
 hostnossl all all all reject
@@ -48,6 +51,19 @@ if uid<=0 or int(s['NoNewPrivs'])!=1 or any(int(s[k],16) for k in ('CapEff','Cap
     raise SystemExit(1)
 print(uid)
 """
+
+
+class FixtureReport(TypedDict):
+    schema_version: int
+    checks: dict[str, str]
+    probes: list[NativeProbeResult]
+    status: NotRequired[str]
+    image_id: NotRequired[str]
+    platform: NotRequired[str]
+    uid: NotRequired[int]
+    cleanup: NotRequired[str]
+    failure_stage: NotRequired[str]
+    reason: NotRequired[str]
 
 
 class Failure(Exception):
@@ -86,7 +102,7 @@ class Fixture:
         self.password = secrets.token_hex(24)
         self.deadline = time.monotonic() + 600
         self.stage = "input"
-        self.report = {"schema_version": REPORT_SCHEMA, "checks": {}, "probes": []}
+        self.report: FixtureReport = {"schema_version": REPORT_SCHEMA, "checks": {}, "probes": []}
         self.started = False
         self.probe = runpy.run_path(str(HERE / "verify-api-openssl.py"))
 
@@ -240,6 +256,7 @@ class Fixture:
             args.extend(mount(self.dir / name, f"{RUN}/{name}"))
         for name in (
             "verify-api-openssl.py",
+            "openssl_probe_contract.py",
             "inspect-api-components.py",
             "verify-api-tls.py",
         ):
@@ -316,6 +333,7 @@ class Fixture:
             "--security-opt",
             "no-new-privileges:true",
             *mount(HERE / "verify-api-openssl.py", PROBE),
+            *mount(HERE / "openssl_probe_contract.py", "/probe/openssl_probe_contract.py"),
             *mount(HERE / "inspect-api-components.py", "/probe/inspect-api-components.py"),
         ]
         for name in ("server.key", "server.pem", "ca.pem"):
@@ -371,7 +389,7 @@ class Fixture:
             if not self.probe["matches_rejection"](logs.decode(errors="replace"), reason):
                 raise Failure("uncorroborated_startup_failure") from None
 
-    def negative(self, reason: str) -> None:
+    def negative(self, reason: RejectionReason) -> None:
         self.stage = reason
         args = (
             self.app_args(ca="untrusted-ca.pem")
@@ -397,12 +415,14 @@ class Fixture:
             self.image,
             ("python", PROBE, "db-rejection", "--reason", reason),
         )
-        payload = self.probe_result(result)
-        if payload.get("status") != "pass" or payload.get("check") != reason:
-            raise Failure("wrong_db_rejection")
+        expected: DatabaseProbeResult = {"status": "pass", "check": reason}
+        self.probe_result(result, expected, "wrong_db_rejection")
         self.passed()
 
-    def probe_result(self, result: subprocess.CompletedProcess[bytes]) -> dict:
+    def probe_result(
+        self, result: subprocess.CompletedProcess[bytes], expected: ProbeResult, mismatch: str
+    ) -> ProbeResult:
+        """Verify a complete typed expectation before passing evidence inward."""
         raw = result.stdout
         try:
             payload = json.loads(raw) if len(raw) <= MAX_JSON else None
@@ -416,7 +436,15 @@ class Fixture:
             raise Failure("probe_failed", code)
         if not isinstance(payload, dict):
             raise Failure("invalid_probe_output")
-        return payload
+        # Compare JSON types as well as values. Python equality treats floats
+        # and booleans as equal to certain integers.
+        try:
+            matches = json.dumps(payload, sort_keys=True) == json.dumps(expected, sort_keys=True)
+        except RecursionError:
+            raise Failure("invalid_probe_output") from None
+        if not matches:
+            raise Failure(mismatch)
+        return expected
 
     def verify(self, manifest: dict) -> None:
         self.stage = "image"
@@ -440,7 +468,7 @@ class Fixture:
         if manifest.get("image_id") != self.image or manifest.get("platform") != platform:
             raise Failure("manifest_image_mismatch", 2)
         try:
-            self.probe["validate_manifest"](manifest, self.image)
+            approved: Manifest = self.probe["validate_manifest"](manifest, self.image)
         except self.probe["ProbeFailure"]:
             raise Failure("invalid_manifest", 2) from None
         self.certificates()
@@ -480,32 +508,30 @@ class Fixture:
                 self.image,
                 ("python", PROBE, "check", "--order", order),
             )
-            data = self.probe_result(result)
-            families = manifest["families"]
-            evidence = {
+            families = approved["families"]
+            expected_native: NativeProbeResult = {
                 "order": order,
                 "status": "pass",
                 "check": "native_tls",
-                "sha256": {name: item["sha256"] for name, item in manifest["roles"].items()},
-                "paths": {name: item["path"] for name, item in manifest["roles"].items()},
+                "sha256": {name: item["sha256"] for name, item in approved["roles"].items()},
+                "paths": {name: item["path"] for name, item in approved["roles"].items()},
                 "versions": {
                     "system_revision": families["system"]["revision"],
                     "wheel_revision": families["wheel"]["revision"],
                     "system_crypto": families["system"]["version"],
                     "wheel_crypto": families["wheel"]["version"],
                     "python_ssl": families["system"]["version"],
-                    "libpq_build": manifest["libpq"]["build"],
-                    "libpq_runtime": manifest["libpq"]["runtime"],
+                    "libpq_build": approved["libpq"]["build"],
+                    "libpq_runtime": approved["libpq"]["runtime"],
                 },
-                "providers": manifest["providers"],
-                "active_providers": manifest["active_providers"],
+                "providers": approved["providers"],
+                "active_providers": approved["active_providers"],
             }
-            if any(data.get(key) != value for key, value in evidence.items()):
-                raise Failure("invalid_native_evidence")
-            self.report["probes"].append(evidence)
+            self.report["probes"].append(self.probe_result(result, expected_native, "invalid_native_evidence"))
             self.passed()
         self.stage = "https_pools"
-        data = self.probe_result(
+        expected_https: HttpsProbeResult = {"status": "passed", "pools": ["kernel", "lbx-source", "lbx-account"]}
+        self.probe_result(
             self.container(
                 "tls",
                 args,
@@ -523,14 +549,10 @@ class Fixture:
                     "--untrusted-ca",
                     RUN + "/untrusted-ca.pem",
                 ),
-            )
+            ),
+            expected_https,
+            "invalid_pool_evidence",
         )
-        if data.get("status") != "passed" or data.get("pools") != [
-            "kernel",
-            "lbx-source",
-            "lbx-account",
-        ]:
-            raise Failure("invalid_pool_evidence")
         self.passed()
         for reason in ("unknown_issuer", "hostname_mismatch"):
             self.negative(reason)
@@ -568,7 +590,7 @@ class Fixture:
 
 
 def main(args: list[str], manifest_stream: BinaryIO) -> int:
-    report = {
+    report: FixtureReport = {
         "schema_version": REPORT_SCHEMA,
         "status": "error",
         "checks": {},

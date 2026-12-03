@@ -12,54 +12,9 @@ import sys
 from pathlib import Path, PurePosixPath
 from collections.abc import Iterator
 from contextlib import contextmanager
-from typing import Any, TypedDict
+from typing import Any
 
-
-class Family(TypedDict):
-    intent: str
-    revision: str
-    version: str
-
-
-class Library(TypedDict):
-    path: str
-    sha256: str
-    soname: str
-
-
-class Provider(TypedDict):
-    path: str
-    sha256: str
-    family: str
-
-
-class Versions(TypedDict):
-    system_revision: str
-    wheel_revision: str
-    python_ssl: str
-    system_crypto: str
-    wheel_crypto: str
-    libpq_build: int
-    libpq_runtime: int
-
-
-class Evidence(TypedDict):
-    paths: dict[str, str]
-    sha256: dict[str, str]
-    versions: Versions
-    providers: list[Provider]
-    active_providers: dict[str, list[str]]
-
-
-class Manifest(TypedDict):
-    schema: int
-    image_id: str
-    platform: str
-    families: dict[str, Family]
-    roles: dict[str, Library]
-    libpq: dict[str, int]
-    providers: list[Provider]
-    active_providers: dict[str, list[str]]
+from openssl_probe_contract import Evidence, Family, Library, Manifest, Provider
 
 
 ROLES = {

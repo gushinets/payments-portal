@@ -14,6 +14,11 @@ SCRIPTS = Path(__file__).resolve().parents[3] / "security/trivy"
 PROBE = SCRIPTS / "verify-api-openssl.py"
 
 
+@pytest.fixture(autouse=True)
+def add_probe_import_path(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.syspath_prepend(str(SCRIPTS))
+
+
 def manifest() -> dict:
     wheel = "/opt/api-venv/lib/python3.12/site-packages/psycopg_binary.libs"
     system = "/usr/lib/x86_64-linux-gnu"
@@ -128,6 +133,8 @@ def test_fresh_process_observes_extension_import_order(order: str) -> None:
     # extension load ordering independently of the Linux-only inode check.
     script = """
 import runpy, sys
+from pathlib import Path
+sys.path.insert(0, str(Path(sys.argv[1]).parent))
 probe = runpy.run_path(sys.argv[1])
 probe['imports'].__globals__['mapped_native'] = lambda: set()
 probe['imports'](sys.argv[2])

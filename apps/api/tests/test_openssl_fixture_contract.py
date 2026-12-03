@@ -14,6 +14,11 @@ ROOT = Path(__file__).resolve().parents[3]
 FIXTURE = ROOT / "security/trivy/openssl_fixture.py"
 
 
+@pytest.fixture(autouse=True)
+def add_fixture_import_path(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.syspath_prepend(str(FIXTURE.parent))
+
+
 def load_fixture() -> ModuleType:
     spec = importlib.util.spec_from_file_location("openssl_fixture", FIXTURE)
     assert spec and spec.loader
@@ -59,8 +64,41 @@ def test_probe_failure_forwards_only_owned_diagnostic_names(tmp_path: Path, chec
     fixture = module.Fixture("image", tmp_path)
     result = subprocess.CompletedProcess([], 1, json.dumps({"status": "fail", "check": check}).encode())
     with pytest.raises(module.Failure) as failure:
-        fixture.probe_result(result)
+        fixture.probe_result(result, {"status": "pass", "check": "unknown_issuer"}, "wrong_db_rejection")
     assert failure.value.reason == reason and failure.value.code == 1
+
+
+@pytest.mark.parametrize(
+    ("expected", "observed", "diagnostic"),
+    [
+        ({"status": "pass", "check": "unknown_issuer"}, {"status": "pass"}, "wrong_db_rejection"),
+        (
+            {"status": "passed", "pools": ["kernel", "lbx-source", "lbx-account"]},
+            {"status": "passed", "pools": ["kernel", "lbx-source"]},
+            "invalid_pool_evidence",
+        ),
+        (
+            {"status": "pass", "check": "native_tls", "versions": {"libpq_runtime": 180000}},
+            {"status": "pass", "check": "native_tls", "versions": {"libpq_runtime": 180000.0}},
+            "invalid_native_evidence",
+        ),
+        (
+            {"status": "pass", "check": "unknown_issuer"},
+            {"status": "pass", "check": "unknown_issuer", "extra": "private-text"},
+            "wrong_db_rejection",
+        ),
+    ],
+)
+def test_probe_contract_rejects_malformed_success(
+    tmp_path: Path, expected: dict, observed: dict, diagnostic: str
+) -> None:
+    module = load_fixture()
+    fixture = module.Fixture("image", tmp_path)
+    valid = subprocess.CompletedProcess([], 0, json.dumps(expected).encode())
+    assert fixture.probe_result(valid, expected, diagnostic) == expected
+    result = subprocess.CompletedProcess([], 0, json.dumps(observed).encode())
+    with pytest.raises(module.Failure, match=f"^{diagnostic}$"):
+        fixture.probe_result(result, expected, diagnostic)
 
 
 @pytest.mark.parametrize("reason", ["unknown_issuer", "hostname_mismatch"])
