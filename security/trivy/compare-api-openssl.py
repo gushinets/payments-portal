@@ -21,7 +21,7 @@ from typing import TypedDict
 
 ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT))
-from scripts.repo import IMAGE_DIGEST, TRIVY_IMAGE_REPORT_TYPES, read_trivy_report  # noqa: E402
+from scripts.repo import IMAGE_DIGEST, TRIVY_IMAGE_REPORT_TYPES, read_trivy_report, trivy_result_layers  # noqa: E402
 
 SIDES = ("baseline", "candidate")
 
@@ -86,6 +86,8 @@ def check_report(path: Path, image: str, config_digest: str) -> int:
     inventories = set()
     secrets = 0
     for result in report.get("Results", []):
+        if any("CreatedBy" in layer for layer in trivy_result_layers(result)):
+            raise ValueError("Incomplete result layer redaction")
         for package in result.get("Packages", []):
             if package.get("Name") and package.get("Version"):
                 name = package["Name"]

@@ -147,6 +147,17 @@ def test_report_redaction_removes_secret_match_and_code(tmp_path: Path, name: st
     assert '"RuleID": "test-secret"' in redacted
 
 
+@pytest.mark.parametrize("section", ["Packages", "Vulnerabilities", "Misconfigurations", "Secrets", "CustomResources"])
+def test_redaction_removes_result_layer_history_but_preserves_identity(tmp_path: Path, section: str) -> None:
+    layer = {"Digest": _FIXTURE_IMAGE_ID, "DiffID": _FIXTURE_IMAGE_ID, "Size": 10}
+    path = tmp_path / "api-image.json"
+    write_report(path, {section: [{"Severity": "HIGH", "Layer": {**layer, "CreatedBy": "benign-marker"}}]})
+
+    cmd_trivy(Namespace(action="redact", report_dir=str(tmp_path)))
+
+    assert json.loads(path.read_bytes())["Results"][0][section][0]["Layer"] == layer
+
+
 def test_trivy_ignore_entries_are_scoped_explained_and_unexpired() -> None:
     policy = yaml.safe_load((ROOT / ".trivyignore.yaml").read_text(encoding="utf-8"))
 
@@ -643,6 +654,7 @@ def test_explicit_platform_matches_normalized_manifest(
         "identity",
         "coverage",
         "partial",
+        "nested_layer",
         "interrupted",
         "stale",
         "db_drift",
@@ -717,6 +729,12 @@ def test_api_comparison_publishes_only_complete_sanitized_pair(
             assert command[-4:-1] == ["scripts/repo.py", "trivy", "redact"]
             if problem != "partial":
                 cmd_trivy(Namespace(action="redact", report_dir=command[-1]))
+                if problem == "nested_layer":
+                    # Simulate a redactor that succeeds but leaves a secret's Docker history.
+                    path = Path(command[-1]) / "candidate-image.json"
+                    report = json.loads(path.read_bytes())
+                    report["Results"][-1]["Secrets"][0]["Layer"] = {"CreatedBy": marker}
+                    path.write_text(json.dumps(report))
             else:
                 redact_trivy_report(Path(command[-1]) / "baseline-image.json")
             return ""
@@ -771,7 +789,7 @@ def test_api_comparison_publishes_only_complete_sanitized_pair(
                 "Misconfigurations": [{"Severity": "LOW", "CauseMetadata": {"Code": {"Lines": [marker]}}}],
             },
         ]
-        if not candidate or problem == "partial":
+        if not candidate or problem in ("partial", "nested_layer"):
             report["Results"].append(
                 {
                     "Target": "fixture",

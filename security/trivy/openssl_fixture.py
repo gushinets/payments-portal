@@ -32,17 +32,21 @@ HBA = """local all all trust
 hostssl all all all scram-sha-256
 hostnossl all all all reject
 """
-HEALTH = """
+HTTP_SERVED = 73
+HEALTH_RESPONSE = """
 import http.client,json,sys
 c=http.client.HTTPConnection('127.0.0.1',8000,timeout=3)
 c.request('GET','/api/health/'+sys.argv[1])
 r=c.getresponse()
-expected=int(sys.argv[2])
-if expected==503 and r.status==200:
-    raise SystemExit(73)
-if r.status!=expected or json.loads(r.read(1024))['status']!=sys.argv[3]:
+"""
+REJECT_HTTP = HEALTH_RESPONSE + f"raise SystemExit({HTTP_SERVED})"
+HEALTH = (
+    HEALTH_RESPONSE
+    + """
+if r.status!=int(sys.argv[2]) or json.loads(r.read(1024))['status']!=sys.argv[3]:
     raise SystemExit(1)
 """
+)
 PRIVILEGES = """
 from pathlib import Path
 s=dict(line.split(':',1) for line in Path('/proc/1/status').read_text().splitlines() if ':' in line)
@@ -106,7 +110,7 @@ class Fixture:
         self.started = False
         self.probe = runpy.run_path(str(HERE / "verify-api-openssl.py"))
 
-    def command(self, *args: str, timeout: int = 90) -> subprocess.CompletedProcess[bytes]:
+    def command(self, *args: str, timeout: float = 90) -> subprocess.CompletedProcess[bytes]:
         remaining = self.deadline - time.monotonic()
         if remaining <= 0:
             raise Failure("timeout", 124)
@@ -122,8 +126,8 @@ class Fixture:
             output.seek(0)
             return subprocess.CompletedProcess(args, result.returncode, output.read(MAX_JSON + 1))
 
-    def docker(self, *args: str) -> subprocess.CompletedProcess[bytes]:
-        return self.command("docker", *args)
+    def docker(self, *args: str, timeout: float = 90) -> subprocess.CompletedProcess[bytes]:
+        return self.command("docker", *args, timeout=timeout)
 
     def certificates(self) -> None:
         self.stage = "certificates"
@@ -267,7 +271,7 @@ class Fixture:
         end = min(self.deadline, time.monotonic() + 60)
         while time.monotonic() < end:
             result = self.docker(*args)
-            if result.returncode == 73:
+            if result.returncode == HTTP_SERVED:
                 raise Failure("accepted_invalid_peer")
             if result.returncode == 0:
                 return
@@ -353,8 +357,9 @@ class Fixture:
                 self.name + "-https",
                 "python",
                 "-c",
-                "import ssl,urllib.request; raise SystemExit(urllib.request.urlopen("
-                f"'{HTTPS}',context=ssl.create_default_context(cafile='{RUN}/ca.pem'),timeout=3).status!=200)",
+                "import ssl,urllib.request as u; "
+                f"tls=u.HTTPSHandler(context=ssl.create_default_context(cafile='{RUN}/ca.pem')); "
+                f"raise SystemExit(u.build_opener(u.ProxyHandler({{}}),tls).open('{HTTPS}',timeout=3).status!=200)",
             ),
             "https",
         )
@@ -377,17 +382,23 @@ class Fixture:
     def passed(self) -> None:
         self.report["checks"][self.stage] = "passed"
 
-    def negative_health(self, role: str, reason: str) -> None:
-        # The production lifespan normally connects before Uvicorn starts serving.
-        # Accept its startup rejection only with the expected certificate diagnosis.
+    def negative_health(self, role: str, reason: RejectionReason) -> None:
+        name = self.name + "-" + role
         try:
-            self.health(role, "ready", 503, "not_ready")
+            self.poll(("exec", name, "python", "-c", REJECT_HTTP, "ready"), role)
         except Failure as exc:
             if exc.reason != "service_stopped":
                 raise
-            logs = require(self.docker("logs", "--tail", "150", self.name + "-" + role))
-            if not self.probe["matches_rejection"](logs.decode(errors="replace"), reason):
-                raise Failure("uncorroborated_startup_failure") from None
+        else:
+            raise Failure("accepted_invalid_peer")
+
+        state = require(self.docker("inspect", "--format", "{{.State.Status}} {{.State.ExitCode}}", name))
+        logs = require(self.docker("logs", "--tail", "150", name))
+        if not (
+            re.fullmatch(rb"exited [1-9][0-9]*", state.strip())
+            and self.probe["matches_rejection"](logs.decode(errors="replace"), reason)
+        ):
+            raise Failure("uncorroborated_startup_failure")
 
     def negative(self, reason: RejectionReason) -> None:
         self.stage = reason
@@ -569,24 +580,46 @@ class Fixture:
         self.health("trusted-api", "ready", 200, "ready")
         self.passed()
 
+    def cleanup_command(self, args: tuple[str, ...], remaining_steps: int) -> bytes | None:
+        # Share the remaining deadline so every removal and both final inventories get a turn.
+        budget = min(5.0, (self.deadline - time.monotonic()) / remaining_steps)
+        if budget <= 0:
+            return None
+        try:
+            result = self.docker(*args, timeout=budget)
+        except (Failure, OSError, subprocess.TimeoutExpired):
+            return None
+        return result.stdout.strip() if result.returncode == 0 else None
+
     def cleanup(self) -> bool:
         if not self.started:
             return True
         self.deadline = time.monotonic() + 45
-        ids = require(self.docker("ps", "-aq", "--filter", "label=" + self.label)).decode().split()
+        owned = "label=" + self.label
+        inventories = (
+            (("ps", "-aq", "--filter", owned), ("rm", "--force", "--volumes")),
+            (("network", "ls", "-q", "--filter", owned), ("network", "rm")),
+        )
         ok = True
-        for cid in ids:
-            if not re.fullmatch("[0-9a-f]{12,64}", cid):
-                raise Failure("invalid_resource_id")
-            ok = self.docker("rm", "--force", "--volumes", cid).returncode == 0 and ok
-        network = require(self.docker("network", "ls", "-q", "--filter", "label=" + self.label)).decode().split()
-        for nid in network:
-            if not re.fullmatch("[0-9a-f]{12,64}", nid):
-                raise Failure("invalid_resource_id")
-            ok = self.docker("network", "rm", nid).returncode == 0 and ok
-        remaining_containers = require(self.docker("ps", "-aq", "--filter", "label=" + self.label)).strip()
-        remaining_networks = require(self.docker("network", "ls", "-q", "--filter", "label=" + self.label)).strip()
-        return ok and not remaining_containers and not remaining_networks
+        removals: list[tuple[str, ...]] = []
+        for listing, remove in inventories:
+            ids = self.cleanup_command(listing, 4)
+            if ids is None:
+                ok = False
+                continue
+            for resource_id in ids.split():
+                if re.fullmatch(rb"[0-9a-f]{12,64}", resource_id):
+                    removals.append((*remove, resource_id.decode("ascii")))
+                else:
+                    ok = False
+
+        for index, command in enumerate(removals):
+            if self.cleanup_command(command, len(removals) - index + len(inventories)) is None:
+                ok = False
+        for index, (listing, _) in enumerate(inventories):
+            if self.cleanup_command(listing, len(inventories) - index) != b"":
+                ok = False
+        return ok
 
 
 def main(args: list[str], manifest_stream: BinaryIO) -> int:

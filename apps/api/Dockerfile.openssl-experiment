@@ -16,6 +16,7 @@ RUN test "$TARGETARCH" = amd64 \
 
 WORKDIR /inputs
 COPY --from=openssl_sources /openssl-3.5.10.tar.gz /debian.tar.xz ./
+SHELL ["/bin/bash", "-o", "pipefail", "-c"]
 # Keep compilation scratch in RAM; only package artifacts leave the builder.
 # Preserve Debian's patches, configuration, package splits and dependency
 # generation. Only the local changelog and upstream source version differ.
@@ -33,14 +34,14 @@ RUN --network=none --mount=type=tmpfs,target=/build,size=5368709120 \
         ' -- Payment Portal local build <local-build@example.invalid>  Tue, 01 Dec 2026 14:29:00 +0000' '' \
         | cat - debian/changelog > /build/changelog \
     && mv /build/changelog debian/changelog \
-    && DEB_BUILD_OPTIONS='nocheck parallel=6 terse' dpkg-buildpackage -B -Pnoudeb -us -uc \
+    && DEB_BUILD_OPTIONS='parallel=6 terse' dpkg-buildpackage -B -Pnoudeb -us -uc 2>&1 | tee /build/dpkg-build.log \
     && mkdir /artifacts \
     && cp /build/openssl_3.5.10-0+any972.1_amd64.deb \
           /build/libssl3t64_3.5.10-0+any972.1_amd64.deb \
           /build/openssl-provider-legacy_3.5.10-0+any972.1_amd64.deb \
-          /build/openssl_3.5.10-0+any972.1_amd64.buildinfo /artifacts/ \
+          /build/openssl_3.5.10-0+any972.1_amd64.buildinfo /build/dpkg-build.log /artifacts/ \
     && dpkg-query -W -f='${binary:Package}\t${Version}\n' > /artifacts/toolchain.tsv \
-    && (cd /artifacts && sha256sum -- *.deb *.buildinfo toolchain.tsv > SHA256SUMS)
+    && (cd /artifacts && sha256sum -- *.deb *.buildinfo dpkg-build.log toolchain.tsv > SHA256SUMS)
 
 FROM scratch AS openssl-artifacts
 COPY --from=builder /artifacts/ /

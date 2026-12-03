@@ -127,6 +127,10 @@ def test_elf_inspector_reads_dynamic_soname() -> None:
         inspect(elf)
 
 
+@pytest.mark.skipif(
+    "_ssl" in sys.builtin_module_names,
+    reason="Built-in _ssl has no extension filename in CPython import audit events",
+)
 @pytest.mark.parametrize("order", ["ssl-first", "psycopg-first"])
 def test_fresh_process_observes_extension_import_order(order: str) -> None:
     # The Windows API test environment has no procfs. Exercise the native
