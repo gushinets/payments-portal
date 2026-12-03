@@ -212,11 +212,46 @@ def test_db_startup_failure_requires_certificate_diagnosis(
     monkeypatch.setattr(fixture, "docker", docker)
     with pytest.raises(module.Failure, match="uncorroborated_startup_failure"):
         fixture.negative_health("test-api", "unknown_issuer")
-    logs = b"SSL error: certificate verify failed"
+    startup = b"INFO: Waiting for application startup.\n"
+    rejection = b"SSL error: certificate verify failed\nERROR: Application startup failed. Exiting.\n"
+    logs = startup + rejection
     fixture.negative_health("test-api", "unknown_issuer")
+    for logs in (rejection, startup + rejection + b"x" * module.MAX_JSON):
+        with pytest.raises(module.Failure, match="uncorroborated_startup_failure"):
+            fixture.negative_health("test-api", "unknown_issuer")
+    logs = startup + rejection
     for state in (b"exited 0", b"running 3"):
         with pytest.raises(module.Failure, match="uncorroborated_startup_failure"):
             fixture.negative_health("test-api", "unknown_issuer")
+
+
+@pytest.mark.parametrize("serving", [b"Application startup complete.", b"Uvicorn running on http://0.0.0.0:8000"])
+def test_negative_api_rejects_serving_before_first_probe(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, serving: bytes
+) -> None:
+    module = load_fixture()
+    fixture = module.Fixture("image", tmp_path)
+    logs = (
+        b"INFO: Waiting for application startup.\nINFO: "
+        + serving
+        + b"\nSSL error: certificate verify failed\nERROR: Application startup failed. Exiting.\n"
+    )
+    commands = []
+
+    def docker(*args: str) -> subprocess.CompletedProcess[bytes]:
+        commands.append(args)
+        if args[0] == "exec":
+            return subprocess.CompletedProcess([], 1, b"")
+        if args[0] == "inspect":
+            state = b"false" if args[2] == "{{.State.Running}}" else b"exited 3"
+            return subprocess.CompletedProcess([], 0, state)
+        return subprocess.CompletedProcess([], 0, logs)
+
+    monkeypatch.setattr(fixture, "docker", docker)
+    with pytest.raises(module.Failure, match="^accepted_invalid_peer$"):
+        fixture.negative_health("test-api", "unknown_issuer")
+    assert [args[0] for args in commands] == ["exec", "inspect", "inspect", "logs"]
+    assert commands[-1] == ("logs", fixture.name + "-test-api")
 
 
 @pytest.mark.parametrize("snippet", ["HEALTH", "PRIVILEGES"])

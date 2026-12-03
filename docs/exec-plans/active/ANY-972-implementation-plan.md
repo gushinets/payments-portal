@@ -66,7 +66,7 @@ The orchestration owner mounts scripts in /probe, trust at /run/any972/{ca,untru
 
 Require `linux/amd64` from the exact-digest cache check. In each worker, enumerate providers in each loaded libcrypto's default context while the TLS connections are open, using `OSSL_PROVIDER_do_all` before any availability probe or explicit provider load. Report the exact reviewed active names beside the installed module identities. An extra active provider fails qualification even if its module is installed and matches the expected hash. The installed-module check and a separate explicit legacy compatibility check have their own results.
 
-Pass the same explicit production DATABASE_URL with sslmode=verify-full, sslrootcert=/run/any972/ca.pem and connect_timeout=5 to Alembic and the actual default API command. Require upgrade head, downgrade base, upgrade head on the disposable database, live/ready responses, non-root UID and PID 1 restrictions. Repeat with the wrong CA and the reachable wrong-pg.any972.test alias. Require online Alembic failure and the default API to exit nonzero before serving any HTTP response. Verify the expected certificate error in that API container's logs for each negative case. Require trusted success again. No normal production migration is introduced.
+Pass the same explicit production DATABASE_URL with sslmode=verify-full, sslrootcert=/run/any972/ca.pem and connect_timeout=5 to Alembic and the actual default API command. Require upgrade head, downgrade base, upgrade head on the disposable database, live/ready responses, non-root UID and PID 1 restrictions. Repeat with the wrong CA and the reachable wrong-pg.any972.test alias. Require online Alembic failure and a nonzero default API exit. Check its bounded startup log for the expected certificate error between Uvicorn's startup-wait and startup-failed events. Reject a startup-complete or listener log event even if the API exits before the first HTTP probe. Missing or truncated startup evidence fails the check. Require trusted success again. No normal production migration is introduced.
 
 Machine results contain only bounded status, normalized checks, identity, platform, UID, ordered approved library evidence and cleanup outcome. Never retain raw diagnostics, full inspect, request headers, keys or DSNs. Use 5-second peer connections, a direct HTTPS readiness connection to the local peer, bounded readiness/migration waits and a 10-minute side deadline. Cleanup uses invocation-owned resources, bounded removal attempts that continue after individual failures, and final container and network inventory checks. An interrupted or partial report is a failure.
 
@@ -157,7 +157,7 @@ docker build --platform linux/amd64 -f apps/api/Dockerfile.openssl-experiment \
 docker build --platform linux/amd64 -f apps/api/Dockerfile.openssl-experiment \
   --build-context api_runtime=docker-image://any972-api:control \
   --build-context "openssl_sources=$SOURCES" --target candidate \
-  -t any972-api:openssl-3.5.10 .
+  -t any972-api:openssl-3.5.10-self-tested .
 ```
 
 Debian's seven patches applied in the first attempt and its recipe selected the amd64 multiarch paths, standard SONAMEs, zlib/zstd and the Debian provider configuration. The runtime package set excludes the separate FIPS package and makes no FIPS validation claim. The original build used `nocheck`. The current recipe runs the Debian `dh_auto_test` phase on the patched build and copies the runtime packages only after the package build and its tests succeed. The exported `dpkg-build.log` records test results and skips, and `SHA256SUMS` covers the log along with the package and toolchain evidence.
@@ -170,16 +170,48 @@ The retry built and exported the runtime packages and installed them through dpk
 | openssl-provider-legacy | `e49c37d277fc2bfb06d079a74e498929c9574255495e75bff62e6abc4599721f` |
 | openssl | `cf0f55159bddc0184b8c252110d90a883b6e4fad4f115385668b5b8c43077fa4` |
 
-| Immutable identity | Digest |
+### Self-tested candidate and final December 3 evidence
+
+The December 3 rebuild reported PASS with 4,944 tests across 349 files and 12 file-level skips for platform, configuration or external-suite requirements. All three exported runtime packages match the hashes above. The installed native libraries and the bundled Psycopg bytes also match. The rebuilt image passed the repository packaging and non-root runtime checks and the complete TLS fixture. Both import orders reported only `default` as active in each library family and recorded `legacy` as an installed system module.
+
+| Rebuilt candidate provenance | Identity |
 | --- | --- |
-| Candidate Docker image index | `sha256:ad917a1579caa8b0fa63381625d72d6a3451ed0444e6f473042ec79139861115` |
-| Candidate amd64 manifest | `sha256:b323e488ee58b9e5f2f368593fa9a7772273803429284e689b1597b497de4ce9` |
-| Candidate OCI configuration | `sha256:68039900b580db067297b978d73a3168bad9f7369cb39f2ae6fc41fe42c06b15` |
-| Candidate immediate base and local rollback reference | `sha256:6dd1bcbefdc6b90335d47e4cc1e2c2e1e6baa65e899c3e0cbc73204ce47998be` |
+| Source revision with the test gate | `67f134682be8c3aba21c3f7f08d59adae01b338e` |
+| Reviewed Dockerfile SHA-256 | `dad1f77be75b27fb47d8ba40beeae16fc343b8aefacb2b494767e49dfb07b489` |
+| Builder Python image and control's base input | `sha256:5e2bdb1b0d542d5039cffb8181c65930093949194a65c365dfb1b0fe13a4fa5b` |
+| Immediate base, scanned control and local rollback image | `sha256:6dd1bcbefdc6b90335d47e4cc1e2c2e1e6baa65e899c3e0cbc73204ce47998be` |
+| Docker image index | `sha256:203e9bcabfb524b1316a60261ada8cecd385b2c97a75d1e0e046b9a7fd66c0cc` |
+| linux/amd64 manifest | `sha256:76e1909598f47aa07dd2c13af1cb74aba0c835c20dac174369b36ebe0cf74be0` |
+| OCI configuration | `sha256:8f5ac97554c03b34f9241a22d2d704f97224a52f44c2f56c826fe60a49c9bdbb` |
+
+The build began from a worktree containing the Dockerfile bytes recorded above. The source and base inputs are corroborated by the build command, retained files and package export. The comparator labels them caller declarations. Docker inspection and export verify the image index, platform manifest and OCI configuration.
+
+The real Trivy 0.72.0 pair completed at `2026-12-03T20:54:11Z` with one database refreshed at `2026-12-03T19:06:34Z`. Both sanitized reports contain 212 finding rows and zero secret findings. Trivy retains `fix_deferred` for both target Debian alerts. The independently reviewed source fixes and mapped system bytes establish the local system-copy result. Psycopg's private copy remains affected. The suite, manifest, runtime and scan evidence is retained under `.harness/any972/human-review/` on D:.
+
+| Rebuilt candidate evidence | SHA-256 |
+| --- | --- |
+| Exported `packages/dpkg-build.log` | `f15f3135689d24d81be329536d21d0a8139771ae75b22b2b7ea63b095c8056c1` |
+| Independently assembled candidate manifest | `64925bec8fb6056fb49c48f05f5364af42e13f15fccff1046568f1ade89bb30b` |
+| Candidate runtime report | `24a6f53da7392c51328a92665125324dfafc95882ae0301c53d0f2712850ae27` |
+| Control runtime report | `bf77a5b42831c31a21013aaffe625e12fdd361fe4e5f9b5636dcf211f76da95f` |
+| Shared Trivy database | `fb32b91ba3c223f4feb2137f001900e37edc285acb9a8717259a898497a3cceb` |
+| Sanitized baseline scan report | `2571d0c4b62a1c9b483b5cec358ea43ea518df4a5ba27e9d427469742c924875` |
+| Sanitized candidate scan report | `2829954aaba834b2ac36154f8b12c211b6307296cc975eb9ae4407ad0de5cdc5` |
+| Scan provenance | `28f35536eec0f876d1758647df5c4f3494941df8518ffae6155414a75e560a69` |
+
+On December 4, both immutable images passed the strengthened startup check and retained the runtime report hashes above. The rerun files are under `.harness/any972/startup-review/`. The package build and scan evidence still apply to the same image identities.
 
 Return to the normal production recipe when Debian publishes a qualifying package and rebuild from the production source. Re-qualify both target IDs, the mapped library bytes and the same-database scan pair. A backport with an older upstream version requires explicit Debian fix evidence and a normal production rebuild. No production image or database was changed by the local build.
 
-The candidate passed the existing packaging and runtime fixture with UID 999. Both import orders mapped system OpenSSL 3.5.10 and the same private wheel OpenSSL 3.5.4 and libpq 18.0. The expected manifest was derived from the exported Debian package payloads and the independently reviewed wheel inventory. Its SHA-256 is `535e89e606ee06e01c2f1b0d1e2907305e409f0a59a248b4ae83782eeb3ce4a6`. The runtime report SHA-256 is `64930684deca1d81dc4874c1c3e7d6a084c2e1a5a3f0eb5728ecdb2b31a2388a`. Source Dockerfile SHA-256 is `c15249157eab6b71a57814cfa06582d46de55efeff2ef7112edacc0d7ec03ac3`. Both default and explicitly selected legacy providers loaded successfully. The system configuration and CA bundle hashes matched the baseline. The HTTPX pools, verified PostgreSQL connections and migrations, trust rejection, password compatibility, startup, liveness, readiness and fixture cleanup all passed.
+### Earlier December 3 experiment with package self-tests disabled
+
+| Earlier candidate identity | Digest |
+| --- | --- |
+| Docker image index | `sha256:ad917a1579caa8b0fa63381625d72d6a3451ed0444e6f473042ec79139861115` |
+| linux/amd64 manifest | `sha256:b323e488ee58b9e5f2f368593fa9a7772273803429284e689b1597b497de4ce9` |
+| OCI configuration | `sha256:68039900b580db067297b978d73a3168bad9f7369cb39f2ae6fc41fe42c06b15` |
+
+The earlier candidate passed the existing packaging and runtime fixture with UID 999. Both import orders mapped system OpenSSL 3.5.10 and the same private wheel OpenSSL 3.5.4 and libpq 18.0. The expected manifest was derived from the exported Debian package payloads and the independently reviewed wheel inventory. Its SHA-256 is `535e89e606ee06e01c2f1b0d1e2907305e409f0a59a248b4ae83782eeb3ce4a6`. The runtime report SHA-256 is `64930684deca1d81dc4874c1c3e7d6a084c2e1a5a3f0eb5728ecdb2b31a2388a`. Source Dockerfile SHA-256 is `c15249157eab6b71a57814cfa06582d46de55efeff2ef7112edacc0d7ec03ac3`. Both default and explicitly selected legacy providers loaded successfully. The system configuration and CA bundle hashes matched the baseline. The HTTPX pools, verified PostgreSQL connections and migrations, trust rejection, password compatibility, startup, liveness, readiness and fixture cleanup all passed.
 
 The December 3 provider review reran the full fixture on the same immutable control and candidate images. In both import orders, the system and wheel each reported only `default` as active and the system `legacy` module appeared in the installed inventory. A separate isolated candidate probe explicitly activated `legacy` and verified that the default-only policy rejected it. Cleanup passed on both full runs. Schema-2 evidence is retained under `.harness/any972/provider-review/` on D:.
 

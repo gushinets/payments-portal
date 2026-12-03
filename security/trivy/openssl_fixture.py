@@ -393,10 +393,18 @@ class Fixture:
             raise Failure("accepted_invalid_peer")
 
         state = require(self.docker("inspect", "--format", "{{.State.Status}} {{.State.ExitCode}}", name))
-        logs = require(self.docker("logs", "--tail", "150", name))
+        # A container can start serving and exit between polls. Check the full
+        # bounded Uvicorn startup sequence, including containers already stopped.
+        logs = require(self.docker("logs", name))
+        if b"Application startup complete." in logs or b"Uvicorn running on " in logs:
+            raise Failure("accepted_invalid_peer")
+        waiting = logs.find(b"Waiting for application startup.")
+        failed = logs.find(b"Application startup failed. Exiting.")
         if not (
             re.fullmatch(rb"exited [1-9][0-9]*", state.strip())
-            and self.probe["matches_rejection"](logs.decode(errors="replace"), reason)
+            and len(logs) <= MAX_JSON
+            and 0 <= waiting < failed
+            and self.probe["matches_rejection"](logs[waiting:failed].decode(errors="replace"), reason)
         ):
             raise Failure("uncorroborated_startup_failure")
 
