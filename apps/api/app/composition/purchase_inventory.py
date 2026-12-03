@@ -82,6 +82,7 @@ async def collect_inventory(
     sources = []
     conflicts, pending = set(), set()
     complete = True
+    localized_unknown_lifecycle = False
     conflicting_bindings: set[str] = set()
     bindings = {
         operation.bound_id: purchase
@@ -323,7 +324,27 @@ async def collect_inventory(
             if agreement.user_id != int(current.provider_id):
                 complete = False
                 continue
-            if agreement_is_closed(agreement) or subscription_lifecycle(point)[0] == Lifecycle.ENDED:
+            ended = agreement_is_closed(agreement)
+            if not ended:
+                try:
+                    ended = subscription_lifecycle(point)[0] == Lifecycle.ENDED
+                except LbxResponseInvalid:
+                    # An unbound candidate already passed the list/point pair check.
+                    # A unique tariff identifies the product and must agree with any local agreement binding.
+                    tariff_products = {
+                        purchase.accepted.selection.product_id
+                        for purchase in initial
+                        if purchase.accepted.selection.tariff_id == point.tariff_id
+                    }
+                    if (
+                        known is not None
+                        or len(tariff_products) != 1
+                        or (owner is not None and owner.accepted.selection.product_id not in tariff_products)
+                    ):
+                        raise
+                    localized_unknown_lifecycle = True
+                    continue
+            if ended:
                 for product in affected:
                     candidates[product][-1] = candidates[product][-1].model_copy(
                         update={"conclusion": Conclusion.INELIGIBLE}
@@ -360,6 +381,11 @@ async def collect_inventory(
     except (AppError, PreflightDeadlineExceeded, PreflightCleanupPending):
         complete = False
         product_complete = dict.fromkeys(product_complete, False)
+    if localized_unknown_lifecycle:
+        # Keep product-scoped proof only after an otherwise complete, stable scan.
+        if not complete or pending:
+            product_complete = dict.fromkeys(product_complete, False)
+        complete = False
     for purchase in initial:
         if purchase.id in conflicts:
             product_complete[purchase.accepted.selection.product_id] = False
