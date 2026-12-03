@@ -144,7 +144,7 @@ async def _prepare(
             if operation.state != State.BOUND:
                 break
             continue
-        if operation.state == State.MANUAL_REVIEW and operation.deadline is None:
+        if operation.pre_send_review:
             break  # A pre-send review has no original possible-send operation to recover.
         with customer_diagnostics(str(operation.id)):
             if operation.state not in {State.PENDING, State.PROVEN_NOT_SENT}:
@@ -203,7 +203,7 @@ async def _prepare(
                     if kind == Kind.SUBSCRIPTION
                     else None,
                 )
-                if found is not None and kind == Kind.SUBSCRIPTION and operation.state == State.PROVEN_NOT_SENT:
+                if found is not None and kind == Kind.SUBSCRIPTION:
                     provider_id, agreement, subscription = found
                     original_date = _operation(purchase, Kind.AGREEMENT).agreement_create_date
                     if (

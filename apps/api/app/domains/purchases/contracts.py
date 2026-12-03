@@ -21,6 +21,7 @@ from app.models import ExternalCreateOperationKind, ExternalCreateOperationState
 type FinancialRequestDocument = dict[str, str | int | bool | list[dict[str, int]]]
 type FinancialFailureFacts = dict[str, str | int | None]
 MAX_PURCHASE_LEGAL_DOCUMENTS = 20
+ACCEPTED_TERMS_CHANGED_AFTER_PREPARATION = "accepted_terms_changed_after_preparation"
 
 
 @dataclass(frozen=True)
@@ -157,6 +158,10 @@ class FinancialOperation:
     agreement_create_date: date | None = None
     agreement_closed: bool = False
     point_history: FinancialPointHistory | None = field(default=None, compare=False, repr=False)
+
+    @property
+    def pre_send_review(self) -> bool:
+        return self.state == ExternalCreateOperationState.MANUAL_REVIEW and self.deadline is None
 
     def admission_snapshot(self) -> FinancialOperation:
         """Keep every admission field except mutable failure observations."""

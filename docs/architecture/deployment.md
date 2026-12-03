@@ -355,6 +355,10 @@ pairing after checking the applicable migration guards. Revision `20261130_0015`
 refuses downgrade if any `resolved_external_terminal` purchase or
 `any821-*` review evidence or resolution document is retained. This includes
 audits of a `resolved_no_external_effect` purchase and closed late cases.
+Downgrade also refuses unbound financial operations with retained point evidence
+when there is no CREATE receipt for the same object or the evidence contains a
+conflicting ID. Older readers could retry CREATE or bind a different object
+after subsequent discovery omits it.
 Those records require compatible readers and writers even if the database
 could otherwise be opened by an older image. Keep compatible images and
 correct forward, or use a separately approved recovery of a verified backup

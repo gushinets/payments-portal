@@ -290,15 +290,16 @@ async def collect_inventory(
                     )
                 )
             # Original recovery considers only candidates without a permanent binding.
+            review_point_only = False
             if candidate is not None and known is None and owner is not None:
                 operation = next(op for op in owner.operations if op.kind == Kind.SUBSCRIPTION)
                 if counts[candidate.agreement_id] == 1 and operation.bound_id is None:
-                    if (
-                        reuse is not None
-                        and owner.id == reuse.purchase.id
-                        and str(candidate.subscription_id) == reuse.provider_id
-                    ):
+                    if reuse is not None and owner.id == reuse.purchase.id and provider_id == reuse.provider_id:
                         proof = reuse.proof
+                    elif operation.pre_send_review:
+                        review_point_only = True
+                        complete = False
+                        proof = None
                     elif operation.state in {State.POSSIBLE_SEND, State.UNKNOWN, State.MANUAL_REVIEW}:
                         from app.composition.purchase_recovery import original_command
 
@@ -316,7 +317,7 @@ async def collect_inventory(
                         if not original_pending:
                             complete = False
                             continue
-                        if operation.candidate_id not in {None, str(candidate.subscription_id)}:
+                        if operation.candidate_id not in {None, provider_id}:
                             conflicts.add(owner.id)
                             complete = False
                             continue
@@ -325,7 +326,7 @@ async def collect_inventory(
                             proof = await read_subscription_proof(
                                 client,
                                 SubscriptionCandidateSubject(
-                                    owner, current, agreement.bound_id, agreement.key, str(candidate.subscription_id)
+                                    owner, current, agreement.bound_id, agreement.key, provider_id
                                 ),
                                 configuration,
                                 factory=factory,
@@ -435,7 +436,7 @@ async def collect_inventory(
                         raise
                     complete = False
                     product_complete[owner.accepted.selection.product_id] = False
-            if unbound_listing_changed:
+            if unbound_listing_changed or review_point_only:
                 continue
             ended = agreement_is_closed(agreement)
             if not ended:

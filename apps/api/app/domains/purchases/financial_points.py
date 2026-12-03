@@ -142,6 +142,31 @@ def lock_original_customer(
     return customer, operation
 
 
+def _check_unbound_subscription(
+    purchase: Purchase, expected: FinancialOperation, op: ExternalCreateOperation, agreement: ExternalCreateOperation
+) -> datetime | None:
+    """Use the bound agreement as the read window's start for a subscription before its first send."""
+    original = next(item for item in purchase.operations if item.kind == Kind.AGREEMENT)
+    agreement_id = agreement.bound_external_object_id
+    if agreement_id is None or agreement.send_fence != original.fence or agreement_id != original.bound_id:
+        raise PurchaseRefused("purchase_history_unproven", 409)
+    if (
+        op.unknown_since is None
+        and op.operation_state == expected.state
+        and (expected.state == State.PENDING or expected.pre_send_review)
+    ):
+        if agreement.operation_state != State.BOUND or agreement.resolved_at is None:
+            raise PurchaseRefused("purchase_history_unproven", 409)
+        return agreement.resolved_at
+    if op.operation_state == expected.state == State.PROVEN_NOT_SENT:
+        request = frozen_financial_request(op, purchase)
+    else:
+        request = pending_financial_request(op, purchase)
+    if str(request.get("agreement_id")) != agreement_id:
+        raise PurchaseRefused("purchase_history_unproven", 409)
+    return None
+
+
 def retain_original_point(
     factory: SessionFactory,
     purchase: Purchase,
@@ -175,20 +200,13 @@ def retain_original_point(
         ):
             raise PurchaseRefused("purchase_pending", 409)
         lock_original_customer(db, row, purchase, customer)
+        bound_agreement_at = None
         if expected.bound_id is None:
-            if op.operation_kind == Kind.SUBSCRIPTION and op.operation_state == expected.state == State.PROVEN_NOT_SENT:
-                request = frozen_financial_request(op, purchase)
-            else:
-                request = pending_financial_request(op, purchase)
             if point.kind == Kind.SUBSCRIPTION:
                 agreement = next(item for item in operations.values() if item.operation_kind == Kind.AGREEMENT)
-                original_agreement = next(item for item in purchase.operations if item.kind == Kind.AGREEMENT)
-                if (
-                    str(request.get("agreement_id")) != agreement.bound_external_object_id
-                    or agreement.send_fence != original_agreement.fence
-                    or agreement.bound_external_object_id != original_agreement.bound_id
-                ):
-                    raise PurchaseRefused("purchase_history_unproven", 409)
+                bound_agreement_at = _check_unbound_subscription(purchase, expected, op, agreement)
+            else:
+                pending_financial_request(op, purchase)
         elif point.provider_object_id != expected.bound_id:
             raise PurchaseRefused("purchase_history_unproven", 409)
 
@@ -215,22 +233,33 @@ def retain_original_point(
 
         if expected.bound_id is None and queries.financial_object_bound_elsewhere(db, op, point.provider_object_id):
             raise FinancialPointBoundElsewhere()
-        points = retain_locked_point(db, op, point, now)
+        points = retain_locked_point(db, op, point, now, bound_agreement_at=bound_agreement_at)
         db.commit()
         return points.conflict is not None
 
 
 def retain_locked_point(
-    db: Session, op: ExternalCreateOperation, point: FinancialPoint, now: datetime
+    db: Session,
+    op: ExternalCreateOperation,
+    point: FinancialPoint,
+    now: datetime,
+    *,
+    bound_agreement_at: datetime | None = None,
 ) -> FinancialPointHistory:
-    if op.unknown_since is None or not as_utc(op.unknown_since) <= point.point_read_at <= now:
+    since = bound_agreement_at or op.unknown_since
+    if since is None or not as_utc(since) <= point.point_read_at <= now:
         raise PurchaseRefused("purchase_history_unproven", 409)
     try:
         work = recovery_work(db, op.create_operation_id, lock=True)
         if work is None:
             if op.operation_state == State.PROVEN_NOT_SENT:
                 raise PurchaseRefused("purchase_history_unproven", 409)
-            ensure_recovery(db, str(op.create_operation_id), now, bound=op.bound_external_object_id is not None)
+            ensure_recovery(
+                db,
+                str(op.create_operation_id),
+                now,
+                done=op.bound_external_object_id is not None or bound_agreement_at is not None,
+            )
             work = recovery_work(db, op.create_operation_id, lock=True)
             assert work is not None
     except BillingRowLockBusy:

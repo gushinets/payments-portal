@@ -597,6 +597,8 @@ independent of purchase lifecycle.
    read can still allow normal preparation in that second scenario. Either
    interruption can qualify for local resolution with fresh terminal proof
    for the agreement and durable proof that the subscription was never sent.
+   The same proof pair can resolve an `accepted_terms_changed_after_preparation`
+   review when the original agreement is bound and the subscription was never sent.
    If a completed purchase later has an exact live old object,
    bounded GET recovery by its original purchase ID or ordinary inventory can
    retain a blocking case. `inspect` includes open `late_cases` for the selected
@@ -623,9 +625,14 @@ independent of purchase lifecycle.
    that the request was never dispatched or that transport definitively proved
    no send. A saved `bound_id`, `receipt_id`, `point_history`, or a linked
    subscription rules out `not_sent` even after a definitive transport no-send.
+   This includes a non-ended subscription verified on the dedicated agreement
+   at the accepted terms before the first subscription CREATE. Its point history
+   continues to block CREATE even if later discovery omits it.
    The CLI refuses that outcome with `purchase_resolution_not_sent_unproven`.
    For a retained exact point, collect fresh `external_terminal` proof for the
    same object with confirmation later than the retained open or live point.
+   If the point predates the first subscription CREATE claim, keep the hold.
+   Proving `external_terminal` requires a frozen subscription request.
    If definitive proof is unavailable, keep the hold. If both operations
    qualify as `not_sent`, proceed to step 4.
    For each `external_terminal` outcome or to close a late-object case, collect
