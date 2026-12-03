@@ -7,18 +7,15 @@ from typing import Any
 
 from starlette.concurrency import run_in_threadpool
 
+from app.composition import purchase_inventory_history as inventory_history
 from app.composition.purchase_late_objects import (
     CanonicalPointObserver,
     InventorySubscriptionRead,
-    LateListing,
     LateSubscriptionCheck,
-    bound_inventory_rechecks,
-    compare_inventory_lists,
     read_bound_inventory_subscription,
     read_inventory_agreement,
     read_inventory_subscription,
     retain_late_subscription,
-    retain_listed_late_subscriptions,
 )
 from app.composition.reconciliation import (
     CanonicalProofReader,
@@ -52,7 +49,7 @@ from app.domains.billing.reconciliation_contracts import (
 from app.domains.billing.work_contracts import WorkClaim
 from app.domains.catalog.publication import SessionFactory
 from app.domains.purchases import financial, service
-from app.domains.purchases.contracts import Purchase, PurchaseInventoryIncomplete
+from app.domains.purchases.contracts import Purchase
 from app.domains.purchases.financial_points import FinancialPointBoundElsewhere
 from app.domains.purchases.inventory import same_purchase
 from app.domains.purchases.inventory_contracts import InventoryCandidateProof, InventoryResult, InventoryStale
@@ -64,10 +61,8 @@ from app.infrastructure.preflight import (
 )
 from app.integrations.lbx.client import LbxServerClient
 from app.integrations.lbx.errors import LbxResponseInvalid, LbxScopeMismatch
-from app.integrations.lbx.financial import Subscription, agreement_is_closed, subscription_lifecycle
 from app.integrations.lbx.reconciliation import MAX_RELEVANT_SUBSCRIPTIONS, timely_point
 from app.models import ExternalCreateOperationKind as Kind, ExternalCreateOperationState as State
-from app.models import ExternalSubscriptionLifecycleStatus as Lifecycle
 
 
 async def collect_inventory(
@@ -105,10 +100,9 @@ async def collect_inventory(
     sources: dict[str, ReconciliationResult] = {}
     bound_candidates: dict[str, dict[str, DiscoveredCandidate]] = {product: {} for product in candidates}
     unproven_bindings: set[str] = set()
-    late = LateListing()
+    late = inventory_history.LateListing()
     conflicts, pending = set(), set()
-    complete = True
-    localized_unknown_lifecycle = False
+    complete, localized_unknown_lifecycle = True, False
     conflicting_bindings: set[str] = set()
     bindings = {
         operation.bound_id: purchase
@@ -218,39 +212,22 @@ async def collect_inventory(
             if provider_id not in priority_reads:
                 priority_reads[provider_id] = await read_bound_candidate(provider_id)
 
-        rows = await timely_point(
-            lambda: client.discover_subscriptions(user_id=int(current.provider_id), budget=budget), budget
+        listing = await inventory_history.read_inventory_listing(
+            client,
+            factory,
+            current,
+            initial,
+            bindings,
+            agreements,
+            conflicting_bindings,
+            budget=budget,
+            delegate=delegate,
+            work_claim=work_claim,
+            prioritize_bound=prioritize_bound,
+            customer_verified=customer_verified,
         )
-        tariffs = {purchase.accepted.selection.tariff_id for purchase in initial}
-        relevant: dict[str, Subscription | None] = {
-            str(row.subscription_id): row
-            for row in rows
-            if row.tariff_id in tariffs or str(row.subscription_id) in bindings or str(row.agreement_id) in agreements
-        }
-        for provider_id in conflicting_bindings:
-            relevant.setdefault(provider_id, None)
-        for provider_id in bound_inventory_rechecks(relevant, bindings, agreements, conflicting_bindings):
-            await prioritize_bound(provider_id)
-        if customer_verified:
-            late = await retain_listed_late_subscriptions(
-                client,
-                factory,
-                current,
-                rows,
-                set(relevant),
-                budget=budget,
-                delegate=delegate,
-                work_claim=work_claim,
-                bound_ids=bindings.keys(),
-                held_agreement_ids=agreements.keys(),
-                prioritize_bound=prioritize_bound,
-            )
-            for provider_id in late.handled_ids:
-                relevant.pop(provider_id, None)
-            for product in candidates.keys() & late.incomplete_products:
-                product_complete[product] = False
-        if len(relevant) > MAX_RELEVANT_SUBSCRIPTIONS:
-            raise PurchaseInventoryIncomplete()
+        rows, relevant, late = listing
+        target_product = expected.accepted.selection.product_id if expected is not None else None
         counts = Counter(row.agreement_id for row in rows)
         for provider_id, candidate in relevant.items():
             budget.check()
@@ -438,27 +415,24 @@ async def collect_inventory(
                     product_complete[owner.accepted.selection.product_id] = False
             if unbound_listing_changed or review_point_only:
                 continue
-            ended = agreement_is_closed(agreement)
-            if not ended:
-                try:
-                    ended = subscription_lifecycle(point)[0] == Lifecycle.ENDED
-                except LbxResponseInvalid:
-                    # An unbound candidate already passed the list/point pair check.
-                    # A unique tariff identifies the product and must agree with any local agreement binding.
-                    tariff_products = {
-                        purchase.accepted.selection.product_id
-                        for purchase in initial
-                        if purchase.accepted.selection.tariff_id == point.tariff_id
-                    }
-                    if (
-                        known is not None
-                        or len(tariff_products) != 1
-                        or (owner is not None and owner.accepted.selection.product_id not in tariff_products)
-                    ):
-                        raise
-                    localized_unknown_lifecycle = True
-                    continue
-            if ended:
+            try:
+                ineligible = inventory_history.ordinary_ineligible(agreement, point, initial, known=known, owner=owner)
+            except LbxResponseInvalid:
+                await inventory_history.retain_historical_inventory(
+                    client,
+                    factory,
+                    current,
+                    late,
+                    budget=budget,
+                    delegate=delegate,
+                    work_claim=work_claim,
+                    target_product=target_product,
+                )
+                raise
+            if ineligible is None:
+                localized_unknown_lifecycle = True
+                continue
+            if ineligible:
                 for product in affected:
                     candidates[product][-1] = candidates[product][-1].model_copy(
                         update={"conclusion": Conclusion.INELIGIBLE}
@@ -471,16 +445,18 @@ async def collect_inventory(
             conflicts.update(
                 purchase.id for purchase in initial if purchase.accepted.selection.tariff_id == point.tariff_id
             )
-        again = await timely_point(
-            lambda: client.discover_subscriptions(user_id=int(current.provider_id), budget=budget), budget
-        )
-        ordinary_changed, changed_products = compare_inventory_lists(
-            rows,
-            again,
-            bindings=bindings,
-            agreements=agreements,
-            historical_products=late.historical_products,
-            purchases=initial,
+        ordinary_changed, changed_products = await inventory_history.verify_inventory_listing(
+            client,
+            factory,
+            current,
+            listing,
+            initial,
+            bindings,
+            agreements,
+            budget=budget,
+            delegate=delegate,
+            work_claim=work_claim,
+            target_product=target_product,
         )
         complete &= not ordinary_changed
         for product in product_complete.keys() & changed_products:
@@ -490,11 +466,10 @@ async def collect_inventory(
     except (AppError, PreflightDeadlineExceeded, PreflightCleanupPending):
         complete = False
         product_complete = dict.fromkeys(product_complete, False)
-    if localized_unknown_lifecycle:
-        # Keep product-scoped proof only after an otherwise complete, stable scan.
-        if not complete or pending:
-            product_complete = dict.fromkeys(product_complete, False)
-        complete = False
+    if localized_unknown_lifecycle and (not complete or pending or unproven_bindings):
+        product_complete = dict.fromkeys(product_complete, False)
+    for product in candidates.keys() & late.incomplete_products:
+        product_complete[product] = False
     for purchase in initial:
         if purchase.id in conflicts:
             product_complete[purchase.accepted.selection.product_id] = False
@@ -518,7 +493,7 @@ async def collect_inventory(
         tuple(versions.values()),
         tuple(sorted(conflicts)),
         tuple(sorted(pending)),
-        complete and not unproven_bindings,
+        complete and not (unproven_bindings or localized_unknown_lifecycle),
         products=products,
         sources=tuple(sources.values()),
         late_incomplete_products=frozenset(late.incomplete_products),
