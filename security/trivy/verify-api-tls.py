@@ -180,6 +180,7 @@ async def main(options: argparse.Namespace) -> None:
             if returncode != 0:
                 raise subprocess.CalledProcessError(returncode, command)
             server = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+            server.minimum_version = ssl.TLSVersion.TLSv1_2
             server.load_cert_chain(certificate, key)
             for name, pool in pools.items():
                 # Intentionally inspect the pinned HTTPX/httpcore pool: this is the

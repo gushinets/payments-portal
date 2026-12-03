@@ -121,6 +121,25 @@ def test_application_accepts_preexisting_pbkdf2_vector() -> None:
     runpy.run_path(str(PROBE))["check_digest"]()
 
 
+def test_https_fixture_sets_explicit_tls_floor(monkeypatch: pytest.MonkeyPatch) -> None:
+    import ssl
+    from types import SimpleNamespace
+
+    context = SimpleNamespace(minimum_version=None)
+
+    class CertificateLoadReached(Exception):
+        pass
+
+    def load_cert_chain(cert: str, key: str) -> None:
+        assert context.minimum_version == ssl.TLSVersion.TLSv1_2
+        raise CertificateLoadReached
+
+    context.load_cert_chain = load_cert_chain
+    monkeypatch.setattr(ssl, "SSLContext", lambda protocol: context)
+    with pytest.raises(CertificateLoadReached):
+        runpy.run_path(str(PROBE))["serve"](8443, "unused.pem", "unused.key")
+
+
 def test_simultaneous_https_and_postgres_lifetime(monkeypatch: pytest.MonkeyPatch) -> None:
     from contextlib import contextmanager
 
