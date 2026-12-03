@@ -37,7 +37,12 @@ from app.domains.billing.purchase_resolution_state import (
 from app.domains.catalog.publication import SessionFactory
 from app.domains.identity.services.auth import as_utc
 from app.domains.purchases import service
-from app.domains.purchases.contracts import PreparationIncident, Purchase, PurchaseRefused
+from app.domains.purchases.contracts import (
+    ACCEPTED_TERMS_CHANGED_AFTER_PREPARATION,
+    PreparationIncident,
+    Purchase,
+    PurchaseRefused,
+)
 from app.domains.purchases.financial_points import frozen_financial_request
 from app.infrastructure.queries import purchases
 from app.infrastructure.queries.billing_customers import BillingRowLockBusy
@@ -72,7 +77,7 @@ def _reviewed_operation(case: ManualReviewCase, op: Operation) -> PriorFinancial
         not in {
             f"external_create_outcome_unknown:{op.operation_kind.value}",
             "financial_binding_conflict",
-            "accepted_terms_changed_after_preparation",
+            ACCEPTED_TERMS_CHANGED_AFTER_PREPARATION,
         }
         or case.evidence_schema_version != "financial-review:v1"
     ):
@@ -149,15 +154,24 @@ def _require_incident(db: Session, target: ResolutionState, request: PurchaseRes
         for operation in target.snapshot.operations
     ):
         return
-    agreement = target.snapshot.operations[0]
+    agreement, subscription = target.operations
     if (
         isinstance(request.evidence.agreement, TerminalAgreement)
         and isinstance(request.evidence.subscription, NotSent)
-        and agreement.state == State.BOUND
-        and agreement.bound_id is not None
-        and purchases.closed_original_agreement(db, target.row.purchase_intent_id, agreement.bound_id)
+        and agreement.operation_state == State.BOUND
+        and agreement.bound_external_object_id is not None
     ):
-        return
+        if purchases.closed_original_agreement(db, target.row.purchase_intent_id, agreement.bound_external_object_id):
+            return
+        if (
+            intent == Intent.MANUAL_REVIEW
+            and subscription.operation_state == State.MANUAL_REVIEW
+            and any(
+                case.reason_code == ACCEPTED_TERMS_CHANGED_AFTER_PREPARATION and _reviewed_operation(case, subscription)
+                for case in target.reviews
+            )
+        ):
+            return  # The recorded interruption qualifies; both operations still require independent proof.
     raise PurchaseRefused("purchase_resolution_ineligible", 409)
 
 

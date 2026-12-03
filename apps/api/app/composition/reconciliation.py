@@ -84,7 +84,7 @@ def inventory_original_subscription_point(
     subscription = next(op for op in purchase.operations if op.kind == Kind.SUBSCRIPTION)
     agreement = next(op for op in purchase.operations if op.kind == Kind.AGREEMENT)
     if (
-        subscription.state != State.PROVEN_NOT_SENT
+        not (subscription.state in {State.PENDING, State.PROVEN_NOT_SENT} or subscription.pre_send_review)
         or agreement.bound_id is None
         or not is_non_ended_subscription(candidate)
     ):

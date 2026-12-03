@@ -21,6 +21,7 @@ from app.domains.billing.late_purchase_cases import require_clear_late_scope
 from app.domains.catalog.publication import SessionFactory
 from app.domains.identity.services.auth import as_utc
 from app.domains.purchases.contracts import (
+    ACCEPTED_TERMS_CHANGED_AFTER_PREPARATION,
     FinancialOperation,
     FinancialRequestDocument,
     FinancialFailureFacts,
@@ -102,6 +103,8 @@ def claim_financial(
         customer_admission_reviews(db, customer, customer_create)
         require_clear_late_scope(db, row)
         work = recovery_work(db, operation.create_operation_id)
+        if read_point_history(work, operation.operation_kind) is not None:
+            raise PurchaseRefused("purchase_history_unproven", 409)
         if retry_unsent and (
             operation.unknown_since is None
             or operation.recovery_hint_schema_version != FINANCIAL_HINT_SCHEMA
@@ -109,7 +112,6 @@ def claim_financial(
             or operation.recovery_hint_document.get("request") != request_document
             or work is None
             or work.payload_document.get("candidate_id") is not None
-            or read_point_history(work, operation.operation_kind) is not None
         ):
             raise PurchaseRefused("purchase_history_unproven", 409)
         if operation.operation_kind == Kind.SUBSCRIPTION:
@@ -315,7 +317,7 @@ def changed_unsent_terms(factory: SessionFactory, purchase: Purchase) -> None:
             for op in operations
         ):
             target = next(op for op in operations if op.operation_kind == Kind.SUBSCRIPTION)
-            _review(db, row, target, "accepted_terms_changed_after_preparation")
+            _review(db, row, target, ACCEPTED_TERMS_CHANGED_AFTER_PREPARATION)
         else:
             row.state = IntentState.FAILED_BEFORE_EXTERNAL_EFFECT
             row.resolved_at = utc_now()

@@ -23,6 +23,7 @@ from app.composition import billing_background as billing_background_jobs
 from app.composition import purchase_resolution, purchases
 from app.composition.backend_consumers import initialize_backend_consumers
 from app.composition.mapping_operator import resolve_operator_principal
+from app.composition.purchase_inventory import collect_inventory
 from app.composition.purchase_recovery import recover_financial
 from app.composition.purchases import advance_purchase
 from app.composition.reconciliation import reconcile_subscription
@@ -47,8 +48,8 @@ from app.domains.purchases.contracts import PreparationIncident, Purchase, Purch
 from app.infrastructure.preflight import PreflightBudget, PreflightDeadlineExceeded
 from app.infrastructure.queries import billing_background, billing_work
 from app.http.dependencies import get_session_factory
-from app.integrations.lbx.errors import LbxUnavailable
-from app.integrations.lbx.financial import Agreement, NewAgreement
+from app.integrations.lbx.errors import LbxCreateNotSent, LbxUnavailable
+from app.integrations.lbx.financial import Agreement, NewAgreement, NewSubscription, Subscription
 from app.jobs.billing import BillingWorker
 from app.models import (
     AccessInvalidationOutbox,
@@ -191,6 +192,13 @@ def never_sent_after_attempt(factory: sessionmaker[Session], purchase: Purchase)
     return service.read_purchase(factory, purchase.user_id, purchase.id)
 
 
+def add_waiting_subscription(transport: PurchaseTransport, agreement_id: str) -> None:
+    point = subscription_factory().model_dump(mode="json")
+    point.update(agreement_id=int(agreement_id), state=-2, total_price=100)
+    point["services"][0].update(multiplicator=1, price=100)
+    transport.subscriptions.append(point)
+
+
 @pytest.mark.parametrize(
     "scenario",
     ["agreement", "customer", "scheduled_termination", "other_ended_subscription", "tariff_changes_after_list", "none"],
@@ -238,31 +246,7 @@ async def test_resolution_checks_subscription_point_after_proven_not_sent(
 
         if scenario != "none":
             # A manager creates a subscription on the existing agreement outside Portal.
-            transport.subscriptions.append(
-                {
-                    "subscription_id": 567,
-                    "agreement_id": int(agreement.bound_id),
-                    "tariff_id": 701,
-                    "period_id": 901,
-                    "period_type": 3,
-                    "period_length": 1,
-                    "state": -2,
-                    "current_blocking": 0,
-                    "is_demo": False,
-                    "is_offer_agrm": False,
-                    "total_price": 100,
-                    "currency_symbol": "RUB",
-                    "services": [
-                        {
-                            "tariff_service_id": 1001,
-                            "multiplicator": 1,
-                            "price": 100,
-                            "periodic_service": 1,
-                            "bulk_service": False,
-                        }
-                    ],
-                }
-            )
+            add_waiting_subscription(transport, agreement.bound_id)
             if scenario == "tariff_changes_after_list":
                 point = transport.subscriptions[0]
                 point.update(tariff_id=702)
@@ -310,6 +294,117 @@ async def test_resolution_checks_subscription_point_after_proven_not_sent(
         assert retained.latest.point_read_at < request.evidence.drained_at
         assert retained.conflict is None
         assert before.held and service.read_purchase(factory, purchase.user_id, purchase.id) == before
+
+
+@pytest.mark.parametrize("discovery", ["customer", "agreement", "different_terms"])
+async def test_pending_subscription_point_survives_listing_omission(
+    background_scenario: tuple,
+    postgres_session_factory: sessionmaker[Session],
+    monkeypatch: pytest.MonkeyPatch,
+    discovery: str,
+) -> None:
+    transport, sources, purchase = background_scenario
+    factory, config = postgres_session_factory, step1_settings()
+    client = sources.require_lbx()
+    discover = client.discover_subscriptions
+
+    async def scoped_discovery(
+        *, user_id: int, budget: PreflightBudget, agreement_id: int | None = None
+    ) -> tuple[Subscription, ...]:
+        if agreement_id is not None and not transport.subscriptions:
+            raise LbxUnavailable()
+        if agreement_id is None and discovery == "agreement":
+            return ()
+        return await discover(user_id=user_id, budget=budget, agreement_id=agreement_id)
+
+    async def advance() -> Purchase:
+        return await advance_purchase(sources, config, factory=factory, token=TOKEN, purchase_id=purchase.id)
+
+    with monkeypatch.context() as patch:
+        patch.setattr(client, "discover_subscriptions", scoped_discovery)
+        with pytest.raises(LbxUnavailable):
+            await advance()
+        pending = service.read_purchase(factory, purchase.user_id, purchase.id)
+        agreement, subscription = pending.operations
+        assert agreement.state == State.BOUND and subscription.state == State.PENDING
+        assert job(factory, Work.EXTERNAL_CREATE_RECOVERY, subscription.id).payload_document["last_failure"] == {
+            "code": PreparationIncident.INVENTORY_INCOMPLETE
+        }
+        add_waiting_subscription(transport, agreement.bound_id)
+        if discovery == "different_terms":
+            transport.subscriptions[0]["total_price"] = 101
+        refusal = (
+            "purchase_inventory_incomplete" if discovery == "agreement" else "purchase_existing_subscription_review"
+        )
+        with pytest.raises(PurchaseRefused, match=refusal):
+            await advance()
+    assert any(req.url.path.endswith("/subscriptions/567") for req in transport.requests)
+    if discovery == "different_terms":
+        saved = service.read_purchase(factory, purchase.user_id, purchase.id)
+        assert saved.held and saved.operations[1].point_history is None
+        assert transport.creates("/subscriptions") == 0
+        return
+    transport.hide.add("/subscriptions")
+    with pytest.raises(PurchaseRefused, match="purchase_history_unproven"):
+        await advance()
+    saved = service.read_purchase(factory, purchase.user_id, purchase.id)
+    sub = saved.operations[1]
+    assert saved.held and sub.state == State.PENDING and sub.bound_id is sub.candidate_id is sub.deadline is None
+    assert sub.point_history.latest.provider_object_id == "567"
+    assert transport.creates("/subscriptions") == 0
+    transport.agreements[0]["close_date"] = datetime.now(UTC).date().isoformat()
+    request = request_for(factory, saved, transport, agreement=True, sub=False)
+    with pytest.raises(PurchaseRefused, match="purchase_resolution_not_sent_unproven"):
+        purchase_resolution.resolve_purchase(factory, config, request, PRINCIPAL)
+    assert service.read_purchase(factory, saved.user_id, saved.id).held
+
+
+@pytest.mark.parametrize("waiting_subscription", [False, True])
+async def test_changed_terms_review_resolution_after_agreement_recovery(
+    background_scenario: tuple,
+    postgres_session_factory: sessionmaker[Session],
+    waiting_subscription: bool,
+) -> None:
+    transport, sources, purchase = background_scenario
+    factory, config = postgres_session_factory, step1_settings()
+    transport.fail_create = "/agreements"
+    transport.hide.add("/agreements")
+    await advance_purchase(sources, config, factory=factory, token=TOKEN, purchase_id=purchase.id)
+    transport.change_price()
+    transport.hide.clear()
+    review = await advance_purchase(sources, config, factory=factory, token=TOKEN, purchase_id=purchase.id)
+    assert review.held and review.state == Intent.MANUAL_REVIEW
+    assert review.reason == "purchase_terms_changed_after_preparation"
+    assert tuple(op.state for op in review.operations) == (State.BOUND, State.MANUAL_REVIEW)
+    assert transport.creates("/subscriptions") == 0
+    if waiting_subscription:
+        add_waiting_subscription(transport, review.operations[0].bound_id)
+        async with sources.billing.operation(bound_scope=False) as budget:
+            inventory = await collect_inventory(
+                sources.require_lbx(),
+                sources.billing,
+                config,
+                factory=factory,
+                customer=service.customer_for_purchase(factory, config, review),
+                budget=budget,
+            )
+        assert not inventory.complete and review.id not in inventory.conflicts
+        current = service.read_purchase(factory, review.user_id, review.id)
+        assert current.operations[1].point_history is not None
+        retained = job(factory, Work.EXTERNAL_CREATE_RECOVERY, current.operations[1].id)
+        assert retained.work_state == BillingWorkState.DONE and retained.attempt_count == 0
+        assert retained.active_recovery_deadline_at is None
+    transport.agreements[0]["close_date"] = datetime.now(UTC).date().isoformat()
+    request = request_for(factory, review, transport, agreement=True, sub=False)
+    if waiting_subscription:
+        with pytest.raises(PurchaseRefused, match="purchase_resolution_not_sent_unproven"):
+            purchase_resolution.resolve_purchase(factory, config, request, PRINCIPAL)
+        assert service.read_purchase(factory, review.user_id, review.id).held
+        return
+    result = purchase_resolution.resolve_purchase(factory, config, request, PRINCIPAL)
+    assert result.state == Intent.RESOLVED_EXTERNAL_TERMINAL
+    assert not service.read_purchase(factory, review.user_id, review.id).held
+    assert purchase_resolution.resolve_purchase(factory, config, request, PRINCIPAL) == result
 
 
 @pytest.mark.parametrize("mismatch", ["tariff", "period"])
@@ -1247,6 +1342,41 @@ async def test_resolution_retires_only_owned_primary_and_replacement_gets_first_
         widget = await client.post("/api/billing/widget-bootstrap", json={"purchase_intent_id": str(purchase.id)})
         assert widget.status_code == 409 and widget.json()["detail"]["code"] == "purchase_not_prepared"
     assert len(transport.requests) == before_reads
+
+
+async def test_downgrade_refuses_unbound_subscription_with_only_point_evidence(
+    background_scenario: tuple,
+    postgres_session_factory: sessionmaker[Session],
+    database_test_url: URL,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    transport, sources, purchase = background_scenario
+    factory, config = postgres_session_factory, step1_settings()
+
+    async def not_sent(command: NewSubscription, *, budget: PreflightBudget) -> int:
+        raise LbxCreateNotSent()
+
+    monkeypatch.setattr(sources.require_lbx(), "create_subscription", not_sent)
+    unsent = await advance_purchase(sources, config, factory=factory, token=TOKEN, purchase_id=purchase.id)
+    assert unsent.operations[1].state == State.PROVEN_NOT_SENT
+    assert unsent.operations[0].point_history.latest.provider_object_id == unsent.operations[0].bound_id
+    with alembic_test_config(database_test_url) as migration:
+        # A bound agreement's ordinary point and a clean no-send are compatible.
+        command.downgrade(migration, "20261123_0014")
+        command.upgrade(migration, "20261130_0015")
+        add_waiting_subscription(transport, unsent.operations[0].bound_id)
+        with pytest.raises(PurchaseRefused, match="purchase_existing_subscription_review"):
+            await advance_purchase(sources, config, factory=factory, token=TOKEN, purchase_id=purchase.id)
+        sub = service.read_purchase(factory, purchase.user_id, purchase.id).operations[1]
+        assert sub.point_history.latest.provider_object_id == "567" and sub.candidate_id is sub.bound_id is None
+        with pytest.raises(RuntimeError, match="point evidence"):
+            command.downgrade(migration, "20261123_0014")
+        with factory() as db:
+            assert db.scalar(text("SELECT version_num FROM alembic_version")) == "20261130_0015"
+        assert (
+            service.read_purchase(factory, purchase.user_id, purchase.id).operations[1].point_history
+            == sub.point_history
+        )
 
 
 async def test_purchase_resolution_migration_preserves_history_and_guards_downgrade(

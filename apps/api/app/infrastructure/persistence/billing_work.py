@@ -79,7 +79,7 @@ def coalesce(
     db.execute(statement)
 
 
-def ensure_recovery(db: Session, operation_id: str, due: datetime, *, bound: bool = False) -> None:
+def ensure_recovery(db: Session, operation_id: str, due: datetime, *, done: bool = False) -> None:
     """Preserve receipt payload and send lease when repairing a missing queue row."""
     insert = pg_insert if db.get_bind().dialect.name == "postgresql" else sqlite_insert
     db.execute(
@@ -94,7 +94,7 @@ def ensure_recovery(db: Session, operation_id: str, due: datetime, *, bound: boo
             payload_document={},
             priority=0,
             next_attempt_at=due,
-            work_state=BillingWorkState.DONE if bound else BillingWorkState.PENDING,
+            work_state=BillingWorkState.DONE if done else BillingWorkState.PENDING,
             enqueue_generation=0,
             attempt_count=0,
         )
