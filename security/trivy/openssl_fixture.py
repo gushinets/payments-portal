@@ -14,6 +14,7 @@ import tempfile
 import time
 from pathlib import Path
 from types import FrameType
+from typing import BinaryIO
 
 HERE = Path(__file__).resolve().parent
 PG_IMAGE = "postgres:18.4-alpine3.22@sha256:774521500f4c22761b25a6bdb772a0a3c2e8dd32468210bdad9231c5752ea398"
@@ -65,9 +66,8 @@ def mount(path: Path, target: str) -> list[str]:
     return ["--volume", f"{path}:{target}:ro"]
 
 
-def read_json(path: Path) -> dict:
-    with path.open("rb") as stream:
-        raw = stream.read(MAX_JSON + 1)
+def read_json(stream: BinaryIO) -> dict:
+    raw = stream.read(MAX_JSON + 1)
     if len(raw) > MAX_JSON:
         raise Failure("invalid_manifest", 2)
     manifest = json.loads(raw)
@@ -324,17 +324,7 @@ class Fixture:
                 "https",
                 args,
                 self.image,
-                (
-                    "python",
-                    PROBE,
-                    "serve-https",
-                    "--port",
-                    "8443",
-                    "--cert",
-                    RUN + "/server.pem",
-                    "--key",
-                    RUN + "/server.key",
-                ),
+                ("python", PROBE, "serve-https"),
                 detached=True,
             )
         )
@@ -487,19 +477,7 @@ class Fixture:
                 order,
                 args,
                 self.image,
-                (
-                    "python",
-                    PROBE,
-                    "check",
-                    "--order",
-                    order,
-                    "--expected",
-                    RUN + "/expected.json",
-                    "--https-url",
-                    HTTPS,
-                    "--ca",
-                    RUN + "/ca.pem",
-                ),
+                ("python", PROBE, "check", "--order", order),
             )
             data = self.probe_result(result)
             families = manifest["families"]
@@ -587,7 +565,7 @@ class Fixture:
         return ok and not remaining_containers and not remaining_networks
 
 
-def main(args: list[str]) -> int:
+def main(args: list[str], manifest_stream: BinaryIO) -> int:
     report = {
         "schema_version": 1,
         "status": "error",
@@ -612,9 +590,9 @@ def main(args: list[str]) -> int:
     for number in signals:
         signal.signal(number, interrupt)
     try:
-        if len(args) != 3 or args[1] != "--openssl-contract" or not args[0] or args[0].startswith("-"):
+        if len(args) != 1 or not args[0] or args[0].startswith("-"):
             raise Failure("usage", 2)
-        manifest = read_json(Path(args[2]))
+        manifest = read_json(manifest_stream)
         with tempfile.TemporaryDirectory(prefix="any972-") as directory:
             fixture = Fixture(args[0], Path(directory))
             report = fixture.report
@@ -669,4 +647,4 @@ def main(args: list[str]) -> int:
 
 
 if __name__ == "__main__":
-    raise SystemExit(main(sys.argv[1:]))
+    raise SystemExit(main(sys.argv[1:], sys.stdin.buffer))

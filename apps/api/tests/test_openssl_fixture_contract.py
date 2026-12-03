@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import importlib.util
+import io
 import json
 import subprocess
 import sys
@@ -25,7 +26,8 @@ def test_bad_input_emits_only_bounded_json(tmp_path: Path) -> None:
     expected = tmp_path / "secret-path.json"
     expected.write_text("invalid-sensitive-text", encoding="utf-8")
     result = subprocess.run(
-        [sys.executable, str(FIXTURE), "synthetic", "--openssl-contract", str(expected)],
+        [sys.executable, str(FIXTURE), "synthetic"],
+        input=expected.read_bytes(),
         capture_output=True,
         check=False,
         timeout=10,
@@ -34,6 +36,7 @@ def test_bad_input_emits_only_bounded_json(tmp_path: Path) -> None:
     assert not result.stderr
     assert len(result.stdout) <= 32768
     assert json.loads(result.stdout)["status"] == "error"
+    assert json.loads(result.stdout)["reason"] == "invalid_input_or_environment"
     assert b"secret-path" not in result.stdout
     assert b"sensitive" not in result.stdout
 
@@ -128,14 +131,11 @@ def test_cleanup_targets_only_owned_resources_and_removes_volumes(
 
 @pytest.mark.parametrize("exit_code", [1, 2, 124, 130, 143])
 def test_failure_cleans_partial_fixture_before_single_report(
-    tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
     capsys: pytest.CaptureFixture[str],
     exit_code: int,
 ) -> None:
     module = load_fixture()
-    expected = tmp_path / "expected.json"
-    expected.write_text("{}", encoding="utf-8")
     cleanup = []
 
     def interrupted(self: object, manifest: dict) -> None:
@@ -148,7 +148,7 @@ def test_failure_cleans_partial_fixture_before_single_report(
     monkeypatch.setattr(module.Fixture, "verify", interrupted)
     monkeypatch.setattr(module.Fixture, "cleanup", cleaned)
     monkeypatch.setattr(module.signal, "signal", lambda *_args: None)
-    assert module.main(["image", "--openssl-contract", str(expected)]) == exit_code
+    assert module.main(["image"], io.BytesIO(b"{}")) == exit_code
     assert cleanup == [True]
     output = capsys.readouterr()
     assert not output.err and len(output.out.splitlines()) == 1

@@ -68,6 +68,9 @@ ROLES = {
 }
 HEX = r"[0-9a-f]{64}"
 FAMILIES = {"system", "wheel"}
+FIXTURE_DIR = Path("/run/any972")
+HTTPS_HOST = "https.any972.test"
+HTTPS_PORT = 8443
 PROBE_FAILURES = frozenset(
     {
         "accepted_invalid_peer",
@@ -208,16 +211,17 @@ def mapped_native() -> set[Path]:
         path = Path(fields[5])
         if not (re.match(r"lib(?:ssl|crypto|pq)[.-]", path.name) or "ossl-modules" in path.parts):
             continue
-        require(
-            not fields[5].endswith(" (deleted)") and path.resolve(strict=True) == path,
-            "mapped_path",
-        )
-        stat = path.stat()
-        mapped = Path("/proc/self/map_files") / fields[0]
+        require(re.fullmatch(r"[0-9a-f]+-[0-9a-f]+", fields[0]) is not None, "mapped_path")
+        # The kernel owns this symlink. Verify it matches the maps entry before
+        # opening anything at the target, including an unexpected library.
+        target = os.readlink(f"/proc/self/map_files/{fields[0]}")
+        require(target == fields[5] and not target.endswith(" (deleted)"), "mapped_path")
+        path = Path(target)
+        require(path.resolve(strict=True) == path, "mapped_path")
         # Overlayfs can report the backing device in maps and the overlay
         # device in stat. Check the kernel's mapping target and inode.
         require(
-            os.readlink(mapped) == str(path) and stat.st_ino == int(fields[4]),
+            path.stat().st_ino == int(fields[4]),
             "mapped_inode",
         )
         paths.add(path)
@@ -403,26 +407,19 @@ def check_digest() -> None:
 
 
 @contextmanager
-def https_get(url: str, ca: str) -> Iterator[None]:
+def https_get() -> Iterator[None]:
     import http.client
     import ssl
-    from urllib.parse import urlsplit
 
-    peer = urlsplit(url)
-    require(
-        peer.scheme == "https"
-        and peer.hostname is not None
-        and peer.username is None
-        and peer.password is None
-        and peer.path == "/health"
-        and not peer.query
-        and not peer.fragment,
-        "https_url",
-    )
+    context = ssl.SSLContext(ssl.PROTOCOL_TLS_CLIENT)
+    context.minimum_version = ssl.TLSVersion.TLSv1_2
+    context.verify_mode = ssl.CERT_REQUIRED
+    context.check_hostname = True
+    context.load_verify_locations(cafile=str(FIXTURE_DIR / "ca.pem"))
     conn = http.client.HTTPSConnection(
-        peer.hostname,
-        peer.port,
-        context=ssl.create_default_context(cafile=ca),
+        HTTPS_HOST,
+        HTTPS_PORT,
+        context=context,
         timeout=5,
     )
     try:
@@ -528,8 +525,8 @@ def serve(port: int, cert: str, key: str) -> None:
         server.serve_forever()
 
 
-def capture(expected: Manifest, url: str, ca: str) -> Evidence:
-    with https_get(url, ca), database():
+def capture(expected: Manifest) -> Evidence:
+    with https_get(), database():
         check_digest()
         return native_checks(expected)
 
@@ -538,9 +535,9 @@ class InvalidInventory(ProbeFailure):
     pass
 
 
-def read_manifest(path: Path, image_id: str) -> Manifest:
+def read_manifest(image_id: str) -> Manifest:
     try:
-        with path.open("rb") as stream:
+        with (FIXTURE_DIR / "expected.json").open("rb") as stream:
             raw = stream.read(32769)
         require(len(raw) <= 32768, "manifest")
         return validate_manifest(json.loads(raw), image_id)
@@ -581,24 +578,19 @@ def main() -> int:
         commands = parser.add_subparsers(dest="command", required=True)
         check = commands.add_parser("check")
         check.add_argument("--order", choices=("ssl-first", "psycopg-first"), required=True)
-        for option in ("expected", "https-url", "ca"):
-            check.add_argument("--" + option, required=True)
         reject = commands.add_parser("db-rejection")
         reject.add_argument("--reason", choices=("unknown_issuer", "hostname_mismatch"), required=True)
-        server = commands.add_parser("serve-https")
-        server.add_argument("--port", type=int, required=True)
-        server.add_argument("--cert", required=True)
-        server.add_argument("--key", required=True)
+        commands.add_parser("serve-https")
         args = parser.parse_args()
         if args.command == "serve-https":
-            serve(args.port, args.cert, args.key)
+            serve(HTTPS_PORT, str(FIXTURE_DIR / "server.pem"), str(FIXTURE_DIR / "server.key"))
             return 0
         enable_deadline()
         if args.command == "check":
             result["order"] = args.order
-            expected = read_manifest(Path(args.expected), os.environ.get("PROBE_IMAGE_ID", ""))
+            expected = read_manifest(os.environ.get("PROBE_IMAGE_ID", ""))
             imports(args.order)
-            result.update(capture(expected, args.https_url, args.ca), check="native_tls")
+            result.update(capture(expected), check="native_tls")
         else:
             db_rejection(args.reason)
             result["check"] = args.reason

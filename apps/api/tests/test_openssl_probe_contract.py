@@ -87,6 +87,22 @@ def test_rejected_arguments_are_redacted() -> None:
     assert json.loads(process.stdout)["status"] == "error"
 
 
+def test_native_probe_does_not_accept_external_fixture_inputs(monkeypatch: pytest.MonkeyPatch) -> None:
+    probe = runpy.run_path(str(PROBE))
+    main = probe["main"]
+    monkeypatch.setattr(sys, "argv", ["probe", "check", "--order", "ssl-first"])
+    reached = []
+    monkeypatch.setitem(main.__globals__, "enable_deadline", lambda: reached.append(True))
+    monkeypatch.setitem(main.__globals__, "read_manifest", lambda *_args: manifest())
+    monkeypatch.setitem(main.__globals__, "imports", lambda _order: None)
+    monkeypatch.setitem(main.__globals__, "capture", lambda *_args: {})
+    assert main() == 0
+    assert reached == [True]
+    monkeypatch.setattr(sys, "argv", ["probe", "check", "--order", "ssl-first", "--expected", "outside.json"])
+    assert main() == 2
+    assert reached == [True]
+
+
 def test_elf_inspector_reads_dynamic_soname() -> None:
     inspect = runpy.run_path(str(SCRIPTS / "inspect-api-components.py"))["elf_dynamic_info"]
     elf = bytearray(512)
@@ -164,7 +180,7 @@ def test_simultaneous_https_and_postgres_lifetime(monkeypatch: pytest.MonkeyPatc
         return {"sha256": {}}
 
     monkeypatch.setitem(capture.__globals__, "native_checks", inspect)
-    assert capture(manifest(), "https://peer/health", "ca") == {"sha256": {}}
+    assert capture(manifest()) == {"sha256": {}}
     assert not open_peers
 
 

@@ -2,10 +2,19 @@
 # Verify the exact scanned image against disposable PostgreSQL without runtime downloads.
 set -eu
 if [ "$#" -ne 1 ]; then
+  python_bin=python
   if command -v python3 >/dev/null 2>&1; then
-    exec python3 "$(dirname "$0")/openssl_fixture.py" "$@"
+    python_bin=python3
   fi
-  exec python "$(dirname "$0")/openssl_fixture.py" "$@"
+  fixture="$(dirname "$0")/openssl_fixture.py"
+  if [ "$#" -eq 3 ] && [ "$2" = --openssl-contract ]; then
+    # The operator selects a local manifest. The Python fixture only reads its bytes.
+    if [ -f "$3" ] && [ -r "$3" ]; then
+      exec "$python_bin" "$fixture" "$1" < "$3"
+    fi
+    exec "$python_bin" "$fixture" "$1" < /dev/null
+  fi
+  exec "$python_bin" "$fixture" < /dev/null
 fi
 image_ref=${1:?Usage: verify-api-postgres.sh IMAGE}
 network_id=""
