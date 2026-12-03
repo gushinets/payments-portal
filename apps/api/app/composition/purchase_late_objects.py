@@ -163,23 +163,6 @@ async def retain_late_subscription(
             lifecycle, _, _ = financial.subscription_lifecycle(point)
         except LbxResponseInvalid:
             pass
-    if lifecycle is not None and lifecycle != Lifecycle.ENDED:
-        await delegate(
-            record_late_point,
-            factory,
-            owner,
-            customer,
-            read,
-            FinancialPoint(
-                kind=Kind.SUBSCRIPTION,
-                provider_object_id=subscription_id,
-                fact=Fact.SUBSCRIPTION_NON_ENDED,
-                point_read_at=point_at,
-            ),
-            observed_agreement_id=agreement_id,
-            source=source,
-            work_claim=work_claim,
-        )
     try:
         await retain_open_late_agreement(
             factory,
@@ -192,6 +175,25 @@ async def retain_late_subscription(
         )
     except LbxResponseInvalid:
         return LateSubscriptionCheck.UNPROVEN
+    finally:
+        # Each GET has its own witness and can be retained independently.
+        if lifecycle is not None and lifecycle != Lifecycle.ENDED:
+            await delegate(
+                record_late_point,
+                factory,
+                owner,
+                customer,
+                read,
+                FinancialPoint(
+                    kind=Kind.SUBSCRIPTION,
+                    provider_object_id=subscription_id,
+                    fact=Fact.SUBSCRIPTION_NON_ENDED,
+                    point_read_at=point_at,
+                ),
+                observed_agreement_id=agreement_id,
+                source=source,
+                work_claim=work_claim,
+            )
     return LateSubscriptionCheck.PROVEN if lifecycle is not None else LateSubscriptionCheck.UNPROVEN
 
 

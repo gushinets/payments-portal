@@ -18,7 +18,7 @@ from sqlalchemy.orm import Session, sessionmaker
 from starlette.concurrency import run_in_threadpool
 
 from app.cli import billing_purchases
-from app.composition import late_case_closure, reconciliation
+from app.composition import late_case_closure, purchase_late_objects, reconciliation
 from app.composition.billing_operator import resolve_review
 from app.composition.late_case_closure import close_late_case
 from app.composition.purchases import advance_purchase
@@ -26,7 +26,7 @@ from app.core import database
 from app.core.settings import Settings
 from app.domains.billing.contracts import BillingRefused
 from app.domains.billing.discovery import DISCOVERY_SCHEMA, primary_review
-from app.domains.billing.late_object_contracts import LATE_CASE_SCHEMA, LateCaseInspection, LateClosureRequest
+from app.domains.billing.late_object_contracts import LATE_CASE_SCHEMA, LateCaseInspection, LateClosureRequest, LateRead
 from app.domains.billing.late_purchase_cases import start_late_read
 from app.domains.billing.operator_contracts import ResolutionRequest
 from app.domains.billing.purchase_resolution_audit import require_available_object
@@ -963,6 +963,45 @@ async def test_inventory_retains_open_agreement_despite_a_different_terminal_sub
     assert case.evidence.point.provider_object_id == str(second_agreement["agreement_id"])
 
     omitted.add(first_subscription["subscription_id"])
+    transport.requests.clear()
+    with pytest.raises(PurchaseRefused, match="purchase_late_object_review_required"):
+        await advance_purchase(sources, config, factory=factory, token=TOKEN, purchase_id=replacement.id)
+    assert (transport.creates("/agreements"), transport.creates("/subscriptions")) == (0, 0)
+
+
+async def test_inventory_retains_open_agreement_when_subscription_point_time_is_stale(
+    background_scenario: tuple,
+    postgres_session_factory: sessionmaker[Session],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    transport, sources, original = background_scenario
+    factory, config = postgres_session_factory, step1_settings()
+    original = synthetic_prepare(factory, transport, original, uncertain=False)
+    resolve_terminal_fixture(factory, config, original, transport)
+    agreement = transport.agreements[0]
+    agreement["close_date"] = None
+    transport.subscriptions[0]["state"] = -2
+    replacement = await accept(sources, factory, key="replacement-after-clock-step")
+
+    def start_before_clock_step(
+        factory: sessionmaker[Session], account: str, kind: Kind, provider_id: str, customer_id: UUID
+    ) -> LateRead:
+        read = start_late_read(factory, account, kind, provider_id, customer_id)
+        if kind == Kind.SUBSCRIPTION:
+            # Only the subscription starts before the backward step. The agreement uses the corrected clock.
+            return replace(read, started_at=read.started_at + timedelta(minutes=1))
+        return read
+
+    with monkeypatch.context() as patch:
+        patch.setattr(purchase_late_objects, "start_late_read", start_before_clock_step)
+        result = await inventory(sources, factory, replacement)
+
+    assert not result.complete
+    (case,) = cases_for(factory, original)
+    assert case.evidence.point.kind == Kind.AGREEMENT
+    assert case.evidence.point.provider_object_id == str(agreement["agreement_id"])
+
+    transport.hide.add("/subscriptions")
     transport.requests.clear()
     with pytest.raises(PurchaseRefused, match="purchase_late_object_review_required"):
         await advance_purchase(sources, config, factory=factory, token=TOKEN, purchase_id=replacement.id)
