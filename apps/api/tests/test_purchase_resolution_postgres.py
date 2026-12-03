@@ -4,6 +4,7 @@ import json
 import copy
 import subprocess
 import sys
+from dataclasses import replace
 from datetime import UTC, date, datetime, timedelta, timezone
 from pathlib import Path
 from uuid import uuid4
@@ -24,6 +25,7 @@ from app.composition import purchase_resolution, purchases
 from app.composition.backend_consumers import initialize_backend_consumers
 from app.composition.mapping_operator import resolve_operator_principal
 from app.composition.purchase_inventory import collect_inventory
+from app.composition.purchase_observation import prepared_subscription_observation
 from app.composition.purchase_recovery import recover_financial
 from app.composition.purchases import advance_purchase
 from app.composition.reconciliation import reconcile_subscription
@@ -197,6 +199,62 @@ def add_waiting_subscription(transport: PurchaseTransport, agreement_id: str) ->
     point.update(agreement_id=int(agreement_id), state=-2, total_price=100)
     point["services"][0].update(multiplicator=1, price=100)
     transport.subscriptions.append(point)
+
+
+async def test_conflicting_receipt_after_get_preserves_point_and_blocks_binding_and_resolution(
+    background_scenario: tuple,
+    postgres_session_factory: sessionmaker[Session],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    transport, sources, purchase = background_scenario
+    factory, config = postgres_session_factory, step1_settings()
+    purchase = synthetic_prepare(factory, transport, purchase, uncertain=True)
+    operation = purchase.operations[1]
+    assert operation.state == State.POSSIBLE_SEND and operation.candidate_id is None
+    (point_a,) = transport.subscriptions
+    receipt_id = point_a["subscription_id"] + 1
+    point_b = {**point_a, "subscription_id": receipt_id}
+    client = sources.require_lbx()
+    get_subscription = client.get_subscription
+
+    async def read_then_save_receipt(*, subscription_id: int, budget: PreflightBudget) -> Subscription:
+        point = await get_subscription(subscription_id=subscription_id, budget=budget)
+        assert point.subscription_id == point_a["subscription_id"]
+        transport.subscriptions.append(point_b)
+        assert financial.record_receipt(factory, purchase, replace(operation, may_send=True), receipt_id)
+        return point
+
+    with monkeypatch.context() as patch:
+        patch.setattr(client, "get_subscription", read_then_save_receipt)
+        with pytest.raises(PurchaseRefused, match="purchase_pending"):
+            await recover_financial(sources, config, factory=factory, user_id=purchase.user_id, purchase_id=purchase.id)
+
+    saved = service.read_purchase(factory, purchase.user_id, purchase.id)
+    operation = saved.operations[1]
+    assert saved.held and operation.bound_id is None and operation.candidate_id == str(receipt_id)
+    assert operation.point_history is not None
+    assert operation.point_history.latest.provider_object_id == str(point_a["subscription_id"])
+    assert operation.point_history.latest.fact == FinancialPointFact.SUBSCRIPTION_NON_ENDED
+
+    # A later lookup sees only B. The retained point for A must still block it.
+    transport.subscriptions.remove(point_a)
+    with pytest.raises(PurchaseRefused, match="purchase_review_required"):
+        financial.bind_financial(
+            factory,
+            saved,
+            operation,
+            receipt_id,
+            proof=original_proof(factory, saved, operation, transport),
+            observation=prepared_subscription_observation(Subscription.model_validate(point_b), saved),
+        )
+
+    request = request_for(factory, saved, transport, agreement=True, sub=True).model_dump(mode="json")
+    request["evidence"]["subscription"].pop("discovered_ids")
+    with pytest.raises(PurchaseRefused, match="purchase_resolution_identity_conflict"):
+        purchase_resolution.resolve_purchase(
+            factory, config, PurchaseResolutionRequest.model_validate(request), PRINCIPAL
+        )
+    assert service.read_purchase(factory, purchase.user_id, purchase.id) == saved
 
 
 @pytest.mark.parametrize(

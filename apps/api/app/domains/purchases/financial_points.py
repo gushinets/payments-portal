@@ -233,8 +233,10 @@ def retain_original_point(
 
         if expected.bound_id is None and queries.financial_object_bound_elsewhere(db, op, point.provider_object_id):
             raise FinancialPointBoundElsewhere()
-        points = retain_locked_point(db, op, point, now, bound_agreement_at=bound_agreement_at)
+        points, receipt_conflict = retain_locked_point(db, op, point, now, bound_agreement_at=bound_agreement_at)
         db.commit()
+        if receipt_conflict:
+            raise PurchaseRefused("purchase_pending", 409)
         return points.conflict is not None
 
 
@@ -245,7 +247,8 @@ def retain_locked_point(
     now: datetime,
     *,
     bound_agreement_at: datetime | None = None,
-) -> FinancialPointHistory:
+) -> tuple[FinancialPointHistory, bool]:
+    """Retain the point and report a conflicting receipt on an unbound operation."""
     since = bound_agreement_at or op.unknown_since
     if since is None or not as_utc(since) <= point.point_read_at <= now:
         raise PurchaseRefused("purchase_history_unproven", 409)
@@ -265,10 +268,11 @@ def retain_locked_point(
     except BillingRowLockBusy:
         raise PurchaseRefused("billing_busy", 503) from None
     candidate = work.payload_document.get("candidate_id")
-    if candidate is not None and candidate != point.provider_object_id:
+    receipt_conflict = candidate is not None and candidate != point.provider_object_id
+    if receipt_conflict and op.bound_external_object_id is not None:
         raise PurchaseRefused("purchase_pending", 409)
     points = service.read_point_history(work, point.kind)
     retained = points.retain(point) if points is not None else FinancialPointHistory(latest=point)
     if retained != points:
         work.payload_document = {**work.payload_document, "point_facts": retained.model_dump(mode="json")}
-    return retained
+    return retained, receipt_conflict
