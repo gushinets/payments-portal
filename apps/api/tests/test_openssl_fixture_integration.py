@@ -32,9 +32,14 @@ def test_final_image_openssl_fixture() -> None:
     assert len(result.stdout) <= 32768 and not result.stderr
     report = json.loads(result.stdout)
     assert result.returncode == 0, (report.get("failure_stage"), report.get("reason"))
+    assert report["schema_version"] == 2
     assert report["status"] == "pass" and report["cleanup"] == "passed"
     assert report["uid"] > 0
     assert report["checks"]["migration_cycle"] == "passed"
     assert report["checks"]["https_pools"] == "passed"
     assert report["checks"]["unknown_issuer"] == report["checks"]["hostname_mismatch"] == "passed"
     assert [probe["order"] for probe in report["probes"]] == ["ssl-first", "psycopg-first"]
+    manifest = json.loads(Path(expected).read_bytes())
+    for probe in report["probes"]:
+        assert probe["active_providers"] == manifest["active_providers"]
+        assert probe["providers"] == manifest["providers"]

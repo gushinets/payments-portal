@@ -4,6 +4,7 @@
 from __future__ import annotations
 
 import argparse
+import ctypes
 import json
 import os
 import re
@@ -46,7 +47,8 @@ class Evidence(TypedDict):
     paths: dict[str, str]
     sha256: dict[str, str]
     versions: Versions
-    default_provider: dict[str, bool]
+    providers: list[Provider]
+    active_providers: dict[str, list[str]]
 
 
 class Manifest(TypedDict):
@@ -57,6 +59,7 @@ class Manifest(TypedDict):
     roles: dict[str, Library]
     libpq: dict[str, int]
     providers: list[Provider]
+    active_providers: dict[str, list[str]]
 
 
 ROLES = {
@@ -68,6 +71,8 @@ ROLES = {
 }
 HEX = r"[0-9a-f]{64}"
 FAMILIES = {"system", "wheel"}
+PROVIDER_NAME = r"[a-zA-Z0-9_-]{1,64}"
+MAX_PROVIDERS = 16
 FIXTURE_DIR = Path("/run/any972")
 HTTPS_HOST = "https.any972.test"
 HTTPS_PORT = 8443
@@ -81,7 +86,7 @@ PROBE_FAILURES = frozenset(
         "database_query",
         "database_rejection",
         "database_tls",
-        "default_provider",
+        "active_providers",
         "digest",
         "elf",
         "families",
@@ -140,7 +145,7 @@ def validate_manifest(raw: Any, image_id: str) -> Manifest:
         return isinstance(value, str) and re.fullmatch(pattern, value) is not None
 
     require(keys(raw, set(Manifest.__annotations__)), "manifest")
-    require(type(raw["schema"]) is int and raw["schema"] == 1, "manifest")
+    require(type(raw["schema"]) is int and raw["schema"] == 2, "manifest")
     require(valid(image_id, "sha256:" + HEX) and raw["image_id"] == image_id, "image_id")
     require(raw["platform"] == "linux/amd64", "platform")
     require(keys(raw["families"], FAMILIES), "families")
@@ -177,7 +182,7 @@ def validate_manifest(raw: Any, image_id: str) -> Manifest:
     require(keys(raw["libpq"], {"build", "runtime"}), "libpq")
     require(all(type(v) is int and v > 0 for v in raw["libpq"].values()), "libpq")
     providers = raw["providers"]
-    require(isinstance(providers, list) and len(providers) <= 16, "providers")
+    require(isinstance(providers, list) and len(providers) <= MAX_PROVIDERS, "providers")
     provider_paths = set()
     for provider in providers:
         require(keys(provider, set(Provider.__annotations__)), "providers")
@@ -192,6 +197,17 @@ def validate_manifest(raw: Any, image_id: str) -> Manifest:
             "providers",
         )
         provider_paths.add(path)
+    active = raw["active_providers"]
+    require(keys(active, FAMILIES), "active_providers")
+    for names in active.values():
+        require(
+            isinstance(names, list)
+            and len(names) <= MAX_PROVIDERS
+            and all(valid(name, PROVIDER_NAME) for name in names)
+            and "default" in names
+            and names == sorted(set(names)),
+            "active_providers",
+        )
     return raw
 
 
@@ -273,10 +289,34 @@ def installed_providers(system_dir: Path) -> dict[Path, str]:
     return system | wheel
 
 
+def check_active_providers(lib: ctypes.CDLL, expected: list[str]) -> list[str]:
+    """Enumerate this libcrypto's default context after real TLS use."""
+    get_name = lib.OSSL_PROVIDER_get0_name
+    get_name.argtypes = [ctypes.c_void_p]
+    get_name.restype = ctypes.c_char_p
+    callback = ctypes.CFUNCTYPE(ctypes.c_int, ctypes.c_void_p, ctypes.c_void_p)
+    names: list[str] = []
+
+    @callback
+    def collect(provider: int, _data: int | None) -> int:
+        name = get_name(provider)
+        if not name or not re.fullmatch(PROVIDER_NAME.encode("ascii"), name) or len(names) >= MAX_PROVIDERS:
+            return 0
+        names.append(name.decode("ascii"))
+        return 1
+
+    enumerate_providers = lib.OSSL_PROVIDER_do_all
+    enumerate_providers.argtypes = [ctypes.c_void_p, callback, ctypes.c_void_p]
+    enumerate_providers.restype = ctypes.c_int
+    require(enumerate_providers(None, collect, None) == 1, "active_providers")
+    names.sort()
+    require(names == expected, "active_providers")
+    return names
+
+
 def native_checks(expected: Manifest) -> Evidence:
     import _hashlib
     import _ssl
-    import ctypes
     import hashlib
     import importlib.metadata
     import ssl
@@ -335,10 +375,12 @@ def native_checks(expected: Manifest) -> Evidence:
                 "search_path",
             )
     check_provider_set(expected["providers"], installed_providers(Path(roles["system_crypto"]["path"]).parent))
+    installed = []
     for provider in expected["providers"]:
         path = Path(provider["path"])
         elf, digest = inspect(path, {provider["family"] + "_crypto"})
         require(digest == provider["sha256"] and elf["soname"] in (None, path.name), "provider_identity")
+        installed.append(Provider(path=str(path), sha256=digest, family=provider["family"]))
     revision = subprocess.check_output(
         ["dpkg-query", "-W", "-f=${Version}", "libssl3t64"],
         timeout=4,
@@ -367,11 +409,7 @@ def native_checks(expected: Manifest) -> Evidence:
         version.restype = ctypes.c_char_p
         crypto_versions[family] = version(0).decode("ascii")
         require(crypto_versions[family] == families[family]["version"], "crypto_version")
-        available = lib.OSSL_PROVIDER_available
-        available.argtypes = [ctypes.c_void_p, ctypes.c_char_p]
-        available.restype = ctypes.c_int
-        providers[family] = available(None, b"default") == 1
-        require(providers[family], "default_provider")
+        providers[family] = check_active_providers(lib, expected["active_providers"][family])
     return {
         "paths": paths,
         "sha256": hashes,
@@ -384,7 +422,8 @@ def native_checks(expected: Manifest) -> Evidence:
             "libpq_build": build_version,
             "libpq_runtime": runtime_version,
         },
-        "default_provider": providers,
+        "providers": installed,
+        "active_providers": providers,
     }
 
 

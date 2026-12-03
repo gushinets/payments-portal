@@ -24,6 +24,7 @@ TLS = "/probe/verify-api-tls.py"
 PG = "pg.any972.test"
 HTTPS = "https://https.any972.test:8443/health"
 MAX_JSON = 32768
+REPORT_SCHEMA = 2
 HBA = """local all all trust
 hostssl all all all scram-sha-256
 hostnossl all all all reject
@@ -85,7 +86,7 @@ class Fixture:
         self.password = secrets.token_hex(24)
         self.deadline = time.monotonic() + 600
         self.stage = "input"
-        self.report = {"schema_version": 1, "checks": {}, "probes": []}
+        self.report = {"schema_version": REPORT_SCHEMA, "checks": {}, "probes": []}
         self.started = False
         self.probe = runpy.run_path(str(HERE / "verify-api-openssl.py"))
 
@@ -496,7 +497,8 @@ class Fixture:
                     "libpq_build": manifest["libpq"]["build"],
                     "libpq_runtime": manifest["libpq"]["runtime"],
                 },
-                "default_provider": {"system": True, "wheel": True},
+                "providers": manifest["providers"],
+                "active_providers": manifest["active_providers"],
             }
             if any(data.get(key) != value for key, value in evidence.items()):
                 raise Failure("invalid_native_evidence")
@@ -567,7 +569,7 @@ class Fixture:
 
 def main(args: list[str], manifest_stream: BinaryIO) -> int:
     report = {
-        "schema_version": 1,
+        "schema_version": REPORT_SCHEMA,
         "status": "error",
         "checks": {},
         "probes": [],
@@ -635,7 +637,7 @@ def main(args: list[str], manifest_stream: BinaryIO) -> int:
         code = 2
         output = json.dumps(
             {
-                "schema_version": 1,
+                "schema_version": REPORT_SCHEMA,
                 "status": "error",
                 "reason": "report_size",
                 "failure_stage": "output",

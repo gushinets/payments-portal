@@ -37,17 +37,25 @@ For each immutable image use the read-only component inspection invocation in .g
 
 | Manifest field | Required contents |
 | --- | --- |
-| schema, image_id, platform | 1, exact immutable image ID and linux/amd64 |
+| schema, image_id, platform | 2, exact immutable image ID and linux/amd64 |
 | families.system, families.wheel | Each contains intent (baseline, retain or update), package revision (wheel distribution version for wheel) and full OpenSSL version string. Retain uses previous approved bytes. |
 | roles | system_ssl, system_crypto, wheel_ssl, wheel_crypto, wheel_libpq. Each has path, soname and lowercase sha256. Use canonical absolute paths. |
 | libpq | Integer build and runtime versions from the verified wheel. |
 | providers | Array of approved optional loadable modules, each with path, sha256 and family. |
+| active_providers | Sorted, unique provider names expected in each default context (`system` and `wheel`) following normal TLS use. Review these names against the approved configuration before running. The retained control and local candidate expect `["default"]` in each family. The installed system `legacy` module remains inactive in ordinary operation. |
+
+For retained schema-1 artifacts, preserve the original manifest and report. Create a schema-2 copy of the manifest with the reviewed active-provider names and the original image, library and module identities.
 
 ## 3. Fixture verification
 
 Run against both immutable images. The original one-argument PostgreSQL verifier remains available. The opt-in fixture creates its own internal network, DNS aliases, ephemeral TLS and trust material, disposable PostgreSQL 18.4 server and HTTPS server. The published server certificate for each has only its correct DNS SAN. Neither port needs host exposure. The production API, migration and probe clients receive only public CA files and synthetic credentials. Use the existing app identity, dropped caps and no-new-privileges. Discard the fixture on any exit.
 
+Preload the peer once while registry access is available. For an offline run, confirm that its exact digest is already cached with `docker image inspect` before starting. The fixture uses `--pull=never`.
+
 ```sh
+PG_IMAGE='postgres:18.4-alpine3.22@sha256:774521500f4c22761b25a6bdb772a0a3c2e8dd32468210bdad9231c5752ea398'
+docker pull --platform linux/amd64 "$PG_IMAGE"
+test "$(docker image inspect --format '{{.Os}}/{{.Architecture}}' "$PG_IMAGE")" = linux/amd64 || exit 1
 sh security/trivy/verify-api-runtime.sh "$IMAGE"
 mkdir -p "$PWD/.harness/any972/tmp"
 export TMPDIR="$PWD/.harness/any972/tmp"
@@ -55,6 +63,8 @@ sh security/trivy/verify-api-postgres.sh "$IMAGE" --openssl-contract "$EXPECTED_
 ```
 
 The orchestration owner mounts scripts in /probe, trust at /run/any972/{ca,untrusted-ca}.pem and the expected inventory at /run/any972/expected.json. All clients use the local fixture. Kernel, LBX source and LBX account pools must each get 200/ok from https.any972.test:8443/health, reject the independently untrusted issuer and reject reachable wrong-https.any972.test specifically for hostname mismatch. The native worker runs fresh ssl-first and psycopg-first processes, performs HTTPS and real PostgreSQL queries, verifies pg_stat_ssl, the mapped library identities/bytes and each already-loaded crypto DSO version. Prove a known digest and compatibility with the synthetic baseline password.
+
+Require `linux/amd64` from the exact-digest cache check. In each worker, enumerate providers in each loaded libcrypto's default context while the TLS connections are open, using `OSSL_PROVIDER_do_all` before any availability probe or explicit provider load. Report the exact reviewed active names beside the installed module identities. An extra active provider fails qualification even if its module is installed and matches the expected hash. The installed-module check and a separate explicit legacy compatibility check have their own results.
 
 Pass the same explicit production DATABASE_URL with sslmode=verify-full, sslrootcert=/run/any972/ca.pem and connect_timeout=5 to Alembic and the actual default API command. Require upgrade head, downgrade base, upgrade head on the disposable database, live/ready responses, non-root UID and PID 1 restrictions. Repeat with the wrong CA and the reachable wrong-pg.any972.test alias. Require online Alembic failure and API refusal to become ready with the expected certificate cause. The default application may reject the DB during startup before it can serve a 503. Require trusted success again. No normal production migration is introduced.
 
@@ -170,6 +180,15 @@ The retry built and exported the runtime packages and installed them through dpk
 Return to the normal production recipe when Debian publishes a qualifying package and rebuild from the production source. Re-qualify both target IDs, the mapped library bytes and the same-database scan pair. A backport with an older upstream version requires explicit Debian fix evidence and a normal production rebuild. No production image or database was changed by the local build.
 
 The candidate passed the existing packaging and runtime fixture with UID 999. Both import orders mapped system OpenSSL 3.5.10 and the same private wheel OpenSSL 3.5.4 and libpq 18.0. The expected manifest was derived from the exported Debian package payloads and the independently reviewed wheel inventory. Its SHA-256 is `535e89e606ee06e01c2f1b0d1e2907305e409f0a59a248b4ae83782eeb3ce4a6`. The runtime report SHA-256 is `64930684deca1d81dc4874c1c3e7d6a084c2e1a5a3f0eb5728ecdb2b31a2388a`. Source Dockerfile SHA-256 is `c15249157eab6b71a57814cfa06582d46de55efeff2ef7112edacc0d7ec03ac3`. Both default and explicitly selected legacy providers loaded successfully. The system configuration and CA bundle hashes matched the baseline. The HTTPX pools, verified PostgreSQL connections and migrations, trust rejection, password compatibility, startup, liveness, readiness and fixture cleanup all passed.
+
+The December 3 provider review reran the full fixture on the same immutable control and candidate images. In both import orders, the system and wheel each reported only `default` as active and the system `legacy` module appeared in the installed inventory. A separate isolated candidate probe explicitly activated `legacy` and verified that the default-only policy rejected it. Cleanup passed on both full runs. Schema-2 evidence is retained under `.harness/any972/provider-review/` on D:.
+
+| Schema-2 evidence | SHA-256 |
+| --- | --- |
+| Control expected manifest | `b6436adaf06478ee41ae36bd97ca6bfc6af53218207798246b2ace76c7c60723` |
+| Control runtime report | `bf77a5b42831c31a21013aaffe625e12fdd361fe4e5f9b5636dcf211f76da95f` |
+| Candidate expected manifest | `88a174b6183ab0c1b78f8438133d5f55225e79a05d13080b4f6473a1d4eae051` |
+| Candidate runtime report | `34bd62a5b197ccb8ba895db3e4d0a7e41abd968d66529a4b3cb84c13bec88e90` |
 
 The real Trivy 0.72.0 pair completed at `2026-12-03T18:28:54Z`. The fresh DB was updated at `2026-12-03T13:06:23Z` and had SHA-256 `d3401e1202653d434c913aa483d2e4ab4dc970ea523ef3866ef9660fcc40014b` on both sides. The policy files were common to both scans. Sanitized reports and provenance are under `.harness/any972/experiment/scan-pair/` on D:. Baseline report SHA-256 is `2668d3d2948b157296a645e1579eee24b68e1757ac3c272f5c8b6f43202fdc8f`. Candidate report SHA-256 is `6d343d7c0c6d20cda39289782177abc540ad7dd084478aa7940e610e3ae38753`. Image and configuration identities are verified from Docker. Source and base fields in the scan provenance are caller declarations, corroborated here by the worktree and build receipt.
 

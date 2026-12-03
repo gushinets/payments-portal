@@ -6,6 +6,7 @@ import struct
 import subprocess
 import sys
 from pathlib import Path
+from unittest.mock import Mock
 
 import pytest
 
@@ -24,7 +25,7 @@ def manifest() -> dict:
         "wheel_libpq": f"{wheel}/libpq-1234.so.5",
     }
     return {
-        "schema": 1,
+        "schema": 2,
         "image_id": "sha256:" + "a" * 64,
         "platform": "linux/amd64",
         "families": {
@@ -36,6 +37,7 @@ def manifest() -> dict:
         },
         "libpq": {"build": 180000, "runtime": 180000},
         "providers": [],
+        "active_providers": {"system": ["default"], "wheel": ["default"]},
     }
 
 
@@ -224,3 +226,22 @@ def test_provider_inventory_requires_inactive_installed_module() -> None:
     probe["check_provider_set"](data["providers"], {installed: "system"})
     with pytest.raises(probe["ProbeFailure"], match="installed_providers"):
         probe["check_provider_set"](data["providers"], {installed: "wheel"})
+
+
+def test_unexpected_active_legacy_provider_is_rejected() -> None:
+    probe = runpy.run_path(str(PROBE))
+    lib = Mock()
+    lib.OSSL_PROVIDER_get0_name.side_effect = {1: b"legacy", 2: b"default"}.__getitem__
+    lib.OSSL_PROVIDER_do_all.side_effect = lambda _ctx, visit, data: visit(1, data) and visit(2, data)
+    assert probe["check_active_providers"](lib, ["default", "legacy"]) == ["default", "legacy"]
+    with pytest.raises(probe["ProbeFailure"], match="active_providers"):
+        probe["check_active_providers"](lib, ["default"])
+
+
+@pytest.mark.parametrize("names", [None, [], ["default", "default"], ["default", "../legacy"]])
+def test_manifest_requires_reviewed_active_provider_names(names: object) -> None:
+    probe = runpy.run_path(str(PROBE))
+    data = manifest()
+    data["active_providers"]["wheel"] = names
+    with pytest.raises(probe["ProbeFailure"], match="active_providers"):
+        probe["validate_manifest"](data, data["image_id"])
