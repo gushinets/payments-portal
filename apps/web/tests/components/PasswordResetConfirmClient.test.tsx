@@ -41,14 +41,55 @@ describe("password reset session ownership", () => {
       if (scenario !== "unmounted") expect(screen.getByText(ruMessages.PasswordReset.confirm.notices.success)).toBeVisible();
     } finally { window.removeEventListener(sessionChangedEvent, listener); }
   });
-  it("keeps the reset error and retry UI", async () => {
-    fetchMock.mockResolvedValue(new Response(JSON.stringify({ detail: { code: "password_reset_invalid" } }), { status: 400 }));
-    window.localStorage.setItem(sessionStorageKey, "original-token"); renderReset();
-    const fields = screen.getAllByLabelText(/Новый пароль|Повторите пароль/);
-    for (const field of fields) fireEvent.change(field, { target: { value: "Synthetic-password-123!" } });
-    fireEvent.submit(fields[0].closest("form")!);
-    await waitFor(() => expect(document.querySelector(".notice.error")).toBeVisible());
+  it("keeps the success message and sign-in link after completing the form", async () => {
+    const { confirm } = ruMessages.PasswordReset;
+    fetchMock.mockResolvedValue(new Response(JSON.stringify({ status: "password_reset" })));
+    renderReset();
+    const password = "Synthetic-password-123!";
+    fireEvent.change(screen.getByLabelText(confirm.fields.passwordLabel), { target: { value: password } });
+    fireEvent.change(screen.getByLabelText(confirm.fields.passwordConfirmLabel), { target: { value: password } });
+    const submitButton = screen.getByRole("button", { name: confirm.actions.submit });
+    const form = submitButton.closest("form")!;
+    fireEvent.click(submitButton);
+
+    expect(await screen.findByText(confirm.notices.success)).toBeVisible();
+    fireEvent.submit(form);
+
+    expect(screen.getByText(confirm.notices.success)).toBeVisible();
+    expect(screen.getByRole("link", { name: confirm.actions.signIn })).toHaveAttribute("href", "/ru/account");
+    expect(form).not.toBeInTheDocument();
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+  });
+
+  it("allows retrying with the same reset token after a password policy error", async () => {
+    const { confirm, errors } = ruMessages.PasswordReset;
+    fetchMock
+      .mockResolvedValueOnce(new Response(JSON.stringify({ detail: { code: "password_policy_not_met" } }), { status: 400 }))
+      .mockResolvedValueOnce(new Response(JSON.stringify({ status: "password_reset" })));
+    window.localStorage.setItem(sessionStorageKey, "original-token");
+    renderReset();
+
+    const password = screen.getByLabelText(confirm.fields.passwordLabel);
+    const confirmation = screen.getByLabelText(confirm.fields.passwordConfirmLabel);
+    const submitButton = screen.getByRole("button", { name: confirm.actions.submit });
+    fireEvent.change(password, { target: { value: "short" } });
+    fireEvent.change(confirmation, { target: { value: "short" } });
+    fireEvent.click(submitButton);
+
+    expect(await screen.findByText(errors.passwordPolicyNotMet)).toBeVisible();
     expect(window.localStorage.getItem(sessionStorageKey)).toBe("original-token");
-    expect(screen.getByRole("button", { name: ruMessages.PasswordReset.confirm.actions.submit })).toBeEnabled();
+    expect(submitButton).toBeEnabled();
+
+    const correctedPassword = "Synthetic-password-123!";
+    fireEvent.change(password, { target: { value: correctedPassword } });
+    fireEvent.change(confirmation, { target: { value: correctedPassword } });
+    fireEvent.click(submitButton);
+
+    expect(await screen.findByText(confirm.notices.success)).toBeVisible();
+    expect(screen.queryByText(errors.passwordPolicyNotMet)).not.toBeInTheDocument();
+    expect(fetchMock.mock.calls.map(([, request]) => JSON.parse(String(request?.body)))).toEqual([
+      { token: "reset-capability", password: "short" },
+      { token: "reset-capability", password: correctedPassword }
+    ]);
   });
 });
