@@ -1,6 +1,12 @@
 #!/usr/bin/env sh
 # Verify the exact scanned image against disposable PostgreSQL without runtime downloads.
 set -eu
+if [ "$#" -ne 1 ]; then
+  if command -v python3 >/dev/null 2>&1; then
+    exec python3 "$(dirname "$0")/openssl_fixture.py" "$@"
+  fi
+  exec python "$(dirname "$0")/openssl_fixture.py" "$@"
+fi
 image_ref=${1:?Usage: verify-api-postgres.sh IMAGE}
 network_id=""
 postgres_id=""
@@ -41,15 +47,15 @@ done
 api_id=$(docker run --detach "$@" "$image_ref")
 uid=$(docker exec "$api_id" id -u)
 if [ "$uid" -eq 0 ]; then echo "API unexpectedly started as root" >&2; exit 1; fi
-docker exec "$api_id" python -c 'from pathlib import Path; s=dict(line.split(":",1) for line in Path("/proc/1/status").read_text().splitlines() if ":" in line); assert all(int(s[k].strip(),16)==0 for k in ("CapEff","CapPrm","CapBnd")); assert s["NoNewPrivs"].strip()=="1"'
+docker exec "$api_id" python -c 'from pathlib import Path; s=dict(line.split(":",1) for line in Path("/proc/1/status").read_text().splitlines() if ":" in line); raise SystemExit(any(int(s[k].strip(),16) for k in ("CapEff","CapPrm","CapBnd")) or s["NoNewPrivs"].strip()!="1")'
 attempt=0
-until docker exec "$api_id" python -c 'import json,urllib.request; assert json.load(urllib.request.urlopen("http://127.0.0.1:8000/api/health/ready",timeout=2))["status"] == "ready"' >/dev/null 2>&1; do
+until docker exec "$api_id" python -c 'import json,urllib.request; raise SystemExit(json.load(urllib.request.urlopen("http://127.0.0.1:8000/api/health/ready",timeout=2))["status"] != "ready")' >/dev/null 2>&1; do
   attempt=$((attempt + 1))
   if [ "$attempt" -ge 60 ] || [ "$(docker inspect --format '{{.State.Running}}' "$api_id")" != true ]; then
     echo "API readiness failed" >&2; exit 1
   fi
   sleep 1
 done
-docker exec "$api_id" python -c 'import json,urllib.request; assert json.load(urllib.request.urlopen("http://127.0.0.1:8000/api/health/live",timeout=2))["status"] == "alive"'
+docker exec "$api_id" python -c 'import json,urllib.request; raise SystemExit(json.load(urllib.request.urlopen("http://127.0.0.1:8000/api/health/live",timeout=2))["status"] != "alive")'
 immutable_id=$(docker image inspect --format '{{.Id}}' "$image_ref")
 python3 -c 'import json,sys; print(json.dumps({"image_id":sys.argv[1],"uid":int(sys.argv[2]),"default_cmd":True,"app_env":"production","capabilities":"all dropped; PID1 verified","no_new_privileges":True,"liveness":"passed","readiness":"passed","postgresql":"18.4","migration_cycle":"upgrade head / downgrade base / upgrade head: passed","runtime_network":"internal Docker network; no external downloads"},indent=2))' "$immutable_id" "$uid"

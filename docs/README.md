@@ -132,6 +132,7 @@ Start with the smallest document that matches the task.
 - [Security](SECURITY.md)
 - [Quality score](QUALITY_SCORE.md)
 - [Execution plans](exec-plans/README.md)
+- [ANY-972 OpenSSL qualification plan](exec-plans/active/ANY-972-implementation-plan.md)
 - [ANY-896 generated-password acceptance plan](exec-plans/active/ANY-896-implementation-plan.md) — registration, password reset and verification.
 - [ANY-819 purchase preparation plan](exec-plans/active/ANY-819-purchase-preparation.md) — implementation steps and live Widget acceptance criteria.
 - [ANY-897 completed automatic LBX activation plan](exec-plans/completed/ANY-897-implementation-plan.md) — implementation and QA acceptance criteria.
