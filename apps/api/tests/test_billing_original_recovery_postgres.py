@@ -20,6 +20,7 @@ from app.composition.purchases import advance_purchase, recover_financial
 from app.composition import purchase_recovery
 from app.composition.sources import SourceResources, source_resources
 from app.domains.billing.contracts import BillingRefused, CustomerOpen
+from app.domains.billing.purchase_resolution_state import latest_subscription_point
 from app.domains.purchases import financial, service
 from app.domains.purchases.contracts import Purchase
 from app.infrastructure.preflight import PreflightBudget
@@ -135,6 +136,32 @@ async def test_original_agreement_history_uses_the_point_get_timestamp(
     agreement = next(op for op in recovered.operations if op.kind == Kind.AGREEMENT)
     assert agreement.bound_id == "456" and agreement.point_history is not None
     assert observed_at == [agreement.point_history.latest.point_read_at]
+
+
+async def test_first_subscription_binding_keeps_the_point_get_timestamp(
+    background_scenario: tuple[PurchaseTransport, SourceResources, Purchase],
+    postgres_session_factory: sessionmaker[Session],
+) -> None:
+    transport, sources, purchase = background_scenario
+    factory, configuration = postgres_session_factory, step1_settings()
+    transport.fail_create = "/subscriptions"
+    uncertain = await advance_purchase(sources, configuration, factory=factory, token=TOKEN, purchase_id=purchase.id)
+    assert uncertain.operations[1].bound_id is None
+
+    recovered = await recover_financial(
+        sources, configuration, factory=factory, user_id=purchase.user_id, purchase_id=purchase.id
+    )
+    operation = recovered.operations[1]
+    assert operation.bound_id is not None and operation.point_history is not None
+    point = operation.point_history.latest
+    with factory() as db:
+        subscription = db.scalar(
+            select(ExternalSubscription).where(ExternalSubscription.purchase_intent_id == purchase.id)
+        )
+        assert subscription is not None
+        observation = db.get(BillingStateObservation, subscription.latest_observation_id)
+        assert observation is not None and point.point_read_at < observation.observed_at
+        assert latest_subscription_point(db, subscription) == point
 
 
 @pytest.mark.parametrize("failure", ["tariff", "binding"])

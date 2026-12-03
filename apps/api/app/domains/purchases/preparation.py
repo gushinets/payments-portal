@@ -104,12 +104,15 @@ def record_first_binding(
         row.state_updated_at = proof.read_finished_at
     if sub is not None or proof.agreement_close_date is not None:
         document = asdict(observation) if observation else {"agreement_id": str(provider_id)}
+        subscription_proof = proof.subscription.document() if proof.subscription else None
+        if subscription_proof is not None:
+            document["point_fact"] = subscription_proof["point_fact"]
         document["original_proof"] = {
             "request_digest": proof.request_digest,
             "read_started_at": proof.read_started_at.isoformat(),
             "read_finished_at": proof.read_finished_at.isoformat(),
             "agreement_close_date": proof.agreement_close_date,
-            "subscription": proof.subscription.document() if proof.subscription else None,
+            "subscription": subscription_proof,
         }
         scope = None
         if sub is None:

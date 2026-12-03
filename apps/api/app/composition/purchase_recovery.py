@@ -92,7 +92,7 @@ async def find_financial(
     *,
     budget: PreflightBudget,
     require_discovery: bool = False,
-    retain_agreement: Callable[[str, Fact, datetime | None], Awaitable[None]] | None = None,
+    retain_agreement: Callable[[str, Fact, datetime | None], Awaitable[FinancialPoint]] | None = None,
     read_agreement: Callable[[int], Awaitable[LateAgreementRead]] | None = None,
     read_subscription: Callable[[int], Awaitable[Subscription]] | None = None,
 ) -> tuple[int, Agreement, Subscription | None] | None:
@@ -190,7 +190,7 @@ async def retain_financial_point(
     work_claim: WorkClaim | None = None,
     recovery_operation: FinancialOperation | None = None,
     delegate: Callable[..., Awaitable[Any]] = run_in_threadpool,
-) -> None:
+) -> FinancialPoint:
     point = FinancialPoint(
         kind=fact.kind,
         provider_object_id=provider_id,
@@ -209,6 +209,7 @@ async def retain_financial_point(
         recovery_operation=recovery_operation,
     ):
         raise LbxScopeMismatch()
+    return point
 
 
 async def recover_one(
@@ -233,9 +234,9 @@ async def recover_one(
     started = await delegate(read_source_time, factory)
     agreement_op = next(op for op in purchase.operations if op.kind == Kind.AGREEMENT)
 
-    async def retain_point(provider_id: str, fact: Fact, point_read_at: datetime | None = None) -> None:
+    async def retain_point(provider_id: str, fact: Fact, point_read_at: datetime | None = None) -> FinancialPoint:
         try:
-            await retain_financial_point(
+            return await retain_financial_point(
                 factory,
                 purchase,
                 customer,
@@ -322,21 +323,19 @@ async def recover_one(
             subject = SubscriptionCandidateSubject(
                 purchase, customer, agreement_op.bound_id, agreement_op.key, str(provider_id)
             )
+            subscription_point = None
             if is_non_ended_original_subscription(subject, user, agreement, point):
-                await retain_point(str(provider_id), Fact.SUBSCRIPTION_NON_ENDED)
+                subscription_point = await retain_point(str(provider_id), Fact.SUBSCRIPTION_NON_ENDED)
             tariff = await timely_point(
                 lambda: client.get_tariff(tariff_id=purchase.accepted.selection.tariff_id, budget=budget), budget
             )
             proof = normalize_subscription(
                 subject, configuration, user=user, agreement=agreement, tariff=tariff, subscription=point
             )
-            if proof.identity == IdentityProof.CONFLICT or proof.commercial == CommercialProof.MISMATCH:
+            identity, commercial = proof.identity, proof.commercial
+            if identity == IdentityProof.CONFLICT or commercial == CommercialProof.MISMATCH:
                 raise LbxScopeMismatch()
-            if (
-                proof.identity != IdentityProof.MATCH
-                or proof.commercial != CommercialProof.MATCH
-                or proof.lifecycle is None
-            ):
+            if identity != IdentityProof.MATCH or commercial != CommercialProof.MATCH or proof.lifecycle is None:
                 raise LbxResponseInvalid()
             finished = await delegate(read_source_time, factory)
             proof = replace(
@@ -344,6 +343,7 @@ async def recover_one(
                 read_started_at=started,
                 read_finished_at=finished,
                 reads=("customer", "agreement", "subscription", "tariff_policy"),
+                point_fact=subscription_point,
             )
         if proof is None:
             finished = await delegate(read_source_time, factory)
