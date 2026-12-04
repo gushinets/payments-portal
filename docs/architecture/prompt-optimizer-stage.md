@@ -60,14 +60,22 @@ the API to the existing edge:
 ```yaml
 services:
   api:
+    restart: unless-stopped
     networks:
       stage_edge:
         aliases: ["${PROMPTTUNE_STAGE_API_ALIAS:?set the stage API alias}"]
+  postgres:
+    restart: unless-stopped
+  redis:
+    restart: unless-stopped
 networks:
   stage_edge:
     external: true
     name: ${PROMPTTUNE_STAGE_EDGE_NETWORK:?select the existing stage edge}
 ```
+
+For an existing stage, update the restart policy on retained PostgreSQL and
+Redis containers. The `--no-recreate` flag keeps their existing settings.
 
 Run from the selected PromptTune checkout's `infra/` directory. On an empty
 volume, the Compose healthcheck can pass while PostgreSQL is still initializing
