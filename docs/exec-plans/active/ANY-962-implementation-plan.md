@@ -21,7 +21,9 @@ same paid cycle retains the allowance ID and quantity.
   callback, service credentials, delegated identity, and live manifest reads.
   [ANY-962](https://linear.app/paveldik/issue/ANY-962) owns the test offer,
   purchase, allowance, and offer URL handoff. See the
-  [checkout verification report and rollout instructions](https://linear.app/paveldik/issue/ANY-962/opublikovat-testovoe-predlozhenie-prompt-optimizer-i-proverit-vydachu#comment-d06e5bfd-65fc-4a64-8f51-3c0c61573105).
+  [local test purchase report](https://linear.app/paveldik/issue/ANY-962/opublikovat-testovoe-predlozhenie-prompt-optimizer-i-proverit-vydachu#comment-d06e5bfd-65fc-4a64-8f51-3c0c61573105)
+  for checkout results. To deploy PromptTune on the shared stage, follow
+  [Launch PromptTune](../../architecture/prompt-optimizer-stage.md#launch-prompttune).
 - Start from Portal ANY-947(`6e954619`), or revalidate a reviewed successor.
   The existing consumer registry, dynamic catalog, commercial mapping CLI,
   checkout, billing worker, and AccessSnapshot V3 serve this integration.
