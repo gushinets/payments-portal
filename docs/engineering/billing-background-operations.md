@@ -517,7 +517,7 @@ work without changing send authority, deadlines or holds. Use
 `customer_inventory`, pre-send admission and operator actions that require
 ordinary discovery use the same scan. Both customer subscription LISTs must
 succeed, return fewer than 100 rows each and agree on the ordinary inventory.
-The scan accepts up to 20 relevant ordinary candidates. Within the remaining
+The scan accepts at most 20 relevant ordinary candidates. Within the remaining
 time, it can also recheck up to 20 additional known historical subscription
 IDs by exact GET. A foreground purchase uses a spare preflight slot for these
 checks on another product and defers them if the slot is busy. The worker
