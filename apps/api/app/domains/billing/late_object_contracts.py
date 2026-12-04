@@ -31,6 +31,7 @@ class LateRead:
     object_reference: str
     started_at: datetime
     committed_closures: dict[UUID, UUID]
+    recheck_order: int | None = None
 
 
 class LateCaseEvidence(ResolutionModel):

@@ -587,6 +587,10 @@ independent of purchase lifecycle.
 
 #### Resolve a held purchase or close a late-object case (ANY-821)
 
+Before closing ingress or stopping workers, verify that the target for
+`resolve-purchase` or `close-late-case` is nonproduction PostgreSQL with
+`READ COMMITTED` isolation. Both maintenance commands refuse `APP_ENV=production`.
+
 1. Use `inspect` above for the owned purchase UUID. When applicable, attempt
    `recover` first. A uniquely proven payable original can continue on its
    accepted terms. Recovery can also bind the closed original agreement as
@@ -599,11 +603,24 @@ independent of purchase lifecycle.
    for the agreement and durable proof that the subscription was never sent.
    The same proof pair can resolve an `accepted_terms_changed_after_preparation`
    review when the original agreement is bound and the subscription was never sent.
-   If a completed purchase later has an exact live old object,
-   bounded GET recovery by its original purchase ID or ordinary inventory can
-   retain a blocking case. `inspect` includes open `late_cases` for the selected
-   product, including cases owned by an earlier purchase. Use the case's own
-   `evidence.scope.purchase_id` for closure.
+
+   After an audited resolution, a historical object can still affect a
+   replacement purchase for the same product.
+
+   - If either customer LIST reports a known historical subscription as
+     non-ended (including waiting), inventory keeps its ID for an exact GET
+     even if later LISTs omit it. While the check is pending, the replacement
+     can report `purchase_inventory_incomplete` with an empty `late_cases` list
+     in `inspect`. Let the customer inventory worker retry, or run
+     `billing-purchase recover` with the original resolved purchase ID. A GET
+     that verifies this subscription is `ENDED` on the original agreement for
+     the original customer clears pending observations accepted before it began.
+   - If an exact GET proves a late object is live, `inspect` lists the open
+     case in `late_cases` for the affected product, including a case owned by an
+     earlier purchase. A later `ENDED` GET leaves an open case in place. Use
+     `close-late-case` with the case's own `evidence.scope.purchase_id` and
+     fresh terminal proof in the maintenance steps below.
+
 2. Close ingress for affected work, disable automatic restarts and schedules,
    and stop every API/embedded-worker replica and any standalone worker that can
    write the affected customer's state. Drain in-flight advance, recovery,
@@ -724,11 +741,9 @@ independent of purchase lifecycle.
    consent and independent financial IDs. Ordinary inventory selects a primary
    and grants access only after the replacement independently qualifies.
 
-The current commands require a nonproduction PostgreSQL target using
-`READ COMMITTED` and refuse `APP_ENV=production`. Simulated provider confirmation
-is for isolated local tests. Future production enablement requires accepted
-terminal evidence for both object kinds and separate authorization and acceptance
-under [ANY-767](https://linear.app/paveldik/issue/ANY-767)
+Simulated provider confirmation is for isolated local tests. Future production
+enablement requires accepted terminal evidence for both object kinds and
+separate authorization and acceptance under [ANY-767](https://linear.app/paveldik/issue/ANY-767)
 and [ANY-504](https://linear.app/paveldik/issue/ANY-504). Retain the hold or case
 if definitive proof is unavailable.
 

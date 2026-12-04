@@ -35,7 +35,7 @@ from app.domains.billing.reconciliation import read_source_time
 from app.domains.billing.work_contracts import WorkLane
 from app.domains.purchases import financial, service
 from app.domains.purchases.contracts import Purchase, PurchaseInventoryIncomplete, PurchaseRefused
-from app.integrations.lbx.errors import LbxScopeMismatch, LbxUnavailable
+from app.integrations.lbx.errors import LbxResponseInvalid, LbxScopeMismatch, LbxUnavailable
 from app.infrastructure.preflight import PreflightBudget, PreflightDeadlineExceeded
 from app.integrations.lbx.financial import Agreement, NewAgreement, Subscription
 from app.jobs.billing import BillingWorker
@@ -985,9 +985,15 @@ async def test_inventory_retains_open_agreement_when_subscription_point_time_is_
     replacement = await accept(sources, factory, key="replacement-after-clock-step")
 
     def start_before_clock_step(
-        factory: sessionmaker[Session], account: str, kind: Kind, provider_id: str, customer_id: UUID
+        factory: sessionmaker[Session],
+        account: str,
+        kind: Kind,
+        provider_id: str,
+        customer_id: UUID,
+        *,
+        order_recheck: bool = False,
     ) -> LateRead:
-        read = start_late_read(factory, account, kind, provider_id, customer_id)
+        read = start_late_read(factory, account, kind, provider_id, customer_id, order_recheck=order_recheck)
         if kind == Kind.SUBSCRIPTION:
             # Only the subscription starts before the backward step. The agreement uses the corrected clock.
             return replace(read, started_at=read.started_at + timedelta(minutes=1))
@@ -1514,32 +1520,38 @@ async def test_operator_selection_uses_latest_proof_under_its_lease(
     assert grants == (set() if ended else {"brief_decoder"})
 
 
+async def stalled_historical_get(budget: PreflightBudget) -> Subscription:
+    async def stall() -> Subscription:
+        await anyio.sleep_forever()
+        raise AssertionError("The deadline must cancel the stalled source read")
+
+    budget.limit_deadline(monotonic() + 0.05, max_cleanup_seconds=0.01)
+    return await budget.run(stall)
+
+
+@pytest.mark.parametrize("listed_state", [3, 2, -2], ids=["ended", "active", "awaiting-payment"])
 @pytest.mark.parametrize("historical_tariff", [701, 999], ids=["shared-tariff", "distinct-tariff"])
 async def test_slow_retired_subscription_does_not_block_another_products_first_grant(
     background_scenario: tuple,
     postgres_session_factory: sessionmaker[Session],
     monkeypatch: pytest.MonkeyPatch,
     historical_tariff: int,
+    listed_state: int,
 ) -> None:
     factory = postgres_session_factory
     original, _, scenario = terminal_with_active_sibling(background_scenario, factory)
     old_subscription = scenario.transport.subscriptions[0]
-    old_subscription["tariff_id"] = historical_tariff
+    old_subscription.update(tariff_id=historical_tariff, state=listed_state)
     client = scenario.sources.require_lbx()
     get_subscription = client.get_subscription
     historical_reads = 0
-
-    async def stall() -> Subscription:
-        await anyio.sleep_forever()
-        raise AssertionError("The deadline must cancel the stalled source read")
 
     async def read_subscription(*, subscription_id: int, budget: PreflightBudget) -> Subscription:
         nonlocal historical_reads
         if subscription_id != old_subscription["subscription_id"]:
             return await get_subscription(subscription_id=subscription_id, budget=budget)
         historical_reads += 1
-        budget.limit_deadline(monotonic() + 0.05, max_cleanup_seconds=0.01)
-        return await budget.run(stall)
+        return await stalled_historical_get(budget)
 
     monkeypatch.setattr(client, "get_subscription", read_subscription)
     scenario.transport.requests.clear()
@@ -1551,6 +1563,45 @@ async def test_slow_retired_subscription_does_not_block_another_products_first_g
     assert sum(request.url.path.endswith("/subscriptions") for request in scenario.transport.requests) == 2
     assert cases_for(factory, original) == []
     assert {grant["product_id"] for grant in effective(factory)[1]["grants"]} == {"brief_decoder"}
+
+
+@pytest.mark.parametrize("listed_state", [2, -2], ids=["active", "awaiting-payment"])
+async def test_slow_retired_subscription_does_not_block_another_products_preparation(
+    background_scenario: tuple,
+    postgres_session_factory: sessionmaker[Session],
+    monkeypatch: pytest.MonkeyPatch,
+    listed_state: int,
+) -> None:
+    transport, sources, original = background_scenario
+    factory, config = postgres_session_factory, step1_settings()
+    original = synthetic_prepare(factory, transport, original, uncertain=False)
+    sibling = historical_link(factory, original, transport, "brief_decoder", 1)
+    resolve_terminal_fixture(factory, config, original, transport)
+    resolve_terminal_fixture(factory, config, sibling, transport)
+    serve_replacement_tariff(transport, monkeypatch)
+    replacement = await accept(sources, factory, key="preparation-with-slow-retired-subscription")
+    retired = transport.subscriptions[1]
+    retired["state"] = listed_state
+    client = sources.require_lbx()
+    get_subscription = client.get_subscription
+    historical_reads = 0
+
+    async def read_subscription(*, subscription_id: int, budget: PreflightBudget) -> Subscription:
+        nonlocal historical_reads
+        if subscription_id != retired["subscription_id"]:
+            return await get_subscription(subscription_id=subscription_id, budget=budget)
+        historical_reads += 1
+        return await stalled_historical_get(budget)
+
+    monkeypatch.setattr(client, "get_subscription", read_subscription)
+    transport.requests.clear()
+
+    ready = await advance_purchase(sources, config, factory=factory, token=TOKEN, purchase_id=replacement.id)
+
+    assert historical_reads > 0
+    assert ready.state == Intent.LINKED
+    assert (transport.creates("/agreements"), transport.creates("/subscriptions")) == (1, 1)
+    assert cases_for(factory, sibling) == []
 
 
 @pytest.mark.parametrize("failure_at", ["repeat-list", "ordinary-candidate"])
@@ -1608,10 +1659,24 @@ async def test_late_history_survives_incomplete_inventory_and_blocks_replacement
     assert (transport.creates("/agreements"), transport.creates("/subscriptions")) == (0, 0)
 
 
-async def test_reactivation_on_repeat_list_blocks_replacement_after_omission(
+@pytest.mark.parametrize(
+    ("first_list_state", "interruption"),
+    [
+        pytest.param(3, None, id="ended"),
+        pytest.param(2, None, id="active"),
+        pytest.param(-2, None, id="awaiting-payment"),
+        pytest.param(2, "invalid-list", id="invalid-repeat"),
+        pytest.param(2, "occupied-slot", id="occupied-slot"),
+        pytest.param(2, "occupied-slot-ended", id="occupied-slot-ended"),
+        pytest.param(-2, "occupied-slot-worker", id="occupied-slot-worker"),
+    ],
+)
+async def test_live_history_blocks_replacement_after_omission(
     background_scenario: tuple,
     postgres_session_factory: sessionmaker[Session],
     monkeypatch: pytest.MonkeyPatch,
+    first_list_state: int,
+    interruption: str | None,
 ) -> None:
     factory = postgres_session_factory
     transport, sources, original_other = background_scenario
@@ -1647,28 +1712,70 @@ async def test_reactivation_on_repeat_list_blocks_replacement_after_omission(
         if len(observed_states) == 2:
             return tuple(row for row in rows if row.subscription_id != old_id)
         (old_row,) = (row for row in rows if row.subscription_id == old_id)
-        state = 3 if not observed_states else old_row.state
+        state = first_list_state if not observed_states else old_row.state
         assert state is not None
         observed_states.append(state)
+        if interruption == "invalid-list" and len(observed_states) == 2:
+            raise LbxResponseInvalid()
         return tuple(row.model_copy(update={"state": state}) if row.subscription_id == old_id else row for row in rows)
 
     monkeypatch.setattr(client, "discover_subscriptions", stale_then_live_then_omitted)
     transport.requests.clear()
-    completed_other = await advance_purchase(sources, config, factory=factory, token=TOKEN, purchase_id=other.id)
+
+    async def advance_other() -> Purchase:
+        return await advance_purchase(sources, config, factory=factory, token=TOKEN, purchase_id=other.id)
+
+    def has_subscription_case() -> bool:
+        return any(case.evidence.point.provider_object_id == str(old_id) for case in cases_for(factory, original))
+
+    if interruption == "invalid-list":
+        with pytest.raises(PurchaseInventoryIncomplete):
+            await advance_other()
+        assert (transport.creates("/agreements"), transport.creates("/subscriptions")) == (0, 0)
+        assert has_subscription_case()
+    if interruption in {"occupied-slot", "occupied-slot-ended", "occupied-slot-worker"}:
+        async with sources.billing.operation(bound_scope=False):
+            completed_other = await advance_other()
+        assert cases_for(factory, original) == []
+    else:
+        completed_other = await advance_other()
     assert completed_other.state == Intent.LINKED
-    assert observed_states == [3, 2]
+    assert observed_states == [first_list_state, 2]
     assert (transport.creates("/agreements"), transport.creates("/subscriptions")) == (1, 1)
-    exact_read = any(request.url.path.endswith(f"/subscriptions/{old_id}") for request in transport.requests)
     cases = cases_for(factory, original)
+    if interruption == "occupied-slot-worker":
+        with factory() as db:
+            linked_id = db.scalar(
+                select(ExternalSubscription.subscription_id).where(ExternalSubscription.purchase_intent_id == other.id)
+            )
+        transport.subscriptions[2].update(
+            state=2, last_tariffication_period_start="2026-10-01", last_tariffication_period_end="2026-10-31"
+        )
+        paid_config = config.model_copy(update={"paid_access_clock_skew_seconds": 10})
+        await run_inventory(Scenario(factory, paid_config, transport, sources, linked_id))
+        assert has_subscription_case()
+        assert {grant["product_id"] for grant in effective(factory)[1]["grants"]} == {"proposal_ai"}
+    exact_read = any(request.url.path.endswith(f"/subscriptions/{old_id}") for request in transport.requests)
 
     transport.requests.clear()
+    if interruption == "occupied-slot-ended":
+        old_subscription["state"] = 3
+        transport.agreements[1]["close_date"] = read_source_time(factory).date().isoformat()
+        ready = await advance_purchase(sources, config, factory=factory, token=TOKEN, purchase_id=replacement.id)
+        assert ready.state == Intent.LINKED
+        assert any(request.url.path.endswith(f"/subscriptions/{old_id}") for request in transport.requests)
+        assert cases_for(factory, original) == []
+        return
     with pytest.raises(PurchaseRefused, match="purchase_late_object_review_required"):
         await advance_purchase(sources, config, factory=factory, token=TOKEN, purchase_id=replacement.id)
     assert (transport.creates("/agreements"), transport.creates("/subscriptions")) == (0, 0)
-    assert exact_read and cases_for(factory, original) == cases
+    assert exact_read or any(request.url.path.endswith(f"/subscriptions/{old_id}") for request in transport.requests)
+    retained = cases_for(factory, original)
+    if cases:
+        assert retained == cases
     assert any(
         case.evidence.point.kind == Kind.SUBSCRIPTION and case.evidence.point.provider_object_id == str(old_id)
-        for case in cases
+        for case in retained
     )
 
 

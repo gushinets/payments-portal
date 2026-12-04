@@ -514,12 +514,19 @@ A `billing_busy` / PostgreSQL `55P03` refusal is local contention: retry the sam
 work without changing send authority, deadlines or holds. Use
 `last_error_classification` to distinguish local contention from source errors.
 
-`customer_inventory`, pre-send admission and operator recovery share one bounded
-inventory implementation: fewer than 100 discovery rows, at most 20 relevant
-candidates and a stable complete re-list under one read budget. Capped, duplicate,
-unstable or partial discovery never proves absence. Permanent original bindings
-identify known subscriptions, including another product already in review;
-proposal_ai and brief_decoder may share a tariff without sharing product identity.
+`customer_inventory`, pre-send admission and operator actions that require
+ordinary discovery use the same scan. Both customer subscription LISTs must
+succeed, return fewer than 100 rows each and agree on the ordinary inventory.
+The scan accepts up to 20 relevant ordinary candidates. Within the remaining
+time, it can also recheck up to 20 additional known historical subscription
+IDs by exact GET. A foreground purchase uses a spare preflight slot for these
+checks on another product and defers them if the slot is busy. The worker
+shares its remaining time across products that need historical reads.
+
+Capped, duplicate, unstable or partial ordinary discovery never proves absence.
+Permanent original bindings identify known subscriptions, including those of
+another product already in review. `proposal_ai` and `brief_decoder` may share a
+tariff without sharing product identity.
 Each known subscription uses its existing lease and shared reconciliation writer.
 Its commercial conflict stays scoped to that subscription. Timely canonical
 negatives commit independently even if later discovery fails. Inventory-origin
@@ -611,8 +618,10 @@ not that payment or positive source proof was established. Exit 1 returns only
   commands, and opens no source resources. It uses the same trusted OS boundary.
 - `recover`: bounded GET-only recovery of the original possible-send operation.
   It may prove a binding or close deadline-only review, but cannot send CREATE,
-  adopt PENDING/PROVEN_NOT_SENT or clear known conflicts. For a bound subscription,
-  use `reconcile`.
+  adopt PENDING/PROVEN_NOT_SENT or clear known conflicts. For a bound subscription
+  on a held purchase, use `reconcile`. After an audited purchase resolution,
+  `recover` with the original purchase ID rechecks its known historical objects.
+  [Late-object procedure](ANY-709-billing-runbook.md#resolve-a-held-purchase-or-close-a-late-object-case-any-821)
 - `reconcile`: bounded authoritative recheck of the canonical subscription.
   It records waiting/active/blocked/ended/incomplete/conflicting evidence and
   schedules follow-up. Known conflicts remain open. The budget is
@@ -884,9 +893,15 @@ is new-operation admission, not historical access revocation.
   the same attempt blocks first-primary selection for all products, even when
   both listings have identical identities. PLAN-1 covers a separate candidate
   whose point response returns a tariff that differs from the listing.
-  Shared budget, authorization/scope and discovery failures remain global.
-  Any incomplete candidate still prevents customer-wide financial CREATE
-  admission. [PLAN-1 acceptance case](../exec-plans/completed/ANY-947-implementation-plan.md#focused-acceptance)
+  [PLAN-1 acceptance case](../exec-plans/completed/ANY-947-implementation-plan.md#focused-acceptance)
+
+  Exhausting the shared budget, losing authorization or customer scope, or
+  failing either mandatory LIST leaves customer-wide discovery incomplete.
+  An incomplete ordinary candidate still blocks financial CREATE for the customer.
+  A timeout on the exact GET of an already attributed historical subscription
+  affects only its product. With complete ordinary discovery, Portal can prepare
+  a purchase for another product and grant its first paid access once that
+  product independently qualifies.
 - [Paid writer](../../apps/api/app/domains/billing/paid_access.py)
   `commit_paid_state()` is the sole whole-user semantic writer. Callers acquire
   the canonical user lock first, then customer/original purchase/operations and

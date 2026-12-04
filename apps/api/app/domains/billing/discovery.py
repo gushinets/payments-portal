@@ -14,7 +14,7 @@ from app.domains.billing import work
 from app.domains.billing.background_recovery import INVENTORY, INVENTORY_SECONDS
 from app.domains.billing.contracts import BillingRefused
 from app.domains.billing.customers import lock_user
-from app.domains.billing.late_purchase_cases import late_scope_blocked
+from app.domains.billing.late_inventory_rechecks import has_pending_rechecks, late_scope_blocked
 from app.domains.billing.purchase_resolution_audit import audited_terminal_subscription, subscription_objects_retired
 from app.domains.billing.paid_access import apply_paid_source, resolve_access_end
 from app.domains.billing.paid_policy import (
@@ -460,6 +460,8 @@ def apply_inventory(
             raise BillingRefused("billing_work_stale", 409)
         if result.discovery_ids and queue.enqueue_generation != claim.generation:
             raise InventoryStale()
+        if reason is None and has_pending_rechecks(queue):
+            reason = "inventory_incomplete"
         interval = work.URGENT_SECONDS if reason else INVENTORY_SECONDS
         work.finish(
             db,

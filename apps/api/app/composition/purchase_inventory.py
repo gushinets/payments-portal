@@ -423,6 +423,7 @@ async def collect_inventory(
                     factory,
                     current,
                     late,
+                    admission=admission,
                     budget=budget,
                     delegate=delegate,
                     work_claim=work_claim,
@@ -453,14 +454,14 @@ async def collect_inventory(
             initial,
             bindings,
             agreements,
+            admission=admission,
             budget=budget,
             delegate=delegate,
             work_claim=work_claim,
             target_product=target_product,
         )
         complete &= not ordinary_changed
-        for product in product_complete.keys() & changed_products:
-            product_complete[product] = False
+        product_complete.update(dict.fromkeys(product_complete.keys() & changed_products, False))
     except InventoryStale:
         raise
     except (AppError, PreflightDeadlineExceeded, PreflightCleanupPending):
@@ -468,8 +469,7 @@ async def collect_inventory(
         product_complete = dict.fromkeys(product_complete, False)
     if localized_unknown_lifecycle and (not complete or pending or unproven_bindings):
         product_complete = dict.fromkeys(product_complete, False)
-    for product in candidates.keys() & late.incomplete_products:
-        product_complete[product] = False
+    product_complete.update(dict.fromkeys(candidates.keys() & late.incomplete_products, False))
     for purchase in initial:
         if purchase.id in conflicts:
             product_complete[purchase.accepted.selection.product_id] = False

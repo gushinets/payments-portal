@@ -12,7 +12,7 @@ from app.domains.billing.first_activation import (
     handle_widget_wakeup,
     record_first_activation_inventory,
 )
-from app.domains.billing.late_purchase_cases import require_clear_late_scope
+from app.domains.billing.late_inventory_rechecks import require_clear_late_scope
 from app.domains.billing.purchase_resolution_audit import subscription_objects_retired
 from app.domains.billing.paid_access import apply_paid_source, commit_paid_state, resolve_access_end
 from app.domains.billing.paid_deadlines import effective_deadline
