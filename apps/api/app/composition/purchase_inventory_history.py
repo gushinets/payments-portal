@@ -204,12 +204,17 @@ async def verify_inventory_listing(
     ):
         again = None
     if again is not None and listing.late.verified:
-        live = tuple(row for row in again if is_non_ended_subscription(row))
-        attributed = await delegate(accept_listing, factory, customer, live, bindings.keys(), agreements.keys())
+        attributed = await delegate(accept_listing, factory, customer, again, bindings.keys(), agreements.keys())
         listing.late.include(attributed)
         for candidate in attributed.candidates:
-            if candidate.confirmed_pair and str(candidate.pair[0]) not in listing.late.handled_ids:
+            row = candidate.row
+            if row is None or not candidate.confirmed_pair or str(candidate.pair[0]) in listing.late.handled_ids:
+                continue
+            if is_non_ended_subscription(row):
                 listing.late.historical_reads[candidate.pair] = candidate
+            elif _listed_ended(row):
+                # Keep any earlier live hint until the exact point is checked.
+                listing.late.historical_reads.setdefault(candidate.pair, candidate)
     unproven = await retain_historical_inventory(
         client,
         factory,

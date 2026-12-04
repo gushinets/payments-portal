@@ -22,6 +22,7 @@ from app.cli import billing_purchases
 from app.composition import late_case_closure, purchase_inventory_history, reconciliation
 from app.composition.billing_operator import resolve_review
 from app.composition.late_case_closure import close_late_case
+from app.composition.purchase_inventory import collect_inventory
 from app.composition.purchases import advance_purchase, confirm_purchase, review_purchase
 from app.core import database
 from app.core.settings import Settings
@@ -1529,6 +1530,70 @@ async def stalled_historical_get(budget: PreflightBudget) -> Subscription:
     return await budget.run(stall)
 
 
+@pytest.mark.parametrize("retired_list_index", [0, 1], ids=["first-only", "repeat-only"])
+@pytest.mark.parametrize("historical_tariff", [701, 999], ids=["shared-tariff", "distinct-tariff"])
+@pytest.mark.parametrize("matches_agreement", [True, False], ids=["exact-pair", "different-agreement"])
+async def test_ended_retired_subscription_is_scoped_in_either_customer_list(
+    background_scenario: tuple,
+    postgres_session_factory: sessionmaker[Session],
+    monkeypatch: pytest.MonkeyPatch,
+    retired_list_index: int,
+    historical_tariff: int,
+    matches_agreement: bool,
+) -> None:
+    factory = postgres_session_factory
+    original, sibling, scenario = terminal_with_active_sibling(background_scenario, factory)
+    retired = scenario.transport.subscriptions[0]
+    retired["tariff_id"] = historical_tariff
+    retired_id = retired["subscription_id"]
+    listed_agreement = retired["agreement_id"] if matches_agreement else 999
+    client = scenario.sources.require_lbx()
+    discover = client.discover_subscriptions
+    listed_agreements: list[int | None] = []
+
+    async def list_subscriptions(**kwargs: object) -> tuple[Subscription, ...]:
+        rows = await discover(**kwargs)
+        if kwargs.get("agreement_id") is not None:
+            return rows
+        include_retired = len(listed_agreements) % 2 == retired_list_index
+        listed_agreements.append(listed_agreement if include_retired else None)
+        return tuple(
+            row.model_copy(update={"agreement_id": listed_agreement}) if row.subscription_id == retired_id else row
+            for row in rows
+            if include_retired or row.subscription_id != retired_id
+        )
+
+    monkeypatch.setattr(client, "discover_subscriptions", list_subscriptions)
+    expected_lists = [listed_agreement, None] if retired_list_index == 0 else [None, listed_agreement]
+    customer = service.customer_for_purchase(factory, scenario.config, sibling)
+    async with scenario.sources.billing.operation(bound_scope=False) as budget:
+        result = await collect_inventory(
+            client,
+            scenario.sources.billing,
+            scenario.config,
+            factory=factory,
+            customer=customer,
+            expected=sibling,
+            budget=budget,
+        )
+    assert listed_agreements == expected_lists
+    if matches_agreement:
+        result.require_clear(sibling)
+    else:
+        with pytest.raises(PurchaseInventoryIncomplete):
+            result.require_clear(sibling)
+
+    assert effective(factory)[1]["grants"] == []
+    await run_inventory(scenario)
+    assert listed_agreements == expected_lists * 2
+    assert cases_for(factory, original) == []
+    sibling_tariff = sibling.accepted.selection.tariff_id
+    expected_grants = (
+        {sibling.accepted.selection.product_id} if matches_agreement or historical_tariff != sibling_tariff else set()
+    )
+    assert {grant["product_id"] for grant in effective(factory)[1]["grants"]} == expected_grants
+
+
 @pytest.mark.parametrize("listed_state", [3, 2, -2], ids=["ended", "active", "awaiting-payment"])
 @pytest.mark.parametrize("historical_tariff", [701, 999], ids=["shared-tariff", "distinct-tariff"])
 async def test_slow_retired_subscription_does_not_block_another_products_first_grant(
@@ -1665,6 +1730,7 @@ async def test_late_history_survives_incomplete_inventory_and_blocks_replacement
         pytest.param(3, None, id="ended"),
         pytest.param(2, None, id="active"),
         pytest.param(-2, None, id="awaiting-payment"),
+        pytest.param(2, "ended-repeat", id="active-then-stale-ended"),
         pytest.param(2, "invalid-list", id="invalid-repeat"),
         pytest.param(2, "occupied-slot", id="occupied-slot"),
         pytest.param(2, "occupied-slot-ended", id="occupied-slot-ended"),
@@ -1704,6 +1770,7 @@ async def test_live_history_blocks_replacement_after_omission(
     client = sources.require_lbx()
     discover = client.discover_subscriptions
     observed_states: list[int] = []
+    repeat_state = 3 if interruption == "ended-repeat" else 2
 
     async def stale_then_live_then_omitted(**kwargs: object) -> tuple[Subscription, ...]:
         rows = await discover(**kwargs)
@@ -1712,8 +1779,8 @@ async def test_live_history_blocks_replacement_after_omission(
         if len(observed_states) == 2:
             return tuple(row for row in rows if row.subscription_id != old_id)
         (old_row,) = (row for row in rows if row.subscription_id == old_id)
-        state = first_list_state if not observed_states else old_row.state
-        assert state is not None
+        assert old_row.state == 2
+        state = first_list_state if not observed_states else repeat_state
         observed_states.append(state)
         if interruption == "invalid-list" and len(observed_states) == 2:
             raise LbxResponseInvalid()
@@ -1740,7 +1807,7 @@ async def test_live_history_blocks_replacement_after_omission(
     else:
         completed_other = await advance_other()
     assert completed_other.state == Intent.LINKED
-    assert observed_states == [first_list_state, 2]
+    assert observed_states == [first_list_state, repeat_state]
     assert (transport.creates("/agreements"), transport.creates("/subscriptions")) == (1, 1)
     cases = cases_for(factory, original)
     if interruption == "occupied-slot-worker":
