@@ -36,7 +36,7 @@ from app.domains.billing.reconciliation import read_source_time
 from app.domains.billing.work_contracts import WorkLane
 from app.domains.purchases import financial, service
 from app.domains.purchases.contracts import Purchase, PurchaseInventoryIncomplete, PurchaseRefused
-from app.integrations.lbx.errors import LbxResponseInvalid, LbxScopeMismatch, LbxUnavailable
+from app.integrations.lbx.errors import LbxResponseInvalid, LbxScopeMismatch, LbxTimeout, LbxUnavailable
 from app.infrastructure.preflight import PreflightBudget, PreflightDeadlineExceeded
 from app.integrations.lbx.financial import Agreement, NewAgreement, Subscription
 from app.jobs.billing import BillingWorker
@@ -1530,14 +1530,19 @@ async def stalled_historical_get(budget: PreflightBudget) -> Subscription:
     return await budget.run(stall)
 
 
-@pytest.mark.parametrize("retired_list_index", [0, 1], ids=["first-only", "repeat-only"])
+@pytest.mark.parametrize(
+    ("retired_list_index", "missing_blocking"),
+    [(0, False), (1, False), (0, True), (1, True)],
+    ids=["ended-first-only", "ended-repeat-only", "unknown-first-only", "unknown-repeat-only"],
+)
 @pytest.mark.parametrize("historical_tariff", [701, 999], ids=["shared-tariff", "distinct-tariff"])
 @pytest.mark.parametrize("matches_agreement", [True, False], ids=["exact-pair", "different-agreement"])
-async def test_ended_retired_subscription_is_scoped_in_either_customer_list(
+async def test_retired_subscription_is_scoped_in_either_customer_list(
     background_scenario: tuple,
     postgres_session_factory: sessionmaker[Session],
     monkeypatch: pytest.MonkeyPatch,
     retired_list_index: int,
+    missing_blocking: bool,
     historical_tariff: int,
     matches_agreement: bool,
 ) -> None:
@@ -1548,8 +1553,9 @@ async def test_ended_retired_subscription_is_scoped_in_either_customer_list(
     retired_id = retired["subscription_id"]
     listed_agreement = retired["agreement_id"] if matches_agreement else 999
     client = scenario.sources.require_lbx()
-    discover = client.discover_subscriptions
+    discover, get_subscription = client.discover_subscriptions, client.get_subscription
     listed_agreements: list[int | None] = []
+    timed_out_reads = 0
 
     async def list_subscriptions(**kwargs: object) -> tuple[Subscription, ...]:
         rows = await discover(**kwargs)
@@ -1558,12 +1564,27 @@ async def test_ended_retired_subscription_is_scoped_in_either_customer_list(
         include_retired = len(listed_agreements) % 2 == retired_list_index
         listed_agreements.append(listed_agreement if include_retired else None)
         return tuple(
-            row.model_copy(update={"agreement_id": listed_agreement}) if row.subscription_id == retired_id else row
+            row.model_copy(
+                update={
+                    "agreement_id": listed_agreement,
+                    "current_blocking": None if missing_blocking else row.current_blocking,
+                }
+            )
+            if row.subscription_id == retired_id
+            else row
             for row in rows
             if include_retired or row.subscription_id != retired_id
         )
 
+    async def read_subscription(*, subscription_id: int, budget: PreflightBudget) -> Subscription:
+        nonlocal timed_out_reads
+        if missing_blocking and subscription_id == retired_id:
+            timed_out_reads += 1
+            raise LbxTimeout()
+        return await get_subscription(subscription_id=subscription_id, budget=budget)
+
     monkeypatch.setattr(client, "discover_subscriptions", list_subscriptions)
+    monkeypatch.setattr(client, "get_subscription", read_subscription)
     expected_lists = [listed_agreement, None] if retired_list_index == 0 else [None, listed_agreement]
     customer = service.customer_for_purchase(factory, scenario.config, sibling)
     async with scenario.sources.billing.operation(bound_scope=False) as budget:
@@ -1586,11 +1607,71 @@ async def test_ended_retired_subscription_is_scoped_in_either_customer_list(
     assert effective(factory)[1]["grants"] == []
     await run_inventory(scenario)
     assert listed_agreements == expected_lists * 2
+    if missing_blocking and matches_agreement:
+        assert timed_out_reads > 0
     assert cases_for(factory, original) == []
     sibling_tariff = sibling.accepted.selection.tariff_id
     expected_grants = (
         {sibling.accepted.selection.product_id} if matches_agreement or historical_tariff != sibling_tariff else set()
     )
+    assert {grant["product_id"] for grant in effective(factory)[1]["grants"]} == expected_grants
+
+
+@pytest.mark.parametrize("point_matches_tariff", [True, False], ids=["relevant-point", "unrelated-point"])
+async def test_first_grant_checks_unproven_subscription_tariff_seen_only_by_exact_get(
+    background_scenario: tuple,
+    postgres_session_factory: sessionmaker[Session],
+    monkeypatch: pytest.MonkeyPatch,
+    point_matches_tariff: bool,
+) -> None:
+    factory = postgres_session_factory
+    original, sibling, scenario = terminal_with_active_sibling(background_scenario, factory)
+    subscriptions = scenario.transport.subscriptions
+    sibling_tariff = sibling.accepted.selection.tariff_id
+    point_tariff = sibling_tariff if point_matches_tariff else 998
+    subscriptions[0] = {**subscriptions[0], "subscription_id": 990, "tariff_id": point_tariff, "state": 2}
+    retired_agreement_id = subscriptions[0]["agreement_id"]
+    client = scenario.sources.require_lbx()
+    discover, get_subscription, get_agreement = (
+        client.discover_subscriptions,
+        client.get_subscription,
+        client.get_agreement,
+    )
+    listed_tariffs, point_tariffs, timed_out_agreements = [], [], []
+
+    async def list_subscriptions(**kwargs: object) -> tuple[Subscription, ...]:
+        rows = tuple(
+            row.model_copy(update={"tariff_id": 999}) if row.subscription_id == 990 else row
+            for row in await discover(**kwargs)
+        )
+        listed_tariffs.append(next(row.tariff_id for row in rows if row.subscription_id == 990))
+        return rows
+
+    async def read_subscription(*, subscription_id: int, budget: PreflightBudget) -> Subscription:
+        point = await get_subscription(subscription_id=subscription_id, budget=budget)
+        if subscription_id == 990:
+            assert point.agreement_id == retired_agreement_id
+            point_tariffs.append(point.tariff_id)
+        return point
+
+    async def read_agreement(*, agreement_id: int, budget: PreflightBudget) -> Agreement:
+        if agreement_id == retired_agreement_id:
+            timed_out_agreements.append(agreement_id)
+            raise LbxTimeout()
+        return await get_agreement(agreement_id=agreement_id, budget=budget)
+
+    monkeypatch.setattr(client, "discover_subscriptions", list_subscriptions)
+    monkeypatch.setattr(client, "get_subscription", read_subscription)
+    monkeypatch.setattr(client, "get_agreement", read_agreement)
+
+    assert effective(factory)[1]["grants"] == []
+    await run_inventory(scenario)
+
+    assert listed_tariffs == [999, 999]
+    assert point_tariffs == [point_tariff]
+    assert timed_out_agreements == [retired_agreement_id]
+    assert cases_for(factory, original) == []
+    expected_grants = set() if point_matches_tariff else {sibling.accepted.selection.product_id}
     assert {grant["product_id"] for grant in effective(factory)[1]["grants"]} == expected_grants
 
 

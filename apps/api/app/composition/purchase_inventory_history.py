@@ -52,6 +52,7 @@ class LateListing:
     incomplete_products: set[str] = field(default_factory=set)
     historical_products: dict[tuple[int, int], str] = field(default_factory=dict)
     historical_reads: dict[tuple[int, int], ListedLateSubscription] = field(default_factory=dict)
+    early_unproven_points: list[Subscription] = field(default_factory=list)
     owners: dict[tuple[Kind, str], LateOwner] = field(default_factory=dict)
     pending: set[tuple[int, int]] = field(default_factory=set)
     historical_slots: int = MAX_RELEVANT_SUBSCRIPTIONS
@@ -161,14 +162,23 @@ async def read_inventory_listing(
         raise PurchaseInventoryIncomplete()
     late.historical_slots -= len(relevant)
     for candidate in early:
-        if str(candidate.pair[0]) not in relevant:
+        provider_id = str(candidate.pair[0])
+        ordinary_candidate = provider_id in relevant
+        if not ordinary_candidate:
             if not late.historical_slots:
                 late.mark_historical_unavailable(candidate)
                 continue
             late.historical_slots -= 1
-        await _retain_listed_late_subscription(
+        point = await _retain_listed_late_subscription(
             client, factory, customer, late, candidate, budget=budget, delegate=delegate, work_claim=work_claim
         )
+        if (
+            not ordinary_candidate
+            and provider_id not in late.handled_ids
+            and point is not None
+            and point.subscription_id == candidate.pair[0]
+        ):
+            late.early_unproven_points.append(point)
     for provider_id in late.handled_ids:
         relevant.pop(provider_id, None)
     return InventoryListing(rows, relevant, late)
@@ -212,7 +222,7 @@ async def verify_inventory_listing(
                 continue
             if is_non_ended_subscription(row):
                 listing.late.historical_reads[candidate.pair] = candidate
-            elif _listed_ended(row):
+            else:
                 # Keep any earlier live hint until the exact point is checked.
                 listing.late.historical_reads.setdefault(candidate.pair, candidate)
     unproven = await retain_historical_inventory(
@@ -235,7 +245,7 @@ async def verify_inventory_listing(
         agreements=agreements,
         historical_products=listing.late.historical_products,
         purchases=purchases,
-        unproven=unproven,
+        unproven=(*listing.late.early_unproven_points, *unproven),
     )
 
 
