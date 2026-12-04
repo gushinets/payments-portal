@@ -69,7 +69,10 @@ networks:
     name: ${PROMPTTUNE_STAGE_EDGE_NETWORK:?select the existing stage edge}
 ```
 
-Run from the selected PromptTune checkout's `infra/` directory:
+Run from the selected PromptTune checkout's `infra/` directory. On an empty
+volume, the Compose healthcheck can pass while PostgreSQL is still initializing
+over a Unix socket. Allow up to 60 seconds for TCP on `postgres:5432` before
+stopping the API and running Alembic.
 
 ```bash
 prompt_stage=(
@@ -79,13 +82,19 @@ prompt_stage=(
 )
 "${prompt_stage[@]}" config --quiet &&
 "${prompt_stage[@]}" up -d --wait --no-recreate --no-build --pull never postgres redis &&
+"${prompt_stage[@]}" exec -T postgres timeout 60 sh -ec '
+  until pg_isready -q -h postgres -p 5432 -U "$POSTGRES_USER" -d "$POSTGRES_DB"; do
+    sleep 1
+  done
+' &&
 "${prompt_stage[@]}" stop api &&
 "${prompt_stage[@]}" run --rm --no-deps --pull never api alembic upgrade head &&
 "${prompt_stage[@]}" up -d --wait --no-deps --no-build --pull never api
 ```
 
-The selected PromptTune release includes migration `010`. On a migration
-failure the API stays stopped. Inspect the error before retrying. Route the stage HTTPS
+If the TCP check times out, inspect the PostgreSQL logs before retrying. The
+selected PromptTune release includes migration `010`. On a migration failure
+the API stays stopped. Inspect the error before retrying. Route the stage HTTPS
 hostname to the stage API on port 8000, including `/v1/auth/callback`,
 `/internal/v1/capability-manifest` and `/internal/v1/access-invalidations`.
 Check `/readyz` and CORS at that hostname. Before enabling the Portal product
