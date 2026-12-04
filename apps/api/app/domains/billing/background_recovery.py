@@ -92,7 +92,7 @@ def hint_inventory(db: Session, customer: ExternalBillingCustomer) -> InventoryA
         reference=str(customer.customer_id),
         due=due,
         priority=1,
-        payload={},
+        payload=None,
         hint=True,
     )
     row = work_queries.by_key(db, BillingWorkKind.CUSTOMER_INVENTORY, key)
@@ -153,7 +153,7 @@ def repair_batch(factory: SessionFactory, configuration: Settings) -> int:
                 reference=str(customer.customer_id),
                 due=now,
                 priority=0,
-                payload={},
+                payload=None,
             )
         db.commit()
         return max(repaired, len(inventory))

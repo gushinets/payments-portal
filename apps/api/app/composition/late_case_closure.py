@@ -5,6 +5,7 @@ from datetime import datetime
 from sqlalchemy.exc import DBAPIError
 
 from app.core.settings import Settings
+from app.domains.billing.late_inventory_rechecks import acknowledge_recheck
 from app.domains.billing.late_object_contracts import (
     LATE_CLOSURE_SCHEMA,
     LateCaseEvidence,
@@ -146,6 +147,8 @@ def close_late_case(
             case.resolved_by_principal = principal
             case.resolution_schema_version = LATE_CLOSURE_SCHEMA
             case.resolution_document = audit.model_dump(mode="json")
+            if kind == Kind.SUBSCRIPTION:
+                acknowledge_recheck(db, target.customer, owner, identifier, queries.maintenance_observation_order(db))
             db.commit()
             return result
     except BillingRowLockBusy:

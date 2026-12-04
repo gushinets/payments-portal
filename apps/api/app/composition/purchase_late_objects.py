@@ -1,5 +1,6 @@
 """Prove exact late associations without creating or rebinding financial objects."""
 
+from collections import Counter
 from collections.abc import Awaitable, Callable, Collection, Iterator
 from datetime import datetime
 from enum import StrEnum
@@ -7,6 +8,7 @@ from typing import Any, NamedTuple
 
 from app.domains.billing.contracts import CustomerOpen
 from app.domains.billing.financial_point import FinancialPoint, FinancialPointFact as Fact
+from app.domains.billing.late_inventory_rechecks import acknowledge_ended
 from app.domains.billing.late_object_contracts import LateRead
 from app.domains.billing.late_purchase_cases import (
     LateOwner,
@@ -40,6 +42,47 @@ from app.integrations.lbx.reconciliation import MAX_RELEVANT_SUBSCRIPTIONS, time
 from app.models import ExternalCreateOperationKind as Kind, ExternalSubscriptionLifecycleStatus as Lifecycle
 
 _TEMPORARY_POINT_FAILURES = (LbxUnavailable, LbxTimeout, LbxRateLimited, LbxAttemptsExhausted)
+
+
+def compare_inventory_lists(
+    first: tuple[Subscription, ...],
+    second: tuple[Subscription, ...],
+    *,
+    bindings: dict[str, Purchase],
+    agreements: dict[str, Purchase],
+    historical_products: dict[tuple[int, int], str],
+    purchases: tuple[Purchase, ...],
+    unproven: tuple[Subscription, ...],
+) -> tuple[bool, set[str]]:
+    """Compare ordinary rows globally and assign historical rows only to their proven scope."""
+    tariffs: dict[int, set[str]] = {}
+    for purchase in purchases:
+        selection = purchase.accepted.selection
+        tariffs.setdefault(selection.tariff_id, set()).add(selection.product_id)
+
+    ordinary_changes: Counter[tuple[int, int, int]] = Counter()
+    product_changes: dict[str, Counter[tuple[int, int, int]]] = {}
+    for rows, delta in ((first, 1), (second, -1)):
+        for row in rows:
+            identity = (row.subscription_id, row.agreement_id, row.tariff_id)
+            bound = bindings.get(str(row.subscription_id)) or agreements.get(str(row.agreement_id))
+            historical = historical_products.get((row.subscription_id, row.agreement_id))
+            if bound is not None:
+                products = {bound.accepted.selection.product_id}
+            elif historical is not None:
+                products = {historical}
+            else:
+                products = tariffs.get(row.tariff_id, set())
+            if bound is not None or historical is None:
+                ordinary_changes[identity] += delta
+            for product in products:
+                product_changes.setdefault(product, Counter())[identity] += delta
+    unproven_products = set()
+    for row in unproven:
+        bound = bindings.get(str(row.subscription_id)) or agreements.get(str(row.agreement_id))
+        unproven_products.update({bound.accepted.selection.product_id} if bound else tariffs.get(row.tariff_id, ()))
+    changed_products = {product for product, changes in product_changes.items() if any(changes.values())}
+    return bool(unproven_products) or any(ordinary_changes.values()), changed_products | unproven_products
 
 
 class LateSubscriptionCheck(StrEnum):
@@ -152,7 +195,7 @@ async def retain_late_subscription(
         except (LbxResponseInvalid, LbxProviderRejected):
             return LateSubscriptionCheck.UNPROVEN
         agreement_at = await delegate(read_source_time, factory)
-    if not _original_agreement(agreement, owner, customer):
+    if str(agreement.agreement_id) != agreement_id or not _original_agreement(agreement, owner, customer):
         return LateSubscriptionCheck.UNPROVEN
     lifecycle = None
     if subscription_owner is None or subscription_owner == owner:
@@ -191,6 +234,8 @@ async def retain_late_subscription(
                 source=source,
                 work_claim=work_claim,
             )
+    if lifecycle == Lifecycle.ENDED and read.recheck_order is not None:
+        await delegate(acknowledge_ended, factory, customer, owner, subscription_id, read, point_at, work_claim)
     return LateSubscriptionCheck.PROVEN if lifecycle is not None else LateSubscriptionCheck.UNPROVEN
 
 
@@ -225,13 +270,21 @@ async def recover_late_original(
     owners = {(Kind.AGREEMENT, agreement_id): owner}
     for subscription_id in subscription_ids:
         witness = await delegate(
-            start_late_read, factory, owner.scope.account_id, Kind.SUBSCRIPTION, subscription_id, customer.customer_id
+            start_late_read,
+            factory,
+            owner.scope.account_id,
+            Kind.SUBSCRIPTION,
+            subscription_id,
+            customer.customer_id,
+            order_recheck=True,
         )
         subscription = await read_inventory_point(
             lambda: client.get_subscription(subscription_id=int(subscription_id), budget=budget), budget
         )
         if subscription is None:
             continue
+        if str(subscription.subscription_id) != subscription_id or str(subscription.agreement_id) != agreement_id:
+            raise LbxScopeMismatch()
         at = await delegate(read_source_time, factory)
         check = await retain_late_subscription(
             client,

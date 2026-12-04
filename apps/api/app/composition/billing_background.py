@@ -185,7 +185,9 @@ async def _inventory_customer(
     reason = (
         "inventory_conflict"
         if result.conflicts
-        else ("inventory_incomplete" if not result.complete or result.pending else None)
+        else (
+            "inventory_incomplete" if not result.complete or result.pending or result.late_incomplete_products else None
+        )
     )
     result = await delegate(persist_discoveries, factory, claim, result)
     await delegate(

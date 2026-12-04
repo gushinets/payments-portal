@@ -17,7 +17,7 @@ from app.core.settings import Settings
 from app.core.time import utc_now
 from app.domains.billing.customer_reviews import customer_admission_reviews, restrict_subscription
 from app.domains.billing.customers import authenticate, lock_customer
-from app.domains.billing.late_purchase_cases import require_clear_late_scope
+from app.domains.billing.late_inventory_rechecks import require_clear_late_scope
 from app.domains.catalog.publication import SessionFactory
 from app.domains.identity.services.auth import as_utc
 from app.domains.purchases.contracts import (

@@ -1,28 +1,27 @@
 """Attribute listed subscription history without starving ordinary inventory."""
 
-from collections import Counter
-from collections.abc import Awaitable, Callable, Collection
-from dataclasses import dataclass, field
+from collections.abc import Awaitable, Callable
+from dataclasses import dataclass, field, replace
+from time import monotonic
 from typing import Any, NamedTuple
 
+from app.composition.purchase_inventory_listing import AttributedListing, ListedLateSubscription, accept_listing
 from app.composition.purchase_late_objects import (
     LateSubscriptionCheck,
     bound_inventory_rechecks,
+    compare_inventory_lists,
     read_inventory_point,
     retain_late_subscription,
 )
 from app.domains.billing.contracts import CustomerOpen
-from app.domains.billing.late_purchase_cases import (
-    LateOwner,
-    known_late_subscription_pairs,
-    late_owners,
-    start_late_read,
-)
+from app.domains.billing.late_inventory_rechecks import pending_rechecks
+from app.domains.billing.late_purchase_cases import LateOwner, start_late_read
 from app.domains.billing.reconciliation import read_source_time
 from app.domains.billing.work_contracts import WorkClaim
 from app.domains.catalog.publication import SessionFactory
 from app.domains.purchases.contracts import Purchase, PurchaseInventoryIncomplete
 from app.infrastructure.preflight import (
+    PreflightAdmission,
     PreflightBudget,
     PreflightCleanupPending,
     PreflightDeadlineExceeded,
@@ -42,30 +41,34 @@ from app.integrations.lbx.financial_points import is_non_ended_subscription
 from app.integrations.lbx.reconciliation import MAX_RELEVANT_SUBSCRIPTIONS, timely_point
 from app.models import ExternalCreateOperationKind as Kind, ExternalSubscriptionLifecycleStatus as Lifecycle
 
-
-@dataclass(frozen=True)
-class ListedLateSubscription:
-    row: Subscription
-    owner: LateOwner
-    confirmed_pair: bool
+_MAX_UNRELATED_HISTORY_SECONDS = 1.0
 
 
-@dataclass(frozen=True)
+@dataclass
 class LateListing:
+    verified: bool = False
     bound_hints: set[str] = field(default_factory=set)
     handled_ids: set[str] = field(default_factory=set)
     incomplete_products: set[str] = field(default_factory=set)
     historical_products: dict[tuple[int, int], str] = field(default_factory=dict)
-    historical_reads: list[ListedLateSubscription] = field(default_factory=list)
+    historical_reads: dict[tuple[int, int], ListedLateSubscription] = field(default_factory=dict)
     owners: dict[tuple[Kind, str], LateOwner] = field(default_factory=dict)
+    pending: set[tuple[int, int]] = field(default_factory=set)
+    historical_slots: int = MAX_RELEVANT_SUBSCRIPTIONS
+    active_products: set[str] = field(default_factory=set)
+
+    def include(self, listing: AttributedListing) -> None:
+        self.owners.update(listing.owners)
+        self.bound_hints.update(listing.bound_hints)
+        self.pending.update(listing.pending)
 
     def mark_historical_unavailable(self, candidate: ListedLateSubscription) -> None:
         product = candidate.owner.scope.product_id
         self.incomplete_products.add(product)
         if candidate.confirmed_pair:
-            row = candidate.row
-            self.handled_ids.add(str(row.subscription_id))
-            self.historical_products[row.subscription_id, row.agreement_id] = product
+            if candidate.row is not None:
+                self.handled_ids.add(str(candidate.pair[0]))
+            self.historical_products[candidate.pair] = product
 
 
 class InventoryListing(NamedTuple):
@@ -117,6 +120,7 @@ async def read_inventory_listing(
     prioritize_bound: Callable[[str], Awaitable[None]],
     customer_verified: bool,
 ) -> InventoryListing:
+    pending = await delegate(pending_rechecks, factory, customer) if customer_verified else ()
     rows = await timely_point(
         lambda: client.discover_subscriptions(user_id=int(customer.provider_id), budget=budget), budget
     )
@@ -128,29 +132,45 @@ async def read_inventory_listing(
     }
     for provider_id in conflicting_bindings:
         relevant.setdefault(provider_id, None)
-    for provider_id in bound_inventory_rechecks(relevant, bindings, agreements, conflicting_bindings):
-        await prioritize_bound(provider_id)
-    late = LateListing()
+    late = LateListing(
+        verified=customer_verified,
+        pending={item.pair for item in pending},
+        active_products={p.accepted.selection.product_id for p in purchases},
+    )
+    attributed = AttributedListing()
     if customer_verified:
-        late = await _retain_listed_late_subscriptions(
-            client,
-            factory,
-            customer,
-            rows,
-            set(relevant),
-            budget=budget,
-            delegate=delegate,
-            work_claim=work_claim,
-            bound_ids=bindings.keys(),
-            held_agreement_ids=agreements.keys(),
-            prioritize_bound=prioritize_bound,
+        attributed = await delegate(
+            accept_listing, factory, customer, rows, bindings.keys(), agreements.keys(), pending
         )
-        for provider_id in late.handled_ids:
-            relevant.pop(provider_id, None)
-        for candidate in late.historical_reads:
-            relevant.pop(str(candidate.row.subscription_id), None)
+        late.include(attributed)
+    for provider_id in dict.fromkeys(
+        (*bound_inventory_rechecks(relevant, bindings, agreements, conflicting_bindings), *late.bound_hints)
+    ):
+        await prioritize_bound(provider_id)
+    early = []
+    for candidate in attributed.candidates:
+        provider_id = str(candidate.pair[0])
+        if candidate.confirmed_pair or provider_id not in relevant:
+            if candidate.row is not None:
+                relevant.pop(provider_id, None)
+            if candidate.confirmed_pair or candidate.row is None or _listed_ended(candidate.row):
+                late.historical_reads[candidate.pair] = candidate
+                continue
+        early.append(candidate)
     if len(relevant) > MAX_RELEVANT_SUBSCRIPTIONS:
         raise PurchaseInventoryIncomplete()
+    late.historical_slots -= len(relevant)
+    for candidate in early:
+        if str(candidate.pair[0]) not in relevant:
+            if not late.historical_slots:
+                late.mark_historical_unavailable(candidate)
+                continue
+            late.historical_slots -= 1
+        await _retain_listed_late_subscription(
+            client, factory, customer, late, candidate, budget=budget, delegate=delegate, work_claim=work_claim
+        )
+    for provider_id in late.handled_ids:
+        relevant.pop(provider_id, None)
     return InventoryListing(rows, relevant, late)
 
 
@@ -163,6 +183,7 @@ async def verify_inventory_listing(
     bindings: dict[str, Purchase],
     agreements: dict[str, Purchase],
     *,
+    admission: PreflightAdmission,
     budget: PreflightBudget,
     delegate: Callable[..., Awaitable[Any]],
     work_claim: WorkClaim | None,
@@ -172,22 +193,37 @@ async def verify_inventory_listing(
         again = await timely_point(
             lambda: client.discover_subscriptions(user_id=int(customer.provider_id), budget=budget), budget
         )
-    except (LbxUnavailable, LbxTimeout, LbxRateLimited, LbxAttemptsExhausted):
+    except (
+        LbxUnavailable,
+        LbxTimeout,
+        LbxRateLimited,
+        LbxAttemptsExhausted,
+        LbxResponseInvalid,
+        PreflightDeadlineExceeded,
+        PreflightCleanupPending,
+    ):
         again = None
+    if again is not None and listing.late.verified:
+        live = tuple(row for row in again if is_non_ended_subscription(row))
+        attributed = await delegate(accept_listing, factory, customer, live, bindings.keys(), agreements.keys())
+        listing.late.include(attributed)
+        for candidate in attributed.candidates:
+            if candidate.confirmed_pair and str(candidate.pair[0]) not in listing.late.handled_ids:
+                listing.late.historical_reads[candidate.pair] = candidate
     unproven = await retain_historical_inventory(
         client,
         factory,
         customer,
         listing.late,
+        admission=admission,
         budget=budget,
         delegate=delegate,
         work_claim=work_claim,
         target_product=target_product,
-        repeated_rows=again or (),
     )
     if again is None:
         raise PurchaseInventoryIncomplete()
-    return _compare_inventory_lists(
+    return compare_inventory_lists(
         listing.rows,
         again,
         bindings=bindings,
@@ -196,119 +232,6 @@ async def verify_inventory_listing(
         purchases=purchases,
         unproven=unproven,
     )
-
-
-def _compare_inventory_lists(
-    first: tuple[Subscription, ...],
-    second: tuple[Subscription, ...],
-    *,
-    bindings: dict[str, Purchase],
-    agreements: dict[str, Purchase],
-    historical_products: dict[tuple[int, int], str],
-    purchases: tuple[Purchase, ...],
-    unproven: tuple[Subscription, ...],
-) -> tuple[bool, set[str]]:
-    """Compare ordinary rows globally and assign historical rows only to their proven scope."""
-    tariffs: dict[int, set[str]] = {}
-    for purchase in purchases:
-        selection = purchase.accepted.selection
-        tariffs.setdefault(selection.tariff_id, set()).add(selection.product_id)
-
-    ordinary_changes: Counter[tuple[int, int, int]] = Counter()
-    product_changes: dict[str, Counter[tuple[int, int, int]]] = {}
-    for rows, delta in ((first, 1), (second, -1)):
-        for row in rows:
-            identity = (row.subscription_id, row.agreement_id, row.tariff_id)
-            bound = bindings.get(str(row.subscription_id)) or agreements.get(str(row.agreement_id))
-            historical = historical_products.get((row.subscription_id, row.agreement_id))
-            if bound is not None:
-                products = {bound.accepted.selection.product_id}
-            elif historical is not None:
-                products = {historical}
-            else:
-                products = tariffs.get(row.tariff_id, set())
-            if bound is not None or historical is None:
-                ordinary_changes[identity] += delta
-            for product in products:
-                product_changes.setdefault(product, Counter())[identity] += delta
-    unproven_products = set()
-    for row in unproven:
-        bound = bindings.get(str(row.subscription_id)) or agreements.get(str(row.agreement_id))
-        unproven_products.update({bound.accepted.selection.product_id} if bound else tariffs.get(row.tariff_id, ()))
-    changed_products = {product for product, changes in product_changes.items() if any(changes.values())}
-    return bool(unproven_products) or any(ordinary_changes.values()), changed_products | unproven_products
-
-
-async def _retain_listed_late_subscriptions(
-    client: LbxServerClient,
-    factory: SessionFactory,
-    customer: CustomerOpen,
-    rows: tuple[Subscription, ...],
-    relevant_ids: set[str],
-    *,
-    budget: PreflightBudget,
-    delegate: Callable[..., Awaitable[Any]],
-    work_claim: WorkClaim | None,
-    bound_ids: Collection[str],
-    held_agreement_ids: Collection[str],
-    prioritize_bound: Callable[[str], Awaitable[None]],
-) -> LateListing:
-    keys = {
-        key
-        for row in rows
-        for key in ((Kind.SUBSCRIPTION, str(row.subscription_id)), (Kind.AGREEMENT, str(row.agreement_id)))
-    }
-    owners = await delegate(late_owners, factory, customer.customer_id, keys)
-    result = LateListing(owners=owners)
-    candidates: dict[tuple[str, str], tuple[Subscription, LateOwner]] = {}
-    confirmed: set[tuple[str, str]] = set()
-    case_candidates: dict[tuple[str, str], LateOwner] = {}
-    for row in rows:
-        provider_id, agreement_id = str(row.subscription_id), str(row.agreement_id)
-        pair = (provider_id, agreement_id)
-        subscription_owner = owners.get((Kind.SUBSCRIPTION, provider_id))
-        agreement_owner = owners.get((Kind.AGREEMENT, agreement_id))
-        owner = agreement_owner or subscription_owner
-        if owner is None:
-            continue
-        if provider_id in bound_ids:
-            result.bound_hints.add(provider_id)
-            await prioritize_bound(provider_id)
-            continue
-        candidates[pair] = (row, owner)
-        if agreement_owner is not None and agreement_id not in held_agreement_ids:
-            if subscription_owner == agreement_owner:
-                confirmed.add(pair)
-            elif subscription_owner is None and provider_id in relevant_ids:
-                case_candidates[pair] = agreement_owner
-    if case_candidates:
-        confirmed.update(await delegate(known_late_subscription_pairs, factory, case_candidates))
-    historical_only = {pair for pair in candidates if pair[0] not in relevant_ids or pair in confirmed}
-    ordinary_count = len(relevant_ids - {provider_id for provider_id, _ in historical_only})
-    if ordinary_count > MAX_RELEVANT_SUBSCRIPTIONS:
-        raise PurchaseInventoryIncomplete()
-    historical_slots = MAX_RELEVANT_SUBSCRIPTIONS - ordinary_count
-    for pair, (row, owner) in sorted(candidates.items(), key=lambda item: item[0] in historical_only):
-        provider_id, _ = pair
-        candidate = ListedLateSubscription(row, owner, confirmed_pair=pair in confirmed)
-        if pair in historical_only:
-            if historical_slots == 0:
-                result.handled_ids.add(provider_id)
-                result.mark_historical_unavailable(candidate)
-                continue
-            historical_slots -= 1
-            try:
-                listed_ended = financial.subscription_lifecycle(row)[0] == Lifecycle.ENDED
-            except LbxResponseInvalid:
-                listed_ended = False
-            if listed_ended:
-                # Scheduling hint only. A LIST state never proves terminality.
-                result.historical_reads.append(candidate)
-                continue
-        await _retain_listed_late_subscription(
-            client, factory, customer, result, candidate, budget=budget, delegate=delegate, work_claim=work_claim
-        )
-    return result
 
 
 async def _retain_listed_late_subscription(
@@ -322,24 +245,33 @@ async def _retain_listed_late_subscription(
     delegate: Callable[..., Awaitable[Any]],
     work_claim: WorkClaim | None,
 ) -> Subscription | None:
-    row, owner = candidate.row, candidate.owner
-    provider_id = str(row.subscription_id)
+    owner = candidate.owner
+    subscription_id, agreement_id = candidate.pair
+    provider_id = str(subscription_id)
     witness = await delegate(
-        start_late_read, factory, owner.scope.account_id, Kind.SUBSCRIPTION, provider_id, customer.customer_id
+        start_late_read,
+        factory,
+        owner.scope.account_id,
+        Kind.SUBSCRIPTION,
+        provider_id,
+        customer.customer_id,
+        order_recheck=candidate.confirmed_pair,
     )
     point = await read_inventory_point(
-        lambda: client.get_subscription(subscription_id=row.subscription_id, budget=budget), budget
+        lambda: client.get_subscription(subscription_id=subscription_id, budget=budget), budget
     )
     check = LateSubscriptionCheck.UNPROVEN
-    exact_pair = point is not None and point.agreement_id == row.agreement_id
-    if point is not None and point.subscription_id == row.subscription_id:
+    exact_pair = point is not None and point.agreement_id == agreement_id
+    point_at = None
+    if point is not None and point.subscription_id == subscription_id:
+        point_at = await delegate(read_source_time, factory)
         check = await retain_late_subscription(
             client,
             factory,
             customer,
             point,
-            witness,
-            await delegate(read_source_time, factory),
+            witness if exact_pair else replace(witness, recheck_order=None),
+            point_at,
             budget=budget,
             delegate=delegate,
             work_claim=work_claim,
@@ -348,12 +280,19 @@ async def _retain_listed_late_subscription(
     if check is LateSubscriptionCheck.PROVEN:
         result.handled_ids.add(provider_id)
         if exact_pair:
-            result.historical_products[row.subscription_id, row.agreement_id] = owner.scope.product_id
+            result.historical_products[candidate.pair] = owner.scope.product_id
     elif point is None or (exact_pair and check is LateSubscriptionCheck.AGREEMENT_UNAVAILABLE):
         result.mark_historical_unavailable(candidate)
     else:
         result.incomplete_products.add(owner.scope.product_id)
     return point
+
+
+def _listed_ended(row: Subscription) -> bool:
+    try:
+        return financial.subscription_lifecycle(row)[0] == Lifecycle.ENDED
+    except LbxResponseInvalid:
+        return False
 
 
 async def retain_historical_inventory(
@@ -362,23 +301,87 @@ async def retain_historical_inventory(
     customer: CustomerOpen,
     result: LateListing,
     *,
+    admission: PreflightAdmission,
     budget: PreflightBudget,
     delegate: Callable[..., Awaitable[Any]],
     work_claim: WorkClaim | None,
     target_product: str | None,
-    repeated_rows: tuple[Subscription, ...] = (),
 ) -> tuple[Subscription, ...]:
-    """Read historical pairs after ordinary inventory and report contradictory list hints."""
-    repeated_by_pair = {(row.subscription_id, row.agreement_id): row for row in repeated_rows}
-    unproven = []
-    for candidate in result.historical_reads:
-        row = candidate.row
-        if target_product is not None and candidate.owner.scope.product_id != target_product:
-            repeated = repeated_by_pair.get((row.subscription_id, row.agreement_id))
-            if repeated is None or not is_non_ended_subscription(repeated):
-                # The worker owns unrelated history unless the repeated list now reports it live.
+    """Service bounded point checks after mandatory discovery and its repeat."""
+    groups: dict[str, list[ListedLateSubscription]] = {}
+    unrelated = []
+    ordinary_slots = result.historical_slots
+    # Already saved IDs have a bounded point-read allowance independent of ordinary discovery.
+    direct_slots = MAX_RELEVANT_SUBSCRIPTIONS
+    for candidate in sorted(
+        result.historical_reads.values(),
+        key=lambda c: (
+            target_product is not None and c.owner.scope.product_id != target_product,
+            c.owner.scope.product_id not in result.active_products,
+            c.pair not in result.pending,
+        ),
+    ):
+        product = candidate.owner.scope.product_id
+        required = product == target_product if target_product is not None else product in result.active_products
+        # Both CREATEs run discovery. A covered ID still listed on the second
+        # pass can use its durable exact relationship at the ordinary limit.
+        if direct_slots and (
+            candidate.pair in result.pending or not ordinary_slots and candidate.confirmed_pair and required
+        ):
+            direct_slots -= 1
+        elif ordinary_slots:
+            ordinary_slots -= 1
+        else:
+            result.mark_historical_unavailable(candidate)
+            continue
+        if target_product is None or product == target_product:
+            groups.setdefault(product, []).append(candidate)
+        elif candidate.row is None or not _listed_ended(candidate.row):
+            unrelated.append(candidate)
+        else:
+            result.mark_historical_unavailable(candidate)
+
+    unproven = ()
+    for index, group in enumerate(groups.values()):
+        with budget.share_remaining(len(groups) - index):
+            unproven += await _retain_historical_reads(
+                client, factory, customer, result, group, budget=budget, delegate=delegate, work_claim=work_claim
+            )
+    if unrelated:
+        try:
+            time_limit = min(_MAX_UNRELATED_HISTORY_SECONDS, budget.remaining_seconds() / 4)
+            deadline = monotonic() + time_limit
+            async with admission.operation(bound_scope=False, wait_for_slot=False) as history_budget:
+                history_budget.limit_deadline(deadline, max_cleanup_seconds=time_limit / 2)
+                unproven += await _retain_historical_reads(
+                    client,
+                    factory,
+                    customer,
+                    result,
+                    unrelated,
+                    budget=history_budget,
+                    delegate=delegate,
+                    work_claim=work_claim,
+                )
+        except (PreflightDeadlineExceeded, PreflightSaturated):
+            for candidate in unrelated:
                 result.mark_historical_unavailable(candidate)
-                continue
+    return unproven
+
+
+async def _retain_historical_reads(
+    client: LbxServerClient,
+    factory: SessionFactory,
+    customer: CustomerOpen,
+    result: LateListing,
+    candidates: list[ListedLateSubscription],
+    *,
+    budget: PreflightBudget,
+    delegate: Callable[..., Awaitable[Any]],
+    work_claim: WorkClaim | None,
+) -> tuple[Subscription, ...]:
+    unproven = []
+    for candidate in candidates:
         try:
             budget.check()
             point = await _retain_listed_late_subscription(
@@ -387,9 +390,10 @@ async def retain_historical_inventory(
         except (PreflightDeadlineExceeded, PreflightCleanupPending, PreflightSaturated):
             result.mark_historical_unavailable(candidate)
             continue
-        if str(row.subscription_id) in result.handled_ids:
+        if str(candidate.pair[0]) in result.handled_ids:
             continue
-        unproven.append(row)
-        if point is not None and point.subscription_id == row.subscription_id:
+        if candidate.row is not None:
+            unproven.append(candidate.row)
+        if point is not None and point.subscription_id == candidate.pair[0]:
             unproven.append(point)
     return tuple(unproven)

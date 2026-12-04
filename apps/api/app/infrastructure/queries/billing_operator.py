@@ -1,13 +1,14 @@
 """Bounded local evidence reads and review locks for privileged operations."""
 
-from collections.abc import Collection
+from collections.abc import Collection, Sequence
 from datetime import datetime
 from uuid import UUID
 
-from sqlalchemy import ColumnElement, DateTime, Select, Text, and_, cast, func, or_, select, tuple_
-from sqlalchemy.engine import ScalarResult
+from sqlalchemy import ColumnElement, DateTime, Select, Text, and_, cast, func, null, or_, select, true, tuple_
+from sqlalchemy.engine import Row, ScalarResult
 from sqlalchemy.orm import Session
 
+from app.infrastructure.queries.billing_reconciliation import database_clock
 from app.models.enums import ManualReviewCaseState as CaseState, RESOLVED_PURCHASE_STATES
 from app.models import (
     BillingProductAccessScope,
@@ -158,6 +159,68 @@ def closure_order() -> ColumnElement[datetime]:
     # the prior case's live point. This order survives corrections to the DB clock.
     first_point = ManualReviewCase.evidence_document["point"]["point_read_at"].as_string()
     return cast(first_point, DateTime(timezone=True)).desc()
+
+
+def reviewed_subscriptions(
+    db: Session, query: Select[tuple[ManualReviewCase]], purchase_id: UUID, audit_id: UUID, limit: int
+) -> tuple[str, ...]:
+    doc = ManualReviewCase.evidence_document
+    identity = doc["point"]["provider_object_id"].as_string()
+    return tuple(
+        db.scalars(
+            query.where(
+                doc["scope"]["purchase_id"].as_string() == str(purchase_id),
+                doc["purchase_audit_id"].as_string() == str(audit_id),
+                doc["point"]["kind"].as_string() == Kind.SUBSCRIPTION,
+            )
+            .with_only_columns(identity)
+            .distinct()
+            .order_by(identity)
+            .limit(limit)
+        )
+    )
+
+
+def observation_order(db: Session, ordered: bool) -> ColumnElement[str | None]:
+    # Terminal maintenance is PostgreSQL-only. xid8 orders observation boundaries
+    # across connections, including transactions that later commit in reverse order.
+    return cast(func.pg_current_xact_id(), Text) if ordered and db.get_bind().dialect.name == "postgresql" else null()
+
+
+def maintenance_observation_order(db: Session) -> int:
+    return int(db.scalar(select(func.pg_current_xact_id())))
+
+
+def closure_witness(
+    db: Session, cases: Select[tuple[ManualReviewCase]], customer_id: UUID, *, ordered: bool
+) -> Sequence[Row[tuple[datetime, str | None, str | None, UUID | None]]]:
+    scope = ManualReviewCase.evidence_document["scope"]
+    purchase_id = scope["purchase_id"].as_string()
+    ranked = (
+        cases.where(
+            ManualReviewCase.case_state == CaseState.RESOLVED, scope["customer_id"].as_string() == str(customer_id)
+        )
+        .with_only_columns(
+            purchase_id.label("purchase_id"),
+            ManualReviewCase.review_case_id,
+            func.row_number()
+            .over(
+                partition_by=purchase_id,
+                order_by=(closure_order(), ManualReviewCase.review_case_id),
+            )
+            .label("rank"),
+        )
+        .subquery()
+    )
+    closed = select(ranked.c.purchase_id, ranked.c.review_case_id).where(ranked.c.rank == 1).limit(101).subquery()
+    clock = select(
+        database_clock(db).label("started_at"), observation_order(db, ordered).label("observation_order")
+    ).cte()
+    return db.execute(
+        select(
+            clock.c.started_at, clock.c.observation_order, closed.c.purchase_id, closed.c.review_case_id
+        ).select_from(clock.outerjoin(closed, true()))
+    ).all()
 
 
 def exact_relationship_cases(
