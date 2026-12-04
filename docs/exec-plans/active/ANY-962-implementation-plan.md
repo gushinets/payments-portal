@@ -20,29 +20,18 @@ same paid cycle retains the allowance ID and quantity.
 - [ANY-961](https://linear.app/paveldik/issue/ANY-961) owns consumer registration,
   callback, service credentials, delegated identity, and live manifest reads.
   [ANY-962](https://linear.app/paveldik/issue/ANY-962) owns the test offer,
-  purchase, allowance, and offer URL handoff. Both were In Review when this
-  plan was prepared. Their local results and the shared deployment have
-  distinct evidence. See the [Portal rollout instructions](https://linear.app/paveldik/issue/ANY-962#comment-eb2c6b27-5bc0-4f27-ba04-7d94583c381b).
+  purchase, allowance, and offer URL handoff. See the
+  [checkout verification report and rollout instructions](https://linear.app/paveldik/issue/ANY-962/opublikovat-testovoe-predlozhenie-prompt-optimizer-i-proverit-vydachu#comment-d06e5bfd-65fc-4a64-8f51-3c0c61573105).
 - Start from Portal ANY-947(`6e954619`), or revalidate a reviewed successor.
   The existing consumer registry, dynamic catalog, commercial mapping CLI,
   checkout, billing worker, and AccessSnapshot V3 serve this integration.
-  Plan a deployment template and operational instructions. The tested path
-  requires no Portal application or schema changes.
-- The isolated run used PromptTune ANY-956(`10ab0b63`), PostgreSQL, Redis,
-  and migration `010`. Portal read the live manifest and published
-  `selected-offer:v1:33:1:1` at product-link revision `1`. The buyer received
-  one package of 2 improvements. The control account stayed empty, the
-  unpaid path issued no package, and repeat reconciliation retained the same
-  allowance ID and quantity. The operator triggered payment twice, so the
-  one-payment scenario is still outstanding. The local offer revision
-  and local accounts belong to that run's database.
+  Limit changes to a deployment template and operational instructions.
 - Select a PromptTune test build containing both the
   [ANY-955 callback](https://linear.app/paveldik/issue/ANY-955) and the
   [ANY-956(#95)](https://github.com/gushinets/PromptTune/pull/95) manifest,
-  snapshots, and invalidation support. Use the tested build or record the
-  compatible successor. Chrome’s native callback acceptance belongs to
-  ANY-955. Spending an allowance and perpetual offers belong to ANY-957 and
-  ANY-937, respectively.
+  snapshots, and invalidation support. Chrome’s native callback acceptance
+  belongs to ANY-955. Spending an allowance and perpetual offers belong to
+  ANY-957 and ANY-937, respectively.
 
 ## Step 1 — Version the test deployment settings
 
@@ -154,22 +143,20 @@ the exact test extension origin in `ALLOWED_ORIGINS` and set
 
 - Configure `LBX_BASE_URL=https://043.lbxbilling.ru`, `LBX_SERVER_USERNAME`,
   `LBX_SERVER_PASSWORD`, `LBX_SELLER_ORGANIZATION_ID`, and
-  `LBX_WIDGET_SIGNING_SECRET` for the chosen test merchant. The isolated
-  run used seller `21`. Verify the stage merchant, Widget and test payment
-  method. Use `LBX_CURRENCY=RUB` and verify its numeric `LBX_CURRENCY_ID`
-  on LBX 043.
-- Set `BILLING_WORKER_ENABLED=true`, `PAID_ACCESS_CLOCK_SKEW_SECONDS=5` to
-  reproduce the tested configuration, `PURCHASE_TEST_TERMS_ENABLED=false`,
-  and `KERNEL_MOCK_ENABLED=0` for the real-source scenario. Use the
-  existing app-owned `MAPPING_OPERATOR_LOCK_FILE` in the API container.
+  `LBX_WIDGET_SIGNING_SECRET` for the approved stage merchant. Verify the
+  merchant, Widget and test payment method. Use `LBX_CURRENCY=RUB` and
+  verify its numeric `LBX_CURRENCY_ID` on LBX 043.
+- Set `BILLING_WORKER_ENABLED=true`, `PAID_ACCESS_CLOCK_SKEW_SECONDS=5`,
+  `PURCHASE_TEST_TERMS_ENABLED=false`, and `KERNEL_MOCK_ENABLED=0` for the
+  real-source scenario. Use the existing app-owned `MAPPING_OPERATOR_LOCK_FILE`
+  in the API container.
   See the [billing runbook](../../engineering/ANY-709-billing-runbook.md#connection-and-deployment).
 - Record the intended purchase parameters. Product `prompt_optimizer`,
   metric `prompt_optimizer.improvements`, unit `improvement`, tariff `33`,
-  service `1`, period `1`, and commercial quantity `1`. Use the agreed
-  stage allowance quantity, with `2` as the reproduced local value.
-  The local LBX terms were RUB 100 for one month from activation,
-  prepaid with zero connection charge; read the current terms before
-  publishing.
+  service `1`, period `1`, and commercial quantity `1`. The reference
+  offer provides `2` improvements for RUB 100 prepaid per month from
+  activation, with zero connection charge. Confirm the agreed stage
+  allowance quantity and the current LBX terms before publishing.
 
 **Verification.** Check the repository diff for secrets, generic defaults
 changed by the template, and copy-paste replacement of existing registries.
@@ -268,15 +255,9 @@ product, the worker is healthy, and stage billing scope, merchant,
 quantity and publication permission are established. Use the same API
 container, app user and private mapping lock as the deployed service.
 
-1. Review the current linkage with `query`, then run `dry-run`. Check
-   that the intended test offer is free or already belongs to
-   `prompt_optimizer` in this resolved billing scope. The CLI's
-   `dry-run` verifies live sources and reports `persisted: false`;
-   `query` reads current revision and `publish` enforces the owner
-   and expected revision under the mapping lock. The operator can
-   inspect ownership read-only via `require_offer_product_owner`
-   after resolving the active connection with `resolve_connection_scope`.
-   On conflict, inspect the active binding and preserve purchase history.
+1. Use `query` to read the current product link and revision, then run
+   `dry-run` to verify live sources, terms and quantities. Expect
+   `persisted: false` in the dry-run result.
 
    ```bash
    stage_compose=(docker compose --project-name "$stage_project" --env-file "$stage_env_file"
@@ -309,6 +290,11 @@ container, app user and private mapping lock as the deployed service.
    portal_operator query --product-id prompt_optimizer
    ```
 
+   For a new or changed link, `publish` checks the expected product revision
+   and offer ownership under the mapping locks. On
+   `mapping_offer_product_conflict`, stop and inspect the existing binding.
+   Preserve purchase history when resolving the conflict.
+
 2. Confirm `CURRENT_OFFER` on the catalog product API. Open the product URL
    from a participant's network and verify its price, period, and improvement
    quantity in the authenticated pre-payment review. Prepare a verified
@@ -325,8 +311,17 @@ container, app user and private mapping lock as the deployed service.
    `GET /api/paid-access` and PromptTune `GET /v1/paid-access`. With valid
    sessions, the unpaid buyer and control have no Portal allowance and
    PromptTune returns `403 paid_access_denied`. Wait for a new worker
-   observation for the original purchase or use the
-   [operator reconciliation command](../../engineering/billing-background-operations.md#privileged-purchase-operations).
+   observation for the original purchase or run operator reconciliation in
+   the stage API container. Set `buyer_user_id` to the verified buyer's
+   Portal user ID and `purchase_intent_id` to the original Portal purchase
+   intent ID. Use the same `stage_compose` array as for publication.
+
+   ```bash
+   "${stage_compose[@]}" exec -T -e PYTHONPATH=apps/api api \
+     python -m app.cli.billing_purchases reconcile \
+     --user-id "$buyer_user_id" --purchase-id "$purchase_intent_id"
+   ```
+
    Read the allowance again and check that its ID and quantity stay fixed. See the
    [after-payment procedure](../../engineering/ANY-709-billing-runbook.md#after-test-payment).
 4. The authorized stage operator sends the verified URL, `billing_offer_id`
@@ -364,8 +359,6 @@ container, app user and private mapping lock as the deployed service.
   empty control results, unpaid return, and stable same-cycle allowance.
 - Review the config-only diff, stage isolation, preservation of active
   catalog sources and recovery behavior on refusal. Reuse existing
-  consumer and deployment tests when applicable. Keep the already completed
-  local evidence and the new shared-stage results independently attributable.
-  Open items before rollout are the target stage endpoints and config
-  location, reviewed PromptTune build, and authorized test billing inputs.
-  Report the shared staging and single-payment checks only once observed.
+  consumer and deployment tests when applicable. Record tested versions and
+  verification results in the PR or a separate report, identifying the
+  environment for each result.

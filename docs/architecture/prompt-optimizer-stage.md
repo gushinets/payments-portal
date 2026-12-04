@@ -81,7 +81,7 @@ prompt_stage=(
 "${prompt_stage[@]}" up -d --wait --no-recreate --no-build --pull never postgres redis &&
 "${prompt_stage[@]}" stop api &&
 "${prompt_stage[@]}" run --rm --no-deps --pull never api alembic upgrade head &&
-"${prompt_stage[@]}" up -d --wait --no-build --pull never api
+"${prompt_stage[@]}" up -d --wait --no-deps --no-build --pull never api
 ```
 
 The selected PromptTune release includes migration `010`. On a migration
