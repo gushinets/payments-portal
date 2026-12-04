@@ -116,6 +116,7 @@ Start with the smallest document that matches the task.
 - [Contours](architecture/contours.md)
 - [Region Resolver contract](architecture/region-resolver-contract.md)
 - [Deployment](architecture/deployment.md)
+- [Prompt Optimizer test stage](architecture/prompt-optimizer-stage.md)
 - [Architecture decisions](architecture/decisions/README.md)
 
 ## Engineering

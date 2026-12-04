@@ -226,6 +226,11 @@ On any failure, keep rollout blocked. Recovery restores or recreates a matching
 application+database pair. Never roll back only the image while preserving the
 Step-4 database.
 
+## Prompt Optimizer test stage
+
+Use the [Prompt Optimizer stage runbook](prompt-optimizer-stage.md) for
+PromptTune registration, LBX 043 configuration, and test offer publication.
+
 ## Reviewed image installation (ANY-766 Step 17)
 
 The optional `deploy/compose.images.yml` removes application build contexts and
