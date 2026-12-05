@@ -37,6 +37,7 @@ from app.models import (
 from apps.api.tests.factories.purchase_terms import reviewed_meaning
 from apps.api.tests.support.any709_step1 import step1_settings
 from apps.api.tests.support.any709_step3 import PurchaseTransport
+from apps.api.tests.support.reconciliation_checkpoint import capture_before_apply
 from apps.api.tests.test_any709_step3_postgres import TOKEN, setup_purchase
 
 pytestmark = [pytest.mark.postgres, pytest.mark.anyio]
@@ -1020,6 +1021,7 @@ async def test_paid_writer_rollback_includes_facts_allowances_audit_outbox_and_d
     before = persisted(scenario.factory)
 
     commit = paid_access.commit_paid_state
+    checkpoints = capture_before_apply(monkeypatch, lambda: persisted(scenario.factory))
 
     def fail_after_flush(db: Session, *args: object, **kwargs: object) -> int:
         commit(db, *args, **kwargs)
@@ -1033,7 +1035,9 @@ async def test_paid_writer_rollback_includes_facts_allowances_audit_outbox_and_d
     monkeypatch.setattr("app.domains.billing.reconciliation.commit_paid_state", fail_after_flush)
     with pytest.raises(RuntimeError, match="injected failure"):
         await reconcile(scenario)
-    assert persisted(scenario.factory) == before
+    [after_point] = checkpoints
+    assert after_point[:5] == before[:5] and after_point[5] == before[5] + 1
+    assert persisted(scenario.factory) == after_point
 
 
 async def test_paid_writer_stale_active_cannot_restore_committed_negative(paid_source: Scenario) -> None:

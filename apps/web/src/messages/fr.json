@@ -449,6 +449,7 @@
     "paymentTargetNote": "Cette vue couvre tout le compte client. Sélectionnez le contrat indiqué dans le widget ; aucun filtre produit n’est appliqué.",
     "selectedPurchase": "Achat sélectionné",
     "accountView": "Consulter le compte sans sélectionner d’achat",
+    "chooseView": "Choisissez une vue de facturation",
     "selectionUnavailable": "Impossible de vérifier cet achat. Sélectionnez-le dans la liste ou ouvrez la page du produit.",
     "purchaseOption": "{product} · achat {id}",
     "selectedProduct": "Produit sélectionné : {product}",
@@ -494,6 +495,7 @@
       "awaiting_external_result": "Votre achat a été enregistré.",
       "linked": "Abonnement préparé",
       "resolved_no_external_effect": "Cet achat a été résolu sans effet externe.",
+      "resolved_external_terminal": "Cet achat a été clôturé après confirmation de la fin définitive des opérations de facturation d’origine.",
       "failed_before_external_effect": "Cet achat s’est arrêté avant toute création financière.",
       "manual_review": "Cet achat nécessite une récupération ou une vérification par un opérateur."
     },

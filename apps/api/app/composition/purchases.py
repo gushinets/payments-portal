@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from functools import partial
 from uuid import UUID
 
 from starlette.concurrency import run_in_threadpool
@@ -11,15 +12,18 @@ from app.composition.catalog import catalog_preview
 from app.composition.purchase_offer import live_original, require_configured_seller
 from app.composition.purchase_terms import current_technical_terms
 from app.composition.purchase_recovery import (
+    ClosedBoundAgreement,
     recover_financial as recover_financial,
     find_financial as _find_financial,
     recover_one as _recover_one,
+    retain_financial_point,
 )
 from app.composition.sources import SourceResources
 from app.composition.reconciliation import reconcile_bound_purchase
 from app.core.errors import AppError
 from app.core.settings import Settings
 from app.domains.billing.contracts import BillingAccountFailure, BillingRefused, CustomerOpen
+from app.domains.billing.financial_point import FinancialPointFact
 from app.domains.billing.reconciliation_contracts import (
     CommercialProof,
     IdentityProof,
@@ -32,6 +36,7 @@ from app.domains.catalog.publication import SessionFactory
 from app.domains.purchases.contracts import (
     FinancialOperation,
     LegalEvidence,
+    PreparationIncident,
     Purchase,
     PurchaseMeaning,
     PurchaseRefused,
@@ -39,16 +44,25 @@ from app.domains.purchases.contracts import (
 )
 from app.domains.purchases import financial, service
 from app.domains.purchases.technical_terms import AcceptedTechnicalTerms
-from app.domains.purchases.inventory import block_admission
+from app.domains.purchases.inventory import block_admission, record_closed_agreement_incident
 from app.composition.purchase_inventory import collect_inventory
 from app.infrastructure.preflight import PreflightBudget, PreflightDeadlineExceeded
 from app.integrations.lbx._transport import customer_diagnostics
 from app.integrations.lbx.current_offer import current_billing_date
-from app.integrations.lbx.errors import LbxCreateNotSent, LbxError, LbxScopeMismatch
+from app.integrations.lbx.errors import (
+    LbxAttemptsExhausted,
+    LbxCreateNotSent,
+    LbxError,
+    LbxRateLimited,
+    LbxScopeMismatch,
+    LbxTimeout,
+    LbxUnavailable,
+)
 from app.integrations.lbx.financial import (
     NewAgreement,
     NewSubscription,
 )
+from app.integrations.lbx.financial_points import is_non_ended_subscription
 from app.models import (
     ExternalCreateOperationKind as Kind,
     ExternalCreateOperationState as State,
@@ -130,7 +144,7 @@ async def _prepare(
             if operation.state != State.BOUND:
                 break
             continue
-        if operation.state == State.MANUAL_REVIEW and operation.deadline is None:
+        if operation.pre_send_review:
             break  # A pre-send review has no original possible-send operation to recover.
         with customer_diagnostics(str(operation.id)):
             if operation.state not in {State.PENDING, State.PROVEN_NOT_SENT}:
@@ -166,17 +180,61 @@ async def _prepare(
             )
             try:
                 inventory.require_clear(purchase)
-            except PurchaseRefused:
-                await run_in_threadpool(block_admission, factory, inventory, purchase)
+            except PurchaseRefused as error:
+                await run_in_threadpool(
+                    block_admission,
+                    factory,
+                    inventory,
+                    purchase,
+                    record_incident_for=operation.id
+                    if isinstance(error, PurchaseInventoryIncomplete)
+                    and inventory.reads_incomplete(purchase.accepted.selection.product_id)
+                    else None,
+                )
                 raise
             try:
-                found = await _find_financial(client, purchase, operation, customer, budget=budget)
-            except PurchaseInventoryIncomplete:
-                await run_in_threadpool(financial.financial_pending, factory, purchase, operation)
+                found = await _find_financial(
+                    client,
+                    purchase,
+                    operation,
+                    customer,
+                    budget=budget,
+                    retain_agreement=partial(retain_financial_point, factory, purchase, customer)
+                    if kind == Kind.SUBSCRIPTION
+                    else None,
+                )
+                if found is not None and kind == Kind.SUBSCRIPTION:
+                    provider_id, agreement, subscription = found
+                    original_date = _operation(purchase, Kind.AGREEMENT).agreement_create_date
+                    if (
+                        subscription is not None
+                        and original_date is not None
+                        and agreement.create_date == original_date.isoformat()
+                        and is_non_ended_subscription(subscription)
+                    ):
+                        await retain_financial_point(
+                            factory, purchase, customer, str(provider_id), FinancialPointFact.SUBSCRIPTION_NON_ENDED
+                        )
+            except (
+                PurchaseInventoryIncomplete,
+                LbxAttemptsExhausted,
+                LbxRateLimited,
+                LbxTimeout,
+                LbxUnavailable,
+                PreflightDeadlineExceeded,
+            ):
+                await run_in_threadpool(
+                    financial.financial_pending,
+                    factory,
+                    purchase,
+                    operation,
+                    failure_facts={"code": PreparationIncident.INVENTORY_INCOMPLETE},
+                )
                 raise
+            except ClosedBoundAgreement:
+                await run_in_threadpool(record_closed_agreement_incident, factory, purchase, customer)
+                break
             except (LbxScopeMismatch, PurchaseRefused) as error:
-                if isinstance(error, PurchaseRefused) and error.code == "purchase_not_prepared":
-                    break  # A recovered closed agreement never authorizes a new subscription.
                 if isinstance(error, PurchaseRefused) and error.code == "purchase_existing_subscription_review":
                     raise
                 await run_in_threadpool(block_admission, factory, inventory, purchase)

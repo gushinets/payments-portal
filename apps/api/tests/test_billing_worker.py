@@ -20,6 +20,7 @@ from app.models import (
     ExternalCreateOperation,
     ExternalSubscription,
     BillingProductAccessScope,
+    PurchaseIntent,
     PurchasedAllowance,
 )
 
@@ -125,6 +126,7 @@ def test_billing_worker_maximum_io_budget_keeps_refusal_retry_urgent(
             ExternalCreateOperation,
             ExternalSubscription,
             BillingProductAccessScope,
+            PurchaseIntent,
             PurchasedAllowance,
             BillingWorkItem,
         ):

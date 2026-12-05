@@ -215,15 +215,22 @@ no loading timer may interrupt an active checkout.
 
 ## High-risk review paths
 
-ANY-715 privileged purchase commands retain the existing OS/deployment access
-boundary. `inspect` is local and read-only; other rechecks use bounded GETs.
-Only fresh original-object proof plus current review/evidence/fence expectations
-permits the two audited resolutions. Principal, bounded reason/reference,
-before/after identities and proof summary stay in existing durable review storage,
-atomically with shared apply/bind. Never include secrets/PII in operator text or
-logs. No terminal hold release, arbitrary identity override, admin API, new role,
-manual paid marking or quota editing is exposed. See the exact
+Privileged purchase commands retain the existing OS/deployment access boundary.
+`inspect` is local and read-only. Source rechecks use bounded GETs. The
+`resolve-review` actions require fresh original-object proof and current review,
+evidence and fence expectations. Principal, bounded reason/reference,
+before/after identities and proof summary stay in existing durable review
+storage, atomically with shared apply/bind. Never include secrets/PII in operator
+text or logs. The operator surface excludes arbitrary identity overrides, admin
+APIs, new roles, manual paid marking and quota editing. See the exact
 [effects and refusals](engineering/billing-background-operations.md#privileged-purchase-operations).
+
+ANY-821 adds two audited maintenance commands for nonproduction PostgreSQL.
+With Portal producers stopped and drained, `resolve-purchase` uses proof for
+both original financial operations to release the exact purchase hold.
+`close-late-case` uses fresh terminal proof to close the exact late-object case.
+Collect provider evidence separately and keep the system quiesced through
+commit. Follow the [maintenance procedure](engineering/ANY-709-billing-runbook.md#resolve-a-held-purchase-or-close-a-late-object-case-any-821).
 
 Authentication, payments, legal sources and seeds, migrations, telemetry
 redaction, production Compose, deployment configuration, and secret handling

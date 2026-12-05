@@ -133,6 +133,40 @@ async def test_two_sequential_source_consumers_share_one_absolute_budget() -> No
     await owner.aclose()
 
 
+async def test_product_deadline_preserves_parent_time_and_counts_unfinished_cleanup() -> None:
+    owner = _owner(total=1)
+    release = asyncio.Event()
+    source_tasks: list[asyncio.Task[None]] = []
+    async with owner.operation(bound_scope=False) as budget:
+        parent = budget.work_deadline
+        with budget.share_remaining(2):
+            budget.limit_deadline(time.monotonic() + 0.08, max_cleanup_seconds=0.02)
+            group_deadline = budget.work_deadline
+
+            async def read() -> None:
+                try:
+                    await asyncio.Event().wait()
+                finally:
+                    with budget.protect_source_cleanup():
+                        await release.wait()
+                        assert budget.work_deadline == group_deadline
+
+            with pytest.raises(PreflightDeadlineExceeded):
+                await budget.run(read, on_schedule=source_tasks.append)
+        assert budget.work_deadline == parent and owner.active_count == 1
+        try:
+            with pytest.raises(PreflightSaturated):
+                await budget.run(lambda: asyncio.sleep(0))
+        finally:
+            release.set()
+            (source,) = source_tasks
+            with pytest.raises(asyncio.CancelledError):
+                await asyncio.wait_for(asyncio.shield(source), timeout=1)
+        await budget.run(lambda: asyncio.sleep(0))
+    assert owner.active_count == owner.waiting_count == 0
+    await owner.aclose()
+
+
 async def test_budget_covers_normalization_and_rejects_success_after_expiry() -> None:
     owner = _owner(total=0.08)
     with pytest.raises(PreflightDeadlineExceeded):

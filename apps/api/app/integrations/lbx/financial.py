@@ -150,9 +150,13 @@ def prove_agreement(point: Agreement, *, user_id: int, seller_id: int, number: s
         raise LbxScopeMismatch()
 
 
+def agreement_has_no_close_date(point: Agreement) -> bool:
+    return point.close_date in EMPTY_CALENDAR
+
+
 def agreement_is_closed(point: Agreement) -> bool:
     """Validate calendar evidence without assigning a timezone or an instant."""
-    if point.close_date in EMPTY_CALENDAR:
+    if agreement_has_no_close_date(point):
         return False
     if not re.fullmatch(r"[0-9]{4}-[0-9]{2}-[0-9]{2}(?: [0-9]{2}:[0-9]{2}:[0-9]{2})?", point.close_date):
         raise LbxResponseInvalid()

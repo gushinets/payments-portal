@@ -1,0 +1,235 @@
+"""Exact subscription rechecks retained by the customer inventory job."""
+
+from datetime import datetime
+from uuid import UUID
+
+from pydantic import TypeAdapter, ValidationError
+from sqlalchemy.orm import Session
+
+from app.domains.billing.contracts import CustomerOpen
+from app.domains.billing.customers import lock_user
+from app.domains.billing.financial_point import ProviderObjectId
+from app.domains.billing.late_purchase_cases import (
+    LATE_OBJECT_BLOCKED,
+    LateOwner,
+    has_open_subscription_case,
+    lock_late_object,
+    late_scope_blocked as has_open_case,
+)
+from app.domains.billing.purchase_resolution_contracts import ExactTime, PositiveId, ResolutionModel, ResolutionScope
+from app.domains.billing.late_object_contracts import LateRead
+from app.domains.billing.purchase_resolution_audit import object_reference
+from app.domains.billing.work_contracts import WorkClaim
+from app.domains.identity.services.auth import as_utc
+from app.domains.catalog.publication import SessionFactory
+from app.domains.purchases import service
+from app.domains.purchases.contracts import PurchaseInventoryIncomplete, PurchaseRefused
+from app.domains.purchases.financial_points import lock_original_customer
+from app.infrastructure.queries import billing_work, purchases
+from app.infrastructure.queries.billing_reconciliation import database_now
+from app.models import (
+    BillingWorkItem,
+    BillingWorkKind,
+    BillingWorkState,
+    ExternalBillingCustomer,
+    ExternalCreateOperationKind as Kind,
+    PurchaseIntent,
+)
+
+_PAYLOAD_FIELD = "late_subscription_rechecks"
+
+
+class LateSubscriptionRecheck(ResolutionModel):
+    scope: ResolutionScope
+    audit_id: UUID
+    agreement_id: ProviderObjectId
+    subscription_id: ProviderObjectId
+    listed_order: PositiveId | None = None
+    checked_order: PositiveId | None = None
+    # Legacy payloads used database wall time or just a revision.
+    listed_at: ExactTime | None = None
+    checked_before: ExactTime | None = None
+    revision: UUID | None = None
+
+    @property
+    def pair(self) -> tuple[int, int]:
+        return int(self.subscription_id), int(self.agreement_id)
+
+    @property
+    def pending(self) -> bool:
+        if self.checked_order is not None:
+            return self.listed_order is not None and self.listed_order > self.checked_order
+        if self.listed_order is not None:
+            return True
+        return self.checked_before is None or self.listed_at is not None and self.listed_at >= self.checked_before
+
+
+_RECHECKS = TypeAdapter(tuple[LateSubscriptionRecheck, ...])
+
+
+def _rechecks(row: BillingWorkItem | None) -> tuple[LateSubscriptionRecheck, ...]:
+    if row is None:
+        return ()
+    try:
+        rechecks = _RECHECKS.validate_python(row.payload_document.get(_PAYLOAD_FIELD, ()))
+    except ValidationError:
+        raise PurchaseRefused("purchase_late_case_history_unproven", 409) from None
+    if len({item.pair for item in rechecks}) != len(rechecks) or any(
+        row.coalescing_key != f"{item.scope.account_id}:{item.scope.customer_id}"
+        or row.scope_reference != str(item.scope.customer_id)
+        for item in rechecks
+    ):
+        raise PurchaseRefused("purchase_late_case_history_unproven", 409)
+    return rechecks
+
+
+def _job(db: Session, account: str, customer_id: UUID, *, lock: bool = False) -> BillingWorkItem | None:
+    return billing_work.by_key(db, BillingWorkKind.CUSTOMER_INVENTORY, f"{account}:{customer_id}", lock=lock)
+
+
+def pending_rechecks(factory: SessionFactory, customer: CustomerOpen) -> tuple[LateSubscriptionRecheck, ...]:
+    with factory() as db:
+        bound = db.get(ExternalBillingCustomer, customer.customer_id)
+        if bound is None:
+            return ()
+        job = _job(db, bound.external_billing_account_id, bound.customer_id)
+        return tuple(item for item in _rechecks(job) if item.pending)
+
+
+def has_pending_rechecks(row: BillingWorkItem) -> bool:
+    return any(item.pending for item in _rechecks(row))
+
+
+def _save(job: BillingWorkItem, retained: dict[tuple[int, int], LateSubscriptionRecheck]) -> None:
+    job.payload_document = {
+        **job.payload_document,
+        _PAYLOAD_FIELD: _RECHECKS.dump_python(tuple(retained.values()), mode="json", exclude_none=True),
+    }
+
+
+def _existing_job(db: Session, bound: ExternalBillingCustomer) -> BillingWorkItem:
+    from app.domains.billing.background_recovery import hint_inventory
+
+    job = _job(db, bound.external_billing_account_id, bound.customer_id, lock=True)
+    if job is None:
+        hint_inventory(db, bound)
+        job = _job(db, bound.external_billing_account_id, bound.customer_id, lock=True)
+        assert job is not None
+    return job
+
+
+def _require_same_owner(current: LateSubscriptionRecheck, scope: ResolutionScope, audit_id: UUID) -> None:
+    if (current.scope, current.audit_id) != (scope, audit_id):
+        raise PurchaseRefused("purchase_late_case_history_unproven", 409)
+
+
+def register_rechecks(
+    factory: SessionFactory, customer: CustomerOpen, *, pending: tuple[LateSubscriptionRecheck, ...]
+) -> set[tuple[int, int]]:
+    """A verified LIST can retain an ID even when its worker lost the claim."""
+    from app.domains.billing.background_recovery import hint_inventory
+
+    scope = pending[0].scope
+    with factory() as db:
+        lock_user(db, scope.user_id)
+        row = purchases.owned(db, scope.user_id, scope.purchase_id)
+        if row is None:
+            raise PurchaseRefused("purchase_late_case_stale", 409)
+        bound, _ = lock_original_customer(db, row, service._snapshot(db, row), customer)
+        job = _existing_job(db, bound)
+        retained = {item.pair: item for item in _rechecks(job)}
+        wake = False
+        for hint in pending:
+            if (hint.scope.account_id, hint.scope.customer_id, hint.scope.user_id) != (
+                bound.external_billing_account_id,
+                bound.customer_id,
+                bound.user_id,
+            ) or hint.listed_order is None:
+                raise PurchaseRefused("purchase_late_case_history_unproven", 409)
+            current = retained.get(hint.pair)
+            if current is not None:
+                _require_same_owner(current, hint.scope, hint.audit_id)
+                if hint.listed_order <= max(current.listed_order or 0, current.checked_order or 0):
+                    continue
+            if has_open_subscription_case(db, hint.scope, hint.subscription_id):
+                continue
+            retained[hint.pair] = hint.model_copy(update={"checked_order": current.checked_order if current else None})
+            wake |= current is None or not current.pending or not job.priority
+        if wake and job.work_state != BillingWorkState.RUNNING:
+            hint_inventory(db, bound)
+        _save(job, retained)
+        db.commit()
+        return {hint.pair for hint in pending if hint.pair in retained and retained[hint.pair].pending}
+
+
+def acknowledge_recheck(
+    db: Session, bound: ExternalBillingCustomer, owner: LateOwner, subscription_id: str, order: int
+) -> None:
+    """Caller holds the business locks and has proved this exact relationship."""
+    job = _existing_job(db, bound)
+    retained = {item.pair: item for item in _rechecks(job)}
+    proof = LateSubscriptionRecheck(
+        scope=owner.scope,
+        audit_id=owner.audit_id,
+        agreement_id=owner.agreement.provider_object_id,
+        subscription_id=subscription_id,
+        checked_order=order,
+    )
+    current = retained.get(proof.pair)
+    if current is not None:
+        _require_same_owner(current, owner.scope, owner.audit_id)
+        if current.checked_order is not None and order <= current.checked_order:
+            return
+        proof = current.model_copy(update={"checked_order": order})
+    # Keep the covering stamp even if an earlier LIST has not published its ID yet.
+    retained[proof.pair] = proof
+    _save(job, retained)
+
+
+def acknowledge_ended(
+    factory: SessionFactory,
+    customer: CustomerOpen,
+    owner: LateOwner,
+    subscription_id: str,
+    read: LateRead,
+    point_at: datetime,
+    work_claim: WorkClaim | None,
+) -> None:
+    from app.domains.billing.work import verify_claim
+
+    scope = owner.scope
+    if read.recheck_order is None:
+        return
+    with factory() as db:
+        lock_user(db, scope.user_id)
+        bound = lock_late_object(db, owner, customer, Kind.SUBSCRIPTION, subscription_id)
+        if read.object_reference != object_reference(
+            scope.account_id, Kind.SUBSCRIPTION, subscription_id
+        ) or not owner.resolved_at <= read.started_at <= point_at <= as_utc(database_now(db)):
+            raise PurchaseRefused("purchase_late_case_stale", 409)
+        if work_claim is not None:
+            job = verify_claim(db, work_claim)
+            if (
+                job.work_kind != BillingWorkKind.CUSTOMER_INVENTORY
+                or job.coalescing_key != f"{scope.account_id}:{scope.customer_id}"
+                or job.enqueue_generation != work_claim.generation
+                or not work_claim.started_at <= read.started_at <= point_at < work_claim.expires_at
+            ):
+                raise PurchaseRefused("billing_work_stale", 409)
+        acknowledge_recheck(db, bound, owner, subscription_id, read.recheck_order)
+        db.commit()
+
+
+def _pending_scope(db: Session, account: str, customer_id: UUID, product: str) -> bool:
+    return any(item.scope.product_id == product and item.pending for item in _rechecks(_job(db, account, customer_id)))
+
+
+def late_scope_blocked(db: Session, account: str, user: UUID, customer: UUID, product: str) -> bool:
+    return has_open_case(db, account, user, customer, product) or _pending_scope(db, account, customer, product)
+
+
+def require_clear_late_scope(db: Session, row: PurchaseIntent) -> None:
+    if has_open_case(db, row.external_billing_account_id, row.user_id, row.customer_id, row.product_id):
+        raise PurchaseRefused(LATE_OBJECT_BLOCKED, 409)
+    if _pending_scope(db, row.external_billing_account_id, row.customer_id, row.product_id):
+        raise PurchaseInventoryIncomplete()

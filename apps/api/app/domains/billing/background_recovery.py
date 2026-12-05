@@ -92,7 +92,7 @@ def hint_inventory(db: Session, customer: ExternalBillingCustomer) -> InventoryA
         reference=str(customer.customer_id),
         due=due,
         priority=1,
-        payload={},
+        payload=None,
         hint=True,
     )
     row = work_queries.by_key(db, BillingWorkKind.CUSTOMER_INVENTORY, key)
@@ -153,7 +153,7 @@ def repair_batch(factory: SessionFactory, configuration: Settings) -> int:
                 reference=str(customer.customer_id),
                 due=now,
                 priority=0,
-                payload={},
+                payload=None,
             )
         db.commit()
         return max(repaired, len(inventory))
@@ -171,6 +171,8 @@ def _repair_operation(factory: SessionFactory, configuration: Settings, identity
             op = billing_customers.customer_operation(db, customer.customer_id)
         else:
             row = purchases.owned(db, customer.user_id, op.purchase_intent_id, lock=True)
+            if row is None or purchases.purchase_is_resolved(db, row.purchase_intent_id):
+                return False
             operations = purchases.operations(db, row.purchase_intent_id, lock=True)
             op = next(item for item in operations if item.create_operation_id == identity)
         db.refresh(op)
@@ -232,6 +234,8 @@ def subject(
             op = billing_customers.customer_operation(db, customer.customer_id)
         else:
             purchase = purchases.owned(db, customer.user_id, op.purchase_intent_id, lock=True)
+            if purchase is None or purchases.purchase_is_resolved(db, purchase.purchase_intent_id):
+                raise BillingRefused("billing_work_stale", 409)
             op = next(
                 item
                 for item in purchases.operations(db, purchase.purchase_intent_id, lock=True)
@@ -363,6 +367,8 @@ def apply_deadline(factory: SessionFactory, claim: WorkClaim) -> RecoveryEscalat
             purchase = None
         else:
             purchase = purchases.owned(db, customer.user_id, op.purchase_intent_id, lock=True)
+            if purchase is None or purchases.purchase_is_resolved(db, purchase.purchase_intent_id):
+                raise BillingRefused("billing_work_stale", 409)
             op = next(
                 item
                 for item in purchases.operations(db, purchase.purchase_intent_id, lock=True)

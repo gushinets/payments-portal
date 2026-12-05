@@ -6,6 +6,7 @@ from sqlalchemy import Text, exists, func, or_, select
 from sqlalchemy.orm import Session
 
 from app.core.settings import Settings
+from app.models.enums import RESOLVED_PURCHASE_STATES
 from app.models import (
     BillingWorkItem,
     ExternalBillingCustomer,
@@ -52,6 +53,10 @@ def missing_operations(db: Session, configuration: Settings, *, account: str) ->
                 or_(op.operation_kind == Kind.CUSTOMER, op.bound_external_object_id.is_(None)),
                 op.unknown_since.is_not(None),
                 op.unknown_recovery_deadline_at.is_not(None),
+                ~exists().where(
+                    PurchaseIntent.purchase_intent_id == op.purchase_intent_id,
+                    PurchaseIntent.state.in_(RESOLVED_PURCHASE_STATES),
+                ),
                 or_(~recovery, ~deadline),
             )
             .order_by(op.create_operation_id)

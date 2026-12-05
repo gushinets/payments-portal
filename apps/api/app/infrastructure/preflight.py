@@ -16,6 +16,7 @@ import time
 from collections import deque
 from collections.abc import AsyncIterator, Callable, Coroutine, Iterator
 from contextlib import asynccontextmanager, contextmanager
+from contextvars import ContextVar
 from dataclasses import dataclass
 from typing import Any, TypeVar
 
@@ -78,7 +79,8 @@ class PreflightBudget:
     def __init__(self, owner: PreflightAdmission) -> None:
         self._owner = owner
         self._deadline = time.monotonic() + owner.policy.total_timeout_seconds
-        self._work_deadline = self.deadline - owner.policy.cleanup_timeout_seconds
+        self._work_deadline = self._deadline - owner.policy.cleanup_timeout_seconds
+        self._slice: ContextVar[tuple[float, float] | None] = ContextVar("preflight_deadlines", default=None)
         self._admitted = False
         self._finished = False
         self._source_scheduled = False
@@ -87,11 +89,13 @@ class PreflightBudget:
 
     @property
     def deadline(self) -> float:
-        return self._deadline
+        limits = self._slice.get()
+        return limits[0] if limits is not None else self._deadline
 
     @property
     def work_deadline(self) -> float:
-        return self._work_deadline
+        limits = self._slice.get()
+        return limits[1] if limits is not None else self._work_deadline
 
     @property
     def source_scheduled(self) -> bool:
@@ -101,8 +105,25 @@ class PreflightBudget:
     def limit_deadline(self, deadline: float, *, max_cleanup_seconds: float) -> None:
         """Shorten the operation within its original work and cleanup limits."""
         cleanup = min(self._owner.policy.cleanup_timeout_seconds, max_cleanup_seconds)
-        self._deadline = min(self.deadline, deadline)
-        self._work_deadline = min(self.work_deadline, self.deadline - cleanup)
+        deadline = min(self.deadline, deadline)
+        work_deadline = min(self.work_deadline, deadline - cleanup)
+        if self._slice.get() is None:
+            self._deadline, self._work_deadline = deadline, work_deadline
+        else:
+            self._slice.set((deadline, work_deadline))
+
+    @contextmanager
+    def share_remaining(self, groups: int) -> Iterator[None]:
+        """Use one share of the remaining time on this slot, including its cleanup."""
+        token = self._slice.set((self.deadline, self.work_deadline))
+        try:
+            if groups > 1:
+                seconds = max(0.0, self.work_deadline - time.monotonic()) / groups
+                self.limit_deadline(time.monotonic() + seconds, max_cleanup_seconds=seconds / 2)
+            yield
+        finally:
+            # A counted source still closing inherits the shorter deadlines.
+            self._slice.reset(token)
 
     def remaining_seconds(self) -> float:
         self.check()
@@ -238,7 +259,9 @@ class PreflightAdmission:
             waiter.set_result(None)
 
     @asynccontextmanager
-    async def operation(self, *, bound_scope: bool = True) -> AsyncIterator[PreflightBudget]:
+    async def operation(
+        self, *, bound_scope: bool = True, wait_for_slot: bool = True
+    ) -> AsyncIterator[PreflightBudget]:
         loop = asyncio.get_running_loop()
         if self.closed:
             raise PreflightClosed()
@@ -251,7 +274,7 @@ class PreflightAdmission:
             if self.active_count < self.policy.max_active and not self._waiting:
                 self._activate(budget)
             else:
-                if self.waiting_count >= self.policy.max_waiting:
+                if not wait_for_slot or self.waiting_count >= self.policy.max_waiting:
                     raise PreflightSaturated()
                 waiter = loop.create_future()
                 self._waiting.append((waiter, budget))

@@ -16,6 +16,7 @@ from app.core.settings import Settings
 from app.core.time import utc_now
 from app.domains.billing.contracts import CustomerOpen
 from app.domains.billing.customers import authenticate, lock_customer, lock_user, reserve_customer_in_transaction
+from app.domains.billing.financial_point import FinancialPointHistory, financial_point_history
 from app.domains.catalog.link_publication import StoredProductLink, require_offer_product_owner
 from app.domains.catalog.product_link import CurrentOffer
 from app.domains.catalog.publication import SessionFactory
@@ -28,6 +29,7 @@ from app.domains.legal.acceptance_text import (
 from app.domains.legal.service import create_document_acceptance
 from app.domains.purchases.admission import lock_purchase_link
 from app.domains.purchases.contracts import (
+    ACCEPTED_TERMS_CHANGED_AFTER_PREPARATION,
     AcceptedPurchase,
     FinancialOperation,
     MAX_PURCHASE_LEGAL_DOCUMENTS,
@@ -48,6 +50,7 @@ from app.infrastructure.queries import purchases as queries
 from app.models import (
     AcceptanceKind,
     BillingPurchaseScopeHold,
+    BillingWorkItem,
     ExternalBillingCustomerBindingState as Binding,
     ExternalCreateOperation,
     ExternalCreateOperationKind as Kind,
@@ -117,6 +120,13 @@ def verify_original_consent(factory: SessionFactory, purchase: Purchase) -> None
         if row is None:
             raise PurchaseRefused("purchase_not_found", 404)
         _verify_original_consent(db, row, purchase.accepted)
+
+
+def read_point_history(work: BillingWorkItem | None, kind: Kind) -> FinancialPointHistory | None:
+    try:
+        return financial_point_history(work, kind)
+    except ValueError:
+        raise PurchaseRefused("purchase_history_unproven", 409) from None
 
 
 def _operation(db: Session, operation: ExternalCreateOperation, *, may_send: bool = False) -> FinancialOperation:
@@ -193,6 +203,7 @@ def _operation(db: Session, operation: ExternalCreateOperation, *, may_send: boo
         operation.operation_kind == Kind.AGREEMENT
         and operation.bound_external_object_id is not None
         and queries.closed_original_agreement(db, operation.purchase_intent_id, operation.bound_external_object_id),
+        point_history=read_point_history(work, operation.operation_kind),
     )
 
 
@@ -212,7 +223,7 @@ def _snapshot(db: Session, row: PurchaseIntent) -> Purchase:
             "purchase_binding_conflict"
             if "financial_binding_conflict" in reasons
             else "purchase_terms_changed_after_preparation"
-            if "accepted_terms_changed_after_preparation" in reasons
+            if ACCEPTED_TERMS_CHANGED_AFTER_PREPARATION in reasons
             else "purchase_outcome_unknown"
             if any(value.startswith("external_create_outcome_unknown:") for value in reasons)
             else "purchase_review_required"

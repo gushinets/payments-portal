@@ -2,14 +2,16 @@
 
 from __future__ import annotations
 
-from dataclasses import dataclass, replace
+from dataclasses import dataclass, field, replace
 from datetime import date, datetime
+from enum import StrEnum
 from typing import Literal
 from uuid import UUID
 
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 
 from app.domains.billing.contracts import BillingRefused
+from app.domains.billing.financial_point import FinancialPointHistory
 from app.domains.catalog.product_link import CurrentOffer, ProductLinkRequest
 from app.domains.catalog.mapping_evidence import Digest
 from app.domains.purchases.technical_terms import AcceptedTechnicalTerms
@@ -19,6 +21,7 @@ from app.models import ExternalCreateOperationKind, ExternalCreateOperationState
 type FinancialRequestDocument = dict[str, str | int | bool | list[dict[str, int]]]
 type FinancialFailureFacts = dict[str, str | int | None]
 MAX_PURCHASE_LEGAL_DOCUMENTS = 20
+ACCEPTED_TERMS_CHANGED_AFTER_PREPARATION = "accepted_terms_changed_after_preparation"
 
 
 @dataclass(frozen=True)
@@ -49,11 +52,16 @@ class PurchaseRefused(BillingRefused):
     pass
 
 
+class PreparationIncident(StrEnum):
+    INVENTORY_INCOMPLETE = "purchase_inventory_incomplete"
+    AGREEMENT_CLOSED = "purchase_agreement_closed_before_subscription"
+
+
 class PurchaseInventoryIncomplete(PurchaseRefused):
     """Absence of complete inventory proof permits a later read, never a send."""
 
     def __init__(self) -> None:
-        super().__init__("purchase_inventory_incomplete", 409)
+        super().__init__(PreparationIncident.INVENTORY_INCOMPLETE, 409)
 
 
 class LegalSelection(BaseModel):
@@ -149,6 +157,11 @@ class FinancialOperation:
     last_failure_code: str | None = None
     agreement_create_date: date | None = None
     agreement_closed: bool = False
+    point_history: FinancialPointHistory | None = field(default=None, compare=False, repr=False)
+
+    @property
+    def pre_send_review(self) -> bool:
+        return self.state == ExternalCreateOperationState.MANUAL_REVIEW and self.deadline is None
 
     def admission_snapshot(self) -> FinancialOperation:
         """Keep every admission field except mutable failure observations."""

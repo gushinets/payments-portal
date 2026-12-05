@@ -576,14 +576,176 @@ linked preparation for later fresh proof. Known owner/seller/term conflicts stay
 in review. Manage uses original accepted history, independently of current link/
 price. Linked unpaid purchases hold scope without TTL. Automatic release occurs
 only for changed accepted terms while **all** financial operations are provably
-unsent under send-claim locks. Other release needs trustworthy audited evidence;
-there is no force-release/grant command or absence inference from zero results.
+unsent under send-claim locks. For a financially interrupted held purchase or a
+held linked purchase with two terminal originals, use the audited procedure below.
 
 Final payment admission rechecks session, ownership, operation fences and the
 canonical subscription under the same locks. An ENDED fact committed after
 source readback refuses payment opening; a healthy reread or financial block
 alone does not invalidate fresh payment proof. Account-only viewing remains
 independent of purchase lifecycle.
+
+#### Resolve a held purchase or close a late-object case (ANY-821)
+
+Before closing ingress or stopping workers, verify that the target for
+`resolve-purchase` or `close-late-case` is nonproduction PostgreSQL with
+`READ COMMITTED` isolation. Both maintenance commands refuse `APP_ENV=production`.
+
+1. Use `inspect` above for the owned purchase UUID. When applicable, attempt
+   `recover` first. A uniquely proven payable original can continue on its
+   accepted terms. Recovery can also bind the closed original agreement as
+   history while leaving the purchase held. If an already bound agreement is
+   later found closed during the first subscription preflight, Portal retains
+   `purchase_agreement_closed_before_subscription` in the subscription
+   operation's inspection evidence and stops before CREATE. A subsequent fresh open
+   read can still allow normal preparation in that second scenario. Either
+   interruption can qualify for local resolution with fresh terminal proof
+   for the agreement and durable proof that the subscription was never sent.
+   The same proof pair can resolve an `accepted_terms_changed_after_preparation`
+   review when the original agreement is bound and the subscription was never sent.
+
+   After an audited resolution, a historical object can still affect a
+   replacement purchase for the same product.
+
+   - If either customer LIST reports a known historical subscription as
+     non-ended (including waiting), inventory keeps its ID for an exact GET
+     even if later LISTs omit it. While the check is pending, the replacement
+     can report `purchase_inventory_incomplete` with an empty `late_cases` list
+     in `inspect`. Let the customer inventory worker retry, or run
+     `billing-purchase recover` with the original resolved purchase ID. A GET
+     that verifies this subscription is `ENDED` on the original agreement for
+     the original customer clears pending observations accepted before it began.
+   - If an exact GET proves a late object is live, `inspect` lists the open
+     case in `late_cases` for the affected product, including a case owned by an
+     earlier purchase. A later `ENDED` GET leaves an open case in place. Use
+     `close-late-case` with the case's own `evidence.scope.purchase_id` and
+     fresh terminal proof in the maintenance steps below.
+
+2. Close ingress for affected work, disable automatic restarts and schedules,
+   and stop every API/embedded-worker replica and any standalone worker that can
+   write the affected customer's state. Drain in-flight advance, recovery,
+   inventory, reconciliation and Widget activation. Stop one-off recover,
+   reconcile, source and review commands for that customer. Keep PostgreSQL
+   running. Inspect again. Review the exact hold, operation states/fences, work
+   states and lease expiry, the subscription lease, and the case if applicable.
+   Include running work or leases on shared customer work and other purchases
+   of that customer. Wait for a clean drain. Each command independently checks
+   the locks, work and leases using DB time and refuses busy or stale state.
+   After a worker crash, a row can stay `running` after its lease expires.
+   Both commands return `purchase_resolution_busy` while relevant work stays in
+   that state. Use normal worker recovery outside the maintenance window to
+   reclaim and settle the work. Then repeat the drain and collect fresh proof
+   and the current digest for a new maintenance attempt.
+3. Record the maintenance drain cutoff. For `resolve-purchase`, check
+   `terminal_resolution.operations` and `terminal_resolution.subscription` in
+   `inspect`. An operation qualifies for `not_sent` only with durable evidence
+   that the request was never dispatched or that transport definitively proved
+   no send. A saved `bound_id`, `receipt_id`, `point_history`, or a linked
+   subscription rules out `not_sent` even after a definitive transport no-send.
+   This includes a non-ended subscription verified on the dedicated agreement
+   at the accepted terms before the first subscription CREATE. Its point history
+   continues to block CREATE even if later discovery omits it.
+   The CLI refuses that outcome with `purchase_resolution_not_sent_unproven`.
+   For a retained exact point, collect fresh `external_terminal` proof for the
+   same object with confirmation later than the retained open or live point.
+   If the point predates the first subscription CREATE claim, keep the hold.
+   Proving `external_terminal` requires a frozen subscription request.
+   If definitive proof is unavailable, keep the hold. If both operations
+   qualify as `not_sent`, proceed to step 4.
+   For each `external_terminal` outcome or to close a late-object case, collect
+   the exact authoritative point GET and fresh written LBX confirmation outside
+   the CLI, after the drain.
+   For an agreement require irreversible closure. For a subscription require
+   definitive termination with no future reactivation or billing. Capture aware
+   completion and confirmation times, stable references, and the normalized
+   owner, account, seller, dedicated agreement and accepted effective terms
+   required by the proof. Where local binding or receipt history is absent,
+   include bounded unique-original discovery as required by the evidence
+   contract. A scheduled close date, an `ENDED` value alone, a 404, list omission
+   or an expired deadline cannot establish terminal proof.
+   Both local commands compare the agreement's date-only `close_date` with
+   the point read's date in the Portal RU billing calendar (`Europe/Moscow`).
+   Record the actual point completion time with its offset. The date check
+   supplements the required written confirmation of irreversible closure.
+   Confirm the calendar used by LBX for `close_date` as part of production
+   evidence approval.
+4. Build a private JSON file of at most 24 KiB using the
+   [purchase](../../apps/api/app/domains/billing/purchase_resolution_contracts.py)
+   or [late-case](../../apps/api/app/domains/billing/late_object_contracts.py)
+   evidence contract. For `any821-purchase-evidence:v1`, supply the exact
+   account/customer/user/product/purchase scope, `drained_at` and both original
+   operation IDs/kinds. Two `not_sent` outcomes also require a recorded
+   preparation incident. Use
+   `any821-late-object-evidence:v1` for the exact case and object. Both closing
+   evidence times must be strictly newer than the newest retained live point.
+   Keep raw provider bodies, correspondence and credentials in their private
+   source systems. Use only sanitized references in the file and CLI flags.
+   Read the fresh `terminal_resolution.expected_digest` or matching
+   `late_cases[].expected_case_digest` from local inspect while still quiesced.
+5. Run the appropriate local command and stay quiesced through commit.
+
+   ```bash
+   .venv/bin/python scripts/repo.py billing-purchase resolve-purchase \
+     --user-id "$USER_ID" --purchase-id "$PURCHASE_ID" \
+     --expected-digest "$EXPECTED_DIGEST" --evidence-file "$EVIDENCE_FILE" \
+     --reason "$REASON" --reference "$REFERENCE"
+
+   .venv/bin/python scripts/repo.py billing-purchase close-late-case \
+     --user-id "$USER_ID" --purchase-id "$ORIGINAL_PURCHASE_ID" --case-id "$CASE_ID" \
+     --expected-case-digest "$EXPECTED_CASE_DIGEST" --evidence-file "$EVIDENCE_FILE" \
+     --reason "$REASON" --reference "$REFERENCE"
+   ```
+
+   Use the compatible API image and the same database, contour, billing-account
+   settings and trusted OS operator as the inspected target. For a stopped
+   nonproduction harness stack, use the [`portal_compose` helper](#startup-and-restart)
+   to select its Compose project, files and environment. For other Compose
+   stacks, use the equivalent `docker compose` prefix for the inspected target.
+   Set `EVIDENCE_FILE` to an absolute path on the Docker host. Keep the file
+   private and give the API service's authorized non-root execution UID read
+   access. Mount the file read-only in the Compose invocation.
+
+   ```bash
+   portal_compose run --rm --no-deps -T -e PYTHONPATH=/app/apps/api \
+     -v "$EVIDENCE_FILE:/run/any821-evidence.json:ro" \
+     --entrypoint python api -m app.cli.billing_purchases resolve-purchase \
+     --user-id "$USER_ID" --purchase-id "$PURCHASE_ID" \
+     --expected-digest "$EXPECTED_DIGEST" --evidence-file /run/any821-evidence.json \
+     --reason "$REASON" --reference "$REFERENCE"
+   ```
+
+   To close a late-object case, use the original purchase ID and case digest.
+
+   ```bash
+   portal_compose run --rm --no-deps -T -e PYTHONPATH=/app/apps/api \
+     -v "$EVIDENCE_FILE:/run/any821-evidence.json:ro" \
+     --entrypoint python api -m app.cli.billing_purchases close-late-case \
+     --user-id "$USER_ID" --purchase-id "$ORIGINAL_PURCHASE_ID" --case-id "$CASE_ID" \
+     --expected-case-digest "$EXPECTED_CASE_DIGEST" --evidence-file /run/any821-evidence.json \
+     --reason "$REASON" --reference "$REFERENCE"
+   ```
+
+   The one-off process uses the API service's execution UID and leaves regular
+   producers stopped.
+   Both maintenance writers use PostgreSQL only. If the CLI exits without a
+   trustworthy outcome, replay the same normalized command and evidence with the
+   same OS principal. A committed command returns the saved result on replay,
+   even after restart. For a busy or stale refusal, check the drain and collect
+   fresh proof and digest before attempting a changed command.
+6. Inspect the saved result and exact hold or case. Purchase resolution retires
+   the purchase's own primary, reduces access and queues any resulting
+   invalidation in the same transaction. Closing a case keeps its audit and
+   keeps the original IDs retired. Restart compatible processes and verify
+   readiness, affected access/revision and invalidation delivery. Reopen the
+   saved buyer URL to check its outcome. A replacement needs current terms, new
+   consent and independent financial IDs. Ordinary inventory selects a primary
+   and grants access only after the replacement independently qualifies.
+
+Simulated provider confirmation is for isolated local tests. Future production
+enablement requires accepted terminal evidence for both object kinds and
+separate authorization and acceptance under [ANY-767](https://linear.app/paveldik/issue/ANY-767)
+and [ANY-504](https://linear.app/paveldik/issue/ANY-504). Retain the hold or case
+if definitive proof is unavailable.
 
 ## Browser operation and diagnostics
 
@@ -596,7 +758,10 @@ after 30 seconds and is bound to the current session.
 Opening the link in a new tab, visiting the URL directly, reloading or
 returning through browser history requires a fresh click in the cabinet to
 open the Widget. On reload, the cabinet reads
-`purchase` from the URL. A manual selection lasts only for the current visit.
+`purchase` from the URL. A held review offers explicit recovery for that ID.
+A released purchase displays its saved outcome and product link and is absent
+from the held selector. The saved URL continues to show that outcome even
+after a same-product replacement. A manual selection lasts only for the current visit.
 Without a purchase ID, the cabinet preselects the sole purchase in a complete
 list. With several purchases, the buyer chooses one for payment. To open the
 account view, choose **View account without selecting a purchase** in the
@@ -626,10 +791,10 @@ pending. A confirmed release shows the saved outcome and lets the buyer
 review the current terms if the product still has an available offer.
 If release commits between the purchase and hold reads, the response can pair
 an earlier state with `scope_held: false`. The product page confirms release only
-when that flag is false and the state is `failed_before_external_effect` or
-`resolved_no_external_effect`. A mixed response from `advance` or a status
-read leaves the previous status in place so polling can continue for a pending
-purchase.
+when that flag is false and the state is `failed_before_external_effect`,
+`resolved_no_external_effect`, or `resolved_external_terminal`. A mixed response
+from `advance` or a status read leaves the previous status in place so polling
+can continue for a pending purchase.
 
 After a lost advance reply, a saved `preparing` state keeps the unknown-outcome
 warning and its request ID visible. That state covers both a possible send and
@@ -666,8 +831,8 @@ the selected purchase is unavailable for payment, the cabinet closes its
 payment Widget or cancels its opening. Temporary read failures leave the open
 Widget in place. When an update removes or disables the focused control and
 focus falls back to the document, the cabinet moves it to Retry after a session
-refusal, to the purchase selector after closing payment for an unavailable
-purchase, or to the payment action when the selected purchase becomes payable.
+refusal, to the product link after a confirmed release, to the payment action
+when it becomes available, or to the purchase selector otherwise.
 Retry reloads the cabinet and checks the session before offering billing again.
 A manual status check on the product page can restore continuation once the
 purchase is readable.

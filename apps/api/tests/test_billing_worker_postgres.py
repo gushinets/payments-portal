@@ -77,6 +77,7 @@ def historical_link(
     product: str,
     number: int,
     *,
+    uncertain_agreement: bool = False,
     uncertain_subscription: bool = False,
     tariff_id: int = 701,
 ) -> Purchase:
@@ -151,6 +152,8 @@ def historical_link(
         )
         claimed = financial.claim_financial(factory, purchase, op, request, configuration=config, token=TOKEN)
         if kind == Kind.AGREEMENT:
+            if uncertain_agreement:
+                return service.read_purchase(factory, purchase.user_id, purchase.id)
             agreement = copy.deepcopy(transport.agreements[0])
             agreement.update(agreement_id=agreement_id, agreement_number=op.key, create_date=request["create_date"])
             transport.agreements.append(agreement)

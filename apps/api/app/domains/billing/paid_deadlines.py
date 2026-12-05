@@ -8,7 +8,7 @@ from app.domains.billing.contracts import BillingRefused
 from app.domains.billing.paid_contracts import EffectiveState
 from app.domains.identity.services.auth import as_utc
 from app.infrastructure.persistence.billing_work import coalesce
-from app.infrastructure.queries import billing_work
+from app.infrastructure.queries import billing_work, purchases
 from app.infrastructure.queries.paid_access import latest_paid_allowance_start
 from app.models import BillingProductAccessScope, ExternalSubscription
 
@@ -45,6 +45,8 @@ def schedule_deadline(
     evaluated_at: datetime | None = None,
 ) -> None:
     """Caller finishes business/state locks before touching queue rows."""
+    if purchases.purchase_is_resolved(db, sub.purchase_intent_id, lock=True):
+        return
     if scope and scope.primary_subscription_id == sub.subscription_id:
         start = latest_paid_allowance_start(db, sub.subscription_id)
         if start is not None:
