@@ -216,9 +216,15 @@ async def verify_inventory_listing(
     if again is not None and listing.late.verified:
         attributed = await delegate(accept_listing, factory, customer, again, bindings.keys(), agreements.keys())
         listing.late.include(attributed)
+        first_pairs = {(row.subscription_id, row.agreement_id) for row in listing.rows}
         for candidate in attributed.candidates:
             row = candidate.row
-            if row is None or not candidate.confirmed_pair or str(candidate.pair[0]) in listing.late.handled_ids:
+            if row is None or str(row.subscription_id) in listing.late.handled_ids:
+                continue
+            # A new relationship to a retired agreement still needs exact point proof.
+            if not candidate.confirmed_pair and (
+                candidate.pair in first_pairs or candidate.owner.agreement.provider_object_id != str(row.agreement_id)
+            ):
                 continue
             if is_non_ended_subscription(row):
                 listing.late.historical_reads[candidate.pair] = candidate

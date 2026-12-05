@@ -1617,6 +1617,76 @@ async def test_retired_subscription_is_scoped_in_either_customer_list(
     assert {grant["product_id"] for grant in effective(factory)[1]["grants"]} == expected_grants
 
 
+async def test_new_late_subscription_in_repeat_list_blocks_only_its_products_first_grant(
+    background_scenario: tuple,
+    postgres_session_factory: sessionmaker[Session],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    factory = postgres_session_factory
+    transport, sources, original = background_scenario
+    config = step1_settings(paid_access_clock_skew_seconds=10)
+    original = synthetic_prepare(factory, transport, original, uncertain=False)
+    sibling = historical_link(factory, original, transport, "brief_decoder", 1)
+    resolve_purchase(factory, config, request_for(factory, original, transport, agreement=True, sub=True), PRINCIPAL)
+    original_agreement, retired_subscription = transport.agreements[0], transport.subscriptions[0]
+    original_agreement["close_date"] = "2026-10-28"
+    retired_subscription["state"] = 3
+
+    new_offer = deepcopy(transport.offer)
+    new_offer.tariff_id = 702
+    new_offer.bodies = {
+        name: body.replace(b'"tariff_id":701', b'"tariff_id":702') for name, body in new_offer.bodies.items()
+    }
+    respond = transport.offer.respond
+
+    def both_tariffs(request: httpx.Request) -> httpx.Response:
+        return new_offer.respond(request) if "/tariffs/702" in request.url.path else respond(request)
+
+    monkeypatch.setattr(transport.offer, "respond", both_tariffs)
+    replacement = await accept(sources, factory, key="repeat-list-late-replacement")
+    replacement = await advance_purchase(sources, config, factory=factory, token=TOKEN, purchase_id=replacement.id)
+    assert replacement.state == Intent.LINKED
+    assert replacement.accepted.selection.tariff_id != original.accepted.selection.tariff_id
+    assert sibling.accepted.selection.tariff_id == original.accepted.selection.tariff_id
+    for subscription in transport.subscriptions[1:]:
+        subscription.update(
+            state=2, last_tariffication_period_start="2026-10-01", last_tariffication_period_end="2026-10-31"
+        )
+    with factory() as db:
+        replacement_id = db.scalar(
+            select(ExternalSubscription.subscription_id).where(
+                ExternalSubscription.purchase_intent_id == replacement.id
+            )
+        )
+
+    # The LBX 043 trace showed a new waiting subscription after the agreement reopened.
+    late = {**retired_subscription, "subscription_id": 990, "state": -2, "current_blocking": 0}
+    client = sources.require_lbx()
+    discover = client.discover_subscriptions
+    late_in_list: list[bool] = []
+
+    async def list_subscriptions(**kwargs: object) -> tuple[Subscription, ...]:
+        if len(late_in_list) == 1:
+            original_agreement["close_date"] = None
+            transport.subscriptions.append(late)
+        rows = await discover(**kwargs)
+        late_in_list.append(any(row.subscription_id == 990 for row in rows))
+        return tuple(row for row in rows if row.subscription_id != retired_subscription["subscription_id"])
+
+    monkeypatch.setattr(client, "discover_subscriptions", list_subscriptions)
+    transport.requests.clear()
+    assert effective(factory)[1]["grants"] == []
+    await run_inventory(Scenario(factory, config, transport, sources, replacement_id))
+
+    assert late_in_list == [False, True]
+    assert {grant["product_id"] for grant in effective(factory)[1]["grants"]} == {"brief_decoder"}
+    assert sum(req.url.path.endswith("/subscriptions/990") for req in transport.requests) == 1
+    (case,) = [case for case in cases_for(factory, original) if case.evidence.point.kind == Kind.SUBSCRIPTION]
+    assert case.evidence.scope.purchase_id == original.id
+    assert case.evidence.point.provider_object_id == "990"
+    assert cases_for(factory, sibling) == []
+
+
 @pytest.mark.parametrize("point_matches_tariff", [True, False], ids=["relevant-point", "unrelated-point"])
 async def test_first_grant_checks_unproven_subscription_tariff_seen_only_by_exact_get(
     background_scenario: tuple,
