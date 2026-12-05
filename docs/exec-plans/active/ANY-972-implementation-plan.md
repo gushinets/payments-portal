@@ -224,7 +224,7 @@ The December 3 provider review reran the full fixture on the same immutable cont
 
 The real Trivy 0.72.0 pair completed at `2026-12-03T18:28:54Z`. The fresh DB was updated at `2026-12-03T13:06:23Z` and had SHA-256 `d3401e1202653d434c913aa483d2e4ab4dc970ea523ef3866ef9660fcc40014b` on both sides. The policy files were common to both scans. Sanitized reports and provenance are under `.harness/any972/experiment/scan-pair/` on D:. Baseline report SHA-256 is `2668d3d2948b157296a645e1579eee24b68e1757ac3c272f5c8b6f43202fdc8f`. Candidate report SHA-256 is `6d343d7c0c6d20cda39289782177abc540ad7dd084478aa7940e610e3ae38753`. Image and configuration identities are verified from Docker. Source and base fields in the scan provenance are caller declarations, corroborated here by the worktree and build receipt.
 
-The live scanner returned Docker's verified index digest in `Metadata.ImageID`. The existing comparator now accepts either that exact requested digest or the independently exported configuration digest, still requiring the exact `ArtifactName`, explicit amd64 selection and both identity/provenance checks. The new regression failed before that change. All 95 Trivy gate tests then passed.
+The December 3 Docker-backed scan returned the index digest in `Metadata.ImageID`. The current comparator instead scans each verified single-platform amd64 export with `--input`. It checks the archive path and exact OCI configuration digest in the report before publication. This binds the scan to the selected amd64 image on hosts that cache multiple variants of one index.
 
 | CVE | Runtime copy | Baseline | Candidate | Fix evidence | Remaining work |
 | --- | --- | --- | --- | --- | --- |

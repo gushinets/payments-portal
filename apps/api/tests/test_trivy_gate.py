@@ -690,13 +690,16 @@ def test_api_comparison_publishes_only_complete_sanitized_pair(
     platform_ids = {image: "sha256:" + hashlib.sha256(image.encode()).hexdigest() for image in ids.values()}
     scanned = []
     redactions = []
+    exports = {}
 
     def fixture_command(command: list[str]) -> str:
         if command[:3] == ["docker", "image", "save"]:
             image = command[-1]
             assert command[command.index("--platform") + 1] == "linux/amd64"
             config_path = "blobs/sha256/" + digests[image].split(":")[1]
-            with tarfile.open(command[command.index("--output") + 1], "w") as archive:
+            export = Path(command[command.index("--output") + 1])
+            exports[export] = image
+            with tarfile.open(export, "w") as archive:
                 for name, data in {
                     "manifest.json": json.dumps([{"Config": config_path}]).encode(),
                     config_path: configs[image],
@@ -740,9 +743,13 @@ def test_api_comparison_publishes_only_complete_sanitized_pair(
             return ""
         assert command[command.index("--scanners") + 1] == "vuln,secret"
         assert {"--offline-scan", "--skip-java-db-update", "--skip-db-update", "--list-all-pkgs"} <= set(command)
-        scanned.append(command[-1])
+        assert "--image-src" not in command
+        export = Path(command[command.index("--input") + 1])
+        assert export.is_file()
+        image = exports[export]
+        scanned.append(image)
         path = Path(command[command.index("--output") + 1])
-        candidate = command[-1] == ids["candidate"]
+        candidate = image == ids["candidate"]
         if candidate and problem == "db_drift":
             (Path(command[command.index("--cache-dir") + 1]) / "db/trivy.db").write_bytes(b"changed")
         if candidate and problem == "missing":
@@ -750,18 +757,18 @@ def test_api_comparison_publishes_only_complete_sanitized_pair(
         if candidate and problem == "interrupted":
             raise KeyboardInterrupt
         report = report_payload(path, None)
-        report["ArtifactName"] = ids["baseline"] if candidate and problem == "artifact" else command[-1]
+        report["ArtifactName"] = ids["baseline"] if candidate and problem == "artifact" else str(export)
         report["Metadata"] = {
-            "ImageID": digests[command[-1]],
+            "ImageID": digests[image],
             "ImageConfig": {"config": {"Env": [marker]}},
             "Layers": [{"CreatedBy": marker}],
         }
         if problem == "docker_image_id":
-            report["Metadata"]["ImageID"] = command[-1]
+            report["Metadata"]["ImageID"] = image
         elif candidate and problem == "identity":
             report["Metadata"]["ImageID"] = ids["baseline"]
         elif candidate and problem == "wrong_config":
-            report["Metadata"]["ImageID"] = platform_ids[command[-1]]
+            report["Metadata"]["ImageID"] = platform_ids[image]
         report["Results"] = [
             {
                 "Target": "Debian",
@@ -812,7 +819,7 @@ def test_api_comparison_publishes_only_complete_sanitized_pair(
         side: {"image_id": image, "base_digest": _FIXTURE_IMAGE_ID, "source_commit": "c" * 40}
         for side, image in ids.items()
     }
-    if problem not in ("none", "docker_image_id"):
+    if problem != "none":
         with pytest.raises((ValueError, RuntimeError, OSError, HarnessError, KeyboardInterrupt)):
             compare(work, fake_binary, inputs)
         assert not list(work.iterdir())

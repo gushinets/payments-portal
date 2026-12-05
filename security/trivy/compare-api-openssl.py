@@ -47,10 +47,9 @@ def sha256(path: Path) -> str:
         return hashlib.file_digest(stream, "sha256").hexdigest()
 
 
-def local_config_digest(stage: Path, image: str) -> str:
+def export_amd64_config_digest(archive_path: Path, image: str) -> str:
     # Docker's top-level and platform inspect IDs may name OCI indexes/manifests.
     # Hash the actual config bytes from Docker's single-platform export.
-    archive_path = stage / "identity.tar"
     run(["docker", "image", "save", "--platform", "linux/amd64", "--output", str(archive_path), image])
     with tarfile.open(archive_path, "r:") as archive:
 
@@ -70,16 +69,13 @@ def local_config_digest(stage: Path, image: str) -> str:
         config = json.loads(data)
         if digest != Path(name).stem or (config["os"], config["architecture"]) != ("linux", "amd64"):
             raise ValueError("Invalid exported image config identity or platform")
-    archive_path.unlink()
     return f"sha256:{digest}"
 
 
-def check_report(path: Path, image: str, config_digest: str) -> int:
+def check_report(path: Path, archive_path: Path, config_digest: str) -> int:
     report = read_trivy_report(path, expected_types=TRIVY_IMAGE_REPORT_TYPES)
     metadata = report["Metadata"]
-    # Docker's containerd image store can report the inspected image index ID
-    # where a classic image store reports the underlying config digest.
-    if metadata["ImageID"] not in (image, config_digest) or report["ArtifactName"] != image:
+    if metadata["ImageID"] != config_digest or report["ArtifactName"] != str(archive_path):
         raise ValueError("Unexpected scanned image identity")
     if "ImageConfig" in metadata or any("CreatedBy" in layer for layer in metadata.get("Layers", [])):
         raise ValueError("Incomplete image metadata redaction")
@@ -141,9 +137,8 @@ def compare(work: Path, scanner: Path, builds: dict[str, Build]) -> Path:
     published = work / uuid.uuid4().hex
     with tempfile.TemporaryDirectory(prefix=".staging-", dir=work) as temporary:
         stage = Path(temporary)
-        config_digests = {side: local_config_digest(stage, builds[side]["image_id"]) for side in SIDES}
-        if config_digests["baseline"] == config_digests["candidate"]:
-            raise ValueError("Expected distinct baseline and candidate image configs")
+        archives = {side: stage / f"{side}.tar" for side in SIDES}
+        config_digests = {}
         cache = stage / "cache"
         reports = stage / "reports"
         reports.mkdir()
@@ -168,10 +163,6 @@ def compare(work: Path, scanner: Path, builds: dict[str, Build]) -> Path:
             "--skip-db-update",
             "--skip-java-db-update",
             "--offline-scan",
-            "--platform",
-            "linux/amd64",
-            "--image-src",
-            "docker",
             "--ignorefile",
             ".trivyignore.yaml",
             "--scanners",
@@ -185,9 +176,14 @@ def compare(work: Path, scanner: Path, builds: dict[str, Build]) -> Path:
             "0",
         ]
         for side in SIDES:
-            run([*common, *flags, "--output", str(reports / f"{side}-image.json"), builds[side]["image_id"]])
+            archive = archives[side]
+            config_digests[side] = export_amd64_config_digest(archive, builds[side]["image_id"])
+            run([*common, *flags, "--output", str(reports / f"{side}-image.json"), "--input", str(archive)])
+            archive.unlink()
             if any(sha256(path) != hashes[name] for name, path in files.items()):
                 raise ValueError("Scanner, policy or DB changed during scan")
+        if config_digests["baseline"] == config_digests["candidate"]:
+            raise ValueError("Expected distinct baseline and candidate image configs")
         if {path.name for path in reports.iterdir()} != {f"{side}-image.json" for side in SIDES}:
             raise ValueError("Incomplete report pair")
         run([sys.executable, "scripts/repo.py", "trivy", "redact", str(reports)])
@@ -195,7 +191,7 @@ def compare(work: Path, scanner: Path, builds: dict[str, Build]) -> Path:
         for side in SIDES:
             path = reports / f"{side}-image.json"
             build = builds[side]
-            secrets = check_report(path, build["image_id"], config_digests[side])
+            secrets = check_report(path, archives[side], config_digests[side])
             images[side] = {
                 "image_id": build["image_id"],
                 "platform": "linux/amd64",
@@ -213,7 +209,7 @@ def compare(work: Path, scanner: Path, builds: dict[str, Build]) -> Path:
             "images": images,
             "trivy_version": version[1],
             "sha256": hashes,
-            "scan_flags": flags,
+            "scan_flags": [*flags, "--input", "<verified amd64 archive>"],
             "db_updated_at": updated.isoformat(),
             "db_next_update": next_update.isoformat(),
             "compared_at": datetime.now(UTC).isoformat(),
