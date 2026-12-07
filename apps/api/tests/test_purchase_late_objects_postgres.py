@@ -1883,6 +1883,7 @@ async def test_late_history_survives_incomplete_inventory_and_blocks_replacement
         pytest.param(-2, None, id="awaiting-payment"),
         pytest.param(2, "ended-repeat", id="active-then-stale-ended"),
         pytest.param(2, "invalid-list", id="invalid-repeat"),
+        pytest.param(2, "missing-blocking-timeout", id="missing-blocking-timeout"),
         pytest.param(2, "occupied-slot", id="occupied-slot"),
         pytest.param(2, "occupied-slot-ended", id="occupied-slot-ended"),
         pytest.param(-2, "occupied-slot-worker", id="occupied-slot-worker"),
@@ -1954,6 +1955,24 @@ async def test_live_history_blocks_replacement_after_omission(
     if interruption in {"occupied-slot", "occupied-slot-ended", "occupied-slot-worker"}:
         async with sources.billing.operation(bound_scope=False):
             completed_other = await advance_other()
+        assert cases_for(factory, original) == []
+    elif interruption == "missing-blocking-timeout":
+        blocking = old_subscription.pop("current_blocking")
+        get_subscription = client.get_subscription
+        timed_out = False
+
+        async def time_out_old_subscription(*, subscription_id: int, budget: PreflightBudget) -> Subscription:
+            nonlocal timed_out
+            if subscription_id == old_id:
+                timed_out = True
+                raise LbxTimeout()
+            return await get_subscription(subscription_id=subscription_id, budget=budget)
+
+        with monkeypatch.context() as patch:
+            patch.setattr(client, "get_subscription", time_out_old_subscription)
+            completed_other = await advance_other()
+        old_subscription["current_blocking"] = blocking
+        assert timed_out
         assert cases_for(factory, original) == []
     else:
         completed_other = await advance_other()

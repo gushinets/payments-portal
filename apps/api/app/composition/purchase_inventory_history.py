@@ -37,7 +37,7 @@ from app.integrations.lbx.errors import (
     LbxUnavailable,
 )
 from app.integrations.lbx.financial import Agreement, Subscription
-from app.integrations.lbx.financial_points import is_non_ended_subscription
+from app.integrations.lbx.financial_points import subscription_list_signals_non_ended
 from app.integrations.lbx.reconciliation import MAX_RELEVANT_SUBSCRIPTIONS, timely_point
 from app.models import ExternalCreateOperationKind as Kind, ExternalSubscriptionLifecycleStatus as Lifecycle
 
@@ -226,7 +226,7 @@ async def verify_inventory_listing(
                 candidate.pair in first_pairs or candidate.owner.agreement.provider_object_id != str(row.agreement_id)
             ):
                 continue
-            if is_non_ended_subscription(row):
+            if subscription_list_signals_non_ended(row):
                 listing.late.historical_reads[candidate.pair] = candidate
             else:
                 # Keep any earlier live hint until the exact point is checked.

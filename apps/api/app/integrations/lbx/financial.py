@@ -25,6 +25,7 @@ from app.models import (
 
 Id = Annotated[int, Field(strict=True, gt=0)]
 EMPTY_CALENDAR = {None, "", "0000-00-00", "0000-00-00 00:00:00", "1970-01-01", "1970-01-01 00:00:00"}
+ACTIVE_SUBSCRIPTION_STATE = 2
 
 
 class Agreement(PrivateDto):
@@ -173,9 +174,17 @@ def subscription_lifecycle(point: Subscription) -> tuple[Lifecycle, Financial, S
         (-2, 0): (Lifecycle.INACTIVE, Financial.BLOCKED, SubscriptionLifecycleReason.WAITING),
         (-1, 0): (Lifecycle.INACTIVE, Financial.BLOCKED, SubscriptionLifecycleReason.INACTIVE),
         (0, 0): (Lifecycle.INACTIVE, Financial.BLOCKED, SubscriptionLifecycleReason.INACTIVE),
-        (2, 0): (Lifecycle.ACTIVE, Financial.ALLOWED, SubscriptionLifecycleReason.ACTIVE),
-        (2, 1): (Lifecycle.ACTIVE, Financial.BLOCKED, SubscriptionLifecycleReason.FINANCIAL_BLOCK),
-        (2, 3): (Lifecycle.ACTIVE, Financial.BLOCKED, SubscriptionLifecycleReason.ADMINISTRATIVE_BLOCK),
+        (ACTIVE_SUBSCRIPTION_STATE, 0): (Lifecycle.ACTIVE, Financial.ALLOWED, SubscriptionLifecycleReason.ACTIVE),
+        (ACTIVE_SUBSCRIPTION_STATE, 1): (
+            Lifecycle.ACTIVE,
+            Financial.BLOCKED,
+            SubscriptionLifecycleReason.FINANCIAL_BLOCK,
+        ),
+        (ACTIVE_SUBSCRIPTION_STATE, 3): (
+            Lifecycle.ACTIVE,
+            Financial.BLOCKED,
+            SubscriptionLifecycleReason.ADMINISTRATIVE_BLOCK,
+        ),
         (3, 0): (Lifecycle.ENDED, Financial.BLOCKED, SubscriptionLifecycleReason.ENDED),
         (3, 1): (Lifecycle.ENDED, Financial.BLOCKED, SubscriptionLifecycleReason.ENDED),
         (3, 3): (Lifecycle.ENDED, Financial.BLOCKED, SubscriptionLifecycleReason.ENDED),
