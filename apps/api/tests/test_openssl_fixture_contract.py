@@ -334,7 +334,7 @@ def test_cleanup_after_removal_timeout_visits_other_resources_and_verifies_inven
 
 
 @pytest.mark.parametrize("appears", [True, False])
-@pytest.mark.parametrize("resource", ["network", "network_eof", "container"])
+@pytest.mark.parametrize("resource", ["network", "network_eof", "network_eof_transient", "container"])
 def test_cleanup_reconciles_interrupted_create(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, appears: bool, resource: str
 ) -> None:
@@ -342,6 +342,7 @@ def test_cleanup_reconciles_interrupted_create(
     fixture = module.Fixture("image", tmp_path)
     now = 0.0
     removed = False
+    lookup_failed = False
     resource_id = "a" * 12
     listing = ("ps", "-aq") if resource == "container" else ("network", "ls")
 
@@ -350,13 +351,17 @@ def test_cleanup_reconciles_interrupted_create(
         now += seconds
 
     def docker(*args: str, timeout: float = 90) -> subprocess.CompletedProcess[bytes]:
-        nonlocal removed
+        nonlocal removed, lookup_failed
         if args[:2] == ("network", "create"):
-            if resource == "network_eof":
+            if resource.startswith("network_eof"):
                 return subprocess.CompletedProcess([], 1, b"EOF")
             raise module.Failure("interrupted", 143)
         if args[0] == "run":
             raise subprocess.TimeoutExpired("docker run", timeout)
+        if resource == "network_eof_transient" and args[:2] == listing and not lookup_failed:
+            assert args[-1].startswith("name=")
+            lookup_failed = True
+            return subprocess.CompletedProcess([], 1, b"temporary inventory error")
         output = b""
         if args[:2] == listing and appears and now >= 1 and not removed:
             assert "label=" + fixture.label in args
@@ -373,7 +378,7 @@ def test_cleanup_reconciles_interrupted_create(
         with pytest.raises(module.Failure, match="interrupted") as error:
             fixture.services()
         assert error.value.code == 143
-    elif resource == "network_eof":
+    elif resource.startswith("network_eof"):
         with pytest.raises(module.Failure, match="command_failed") as error:
             fixture.services()
         assert error.value.code == 1

@@ -1,10 +1,12 @@
 # ANY-972 — Qualify OpenSSL updates in the production API image
 
-Agent recommendation on December 3, 2026: defer the production dependency change. The two suppliers can deliver independently. A verified partial update may proceed under its own review. Full remediation requires an explicit fix for CVE-2026-124709 and CVE-2026-121482 in both runtime copies. December 9 is a proposed review checkpoint, or recheck earlier on a supplier release.
+December 8, 2026 update. Qualify the normal API build with the supported Trixie system update now. `trixie-security` accepted OpenSSL `3.5.10-1~deb13u1` on December 4. Debian marks CVE-2026-124709 and CVE-2026-121482 fixed in that revision. This satisfies the early recheck trigger ahead of the December 9 checkpoint. [Debian acceptance](https://tracker.debian.org/news/1832538/accepted-openssl-3510-1deb13u1-source-into-stable-security/) · [CVE-2026-124709](https://security-tracker.debian.org/tracker/CVE-2026-124709) · [CVE-2026-121482](https://security-tracker.debian.org/tracker/CVE-2026-121482)
+
+The December 7 Security CI build on `d82fe913` installed `openssl`, `libssl3t64` and `openssl-provider-legacy` at `3.5.10-1~deb13u1` via the existing apt upgrade in the normal production recipe. This verifies package uptake in CI. Use the normal recipe and the existing Python base pin for the supported candidate. Full qualification still requires an immutable candidate digest, both import orders with live TLS, provider and native-library evidence, and a fresh same-database scan pair against the retained baseline. Record the deployed digest before any rollout approval. Psycopg 3.3.4 still supplies a private OpenSSL 3.5.4 copy and needs an independently qualified wheel. [Security build log](https://github.com/gushinets/payments-portal/actions/runs/47865785624/job/146791608195) · [CI artifact](https://github.com/gushinets/payments-portal/actions/runs/47865785624/artifacts/16081400841)
 
 [Issue](https://linear.app/paveldik/issue/ANY-972) · [ANY-674 owner discussion](https://linear.app/paveldik/issue/ANY-674#comment-7545d4a8-12d3-4891-8810-28189cc80945)
 
-## 1. Baseline and supplier decisions
+## 1. December 3 baseline and supplier evidence
 
 Team main `6e9546197da976e39b0994aea6d60dad53a7c76e`, Security [run 47092611431](https://github.com/gushinets/payments-portal/actions/runs/47092611431), [artifact 15710967594](https://github.com/gushinets/payments-portal/actions/runs/47092611431/artifacts/15710967594). The artifact ZIP SHA-256 is `7290550ba4f799a068d288bb3cad5bdfa674babb6e6e1483ac73aa02be88d35e`. Final CI image `sha256:569de25c19df5e1d61444e5d4413afc6d5bfe98ce3195943e94a81b8552bf6e9`, built base stage `sha256:5838839fdb09fb3cdcfc4d2af7a44ddae2fe421f737078e68b5462acd77d8385`. The official Python base index is pinned at `sha256:5e2bdb1b0d542d5039cffb8181c65930093949194a65c365dfb1b0fe13a4fa5b`. CPython 3.12.16 runs as app. Trivy 0.72.0 used DB schema 2 updated December 2 at 19:16:36 UTC. Enforcement was skipped.
 
@@ -15,7 +17,7 @@ Team main `6e9546197da976e39b0994aea6d60dad53a7c76e`, Security [run 47092611431]
 | Psycopg binary 3.3.4 | Both extensions need private libpq-2be5f14a.so.5.18 via $ORIGIN/../psycopg_binary.libs. Private libpq and LDAP need libssl-4a840876.so.3 and libcrypto-e7530dde.so.3, OpenSSL 3.5.4. | Verify actual loaded objects in both import orders with live PostgreSQL, SCRAM and certificate-verified TLS. Keep wheel search paths. |
 | Builder only | Locked uv 0.12.7 wheel-only sync in a separate stage; production gets the venv and excludes pip/ensurepip. | Inventory builder separately. Preserve ANY-742/744 install policy. |
 
-Debian still lists both targets vulnerable in Trixie stable and security; Sid 3.6.5-2 includes the fixes. Trixie backports had no OpenSSL source package. On supported delivery, confirm both CVEs in Debian's fixes, verify signed package candidates and rebuild first with the existing fail-closed apt upgrade. Refresh the official Python 3.12 slim-Trixie digest only if necessary. Neither a system upgrade nor a base digest change patches the private wheel. [124709](https://security-tracker.debian.org/tracker/CVE-2026-124709) · [121482](https://security-tracker.debian.org/tracker/CVE-2026-121482)
+On December 3, Debian listed both targets as vulnerable in Trixie stable and security, while Sid 3.6.5-2 included the fixes. Trixie backports had no OpenSSL source package. The December 8 update above records the supported delivery and qualification steps.
 
 The published Psycopg 3.3.9 cp312 manylinux amd64 wheel (SHA-256 `a99f0b9a19ed7a56bf5d6776456b8f15f5364db8853b0f5d184db394a45c391d`) embeds OpenSSL 3.5.9, below the 3.5.10 target-fix boundary. For a qualifying wheel inspect distribution hash, ABI, glibc tag and embedded DSOs first. Change only the exact binary pin in apps/api/pyproject.toml and regenerate apps/api/uv.lock via `npm run lock:api`; run `npm run lock:check:api` and `npm run sync:api`. No switch to Sid, custom OpenSSL, source-built Psycopg, symlink substitution or relaxed installation policy. [Psycopg releases](https://www.psycopg.org/psycopg3/docs/news.html)
 
@@ -201,7 +203,7 @@ The real Trivy 0.72.0 pair completed at `2026-12-03T20:54:11Z` with one database
 
 On December 4, both immutable images passed the strengthened startup check and retained the runtime report hashes above. The rerun files are under `.harness/any972/startup-review/`. The package build and scan evidence still apply to the same image identities.
 
-Return to the normal production recipe when Debian publishes a qualifying package and rebuild from the production source. Re-qualify both target IDs, the mapped library bytes and the same-database scan pair. A backport with an older upstream version requires explicit Debian fix evidence and a normal production rebuild. No production image or database was changed by the local build.
+This opt-in experiment remains historical evidence. Use the normal production recipe to qualify the supported package identified in the December 8 update. This local build did not change production images or databases.
 
 ### Earlier December 3 experiment with package self-tests disabled
 

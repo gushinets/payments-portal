@@ -665,9 +665,7 @@ class Fixture:
         end = self.deadline - 10
         while time.monotonic() < end:
             result = self.cleanup_command(self.pending_create, 4, max_wait=min(5, end - time.monotonic()))
-            if result is None:
-                break
-            if re.fullmatch(rb"[0-9a-f]{12,64}", result):
+            if result is not None and re.fullmatch(rb"[0-9a-f]{12,64}", result):
                 self.pending_create = None
                 return True
             time.sleep(min(0.25, max(0, end - time.monotonic())))
