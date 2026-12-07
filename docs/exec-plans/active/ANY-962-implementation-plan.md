@@ -326,16 +326,6 @@ container, app user and private mapping lock as the deployed service.
 
 ## Final Verification & Review
 
-On 2026-12-05, a local checkout of Portal ANY-962(`f511e16f`) and
-PromptTune ANY-956(`10ab0b63`) used separate test databases and test LBX 043.
-Closing the Widget before payment left the buyer without a grant or an
-allowance. A single RUB 100 YooKassa test payment activated one package of
-two improvements. The Portal cabinet and PromptTune showed the same
-buyer's allowance, and the control account had neither a grant nor an
-allowance. Repeat reconciliation preserved the allowance ID and quantity.
-The LBX agreement showed zero, one, and then one posted payment. Shared
-HTTPS stage acceptance and offer URL handoff are pending.
-
 - **ANY-961:** confirm the stage record, matching HTTPS callback, unique
   owner, service key directions and permissions, scoped delegated identity and
   real manifest read. The authorized handoff includes the stage URLs,
