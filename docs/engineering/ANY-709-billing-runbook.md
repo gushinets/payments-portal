@@ -615,6 +615,12 @@ Before closing ingress or stopping workers, verify that the target for
      `billing-purchase recover` with the original resolved purchase ID. A GET
      that verifies this subscription is `ENDED` on the original agreement for
      the original customer clears pending observations accepted before it began.
+   - A new subscription first listed on a retired agreement in the repeat LIST
+     also qualifies for a bounded exact GET. If the relationship is still
+     unproven, the affected product's inventory can be incomplete with no open
+     case or saved subscription recheck. Let customer inventory retry discovery.
+     `recover` rechecks subscription IDs already known from the terminal audit
+     or late-case history.
    - If an exact GET proves a late object is live, `inspect` lists the open
      case in `late_cases` for the affected product, including a case owned by an
      earlier purchase. A later `ENDED` GET leaves an open case in place. Use
@@ -636,37 +642,42 @@ Before closing ingress or stopping workers, verify that the target for
    that state. Use normal worker recovery outside the maintenance window to
    reclaim and settle the work. Then repeat the drain and collect fresh proof
    and the current digest for a new maintenance attempt.
-3. Record the maintenance drain cutoff. For `resolve-purchase`, check
-   `terminal_resolution.operations` and `terminal_resolution.subscription` in
-   `inspect`. An operation qualifies for `not_sent` only with durable evidence
-   that the request was never dispatched or that transport definitively proved
-   no send. A saved `bound_id`, `receipt_id`, `point_history`, or a linked
-   subscription rules out `not_sent` even after a definitive transport no-send.
-   This includes a non-ended subscription verified on the dedicated agreement
-   at the accepted terms before the first subscription CREATE. Its point history
-   continues to block CREATE even if later discovery omits it.
-   The CLI refuses that outcome with `purchase_resolution_not_sent_unproven`.
-   For a retained exact point, collect fresh `external_terminal` proof for the
-   same object with confirmation later than the retained open or live point.
-   If the point predates the first subscription CREATE claim, keep the hold.
-   Proving `external_terminal` requires a frozen subscription request.
-   If definitive proof is unavailable, keep the hold. If both operations
-   qualify as `not_sent`, proceed to step 4.
-   For each `external_terminal` outcome or to close a late-object case, collect
-   the exact authoritative point GET and fresh written LBX confirmation outside
-   the CLI, after the drain.
-   For an agreement require irreversible closure. For a subscription require
-   definitive termination with no future reactivation or billing. Capture aware
-   completion and confirmation times, stable references, and the normalized
-   owner, account, seller, dedicated agreement and accepted effective terms
-   required by the proof. Where local binding or receipt history is absent,
-   include bounded unique-original discovery as required by the evidence
-   contract. A scheduled close date, an `ENDED` value alone, a 404, list omission
-   or an expired deadline cannot establish terminal proof.
+3. Record the maintenance drain cutoff. When either command needs terminal
+   proof, collect the exact authoritative point GET and fresh written LBX
+   confirmation outside the CLI, after the drain. Require irreversible closure
+   for an agreement and definitive termination with no future reactivation or
+   billing for a subscription. Record both timestamps with offsets and a stable
+   confirmation reference. A scheduled close date, an `ENDED` value alone,
+   a 404, list omission or an expired deadline cannot establish terminal proof.
+
+   - For `resolve-purchase`, check `terminal_resolution.operations` and
+     `terminal_resolution.subscription` in `inspect`. Use `not_sent` only with
+     durable evidence that the request was never dispatched or that transport
+     definitively proved no send. A saved binding, receipt, point history or
+     linked subscription rules out `not_sent`. This includes a non-ended
+     subscription verified on the dedicated agreement at the accepted terms
+     before the first subscription CREATE. The retained point continues to
+     block CREATE after a list omission, and the CLI refuses `not_sent` with
+     `purchase_resolution_not_sent_unproven`. For `external_terminal`, prove
+     the original object against its frozen CREATE request and retained
+     identities. With neither a saved binding nor a receipt, include bounded
+     unique-original discovery. For a subscription, prove the dedicated
+     agreement and accepted effective terms. Keep the hold if Portal retained
+     a pre-send subscription point and has no frozen subscription request, or
+     if either operation lacks definitive proof. Terminal confirmation must
+     postdate any retained open or live point for that object.
+   - For `close-late-case`, use the exact case scope, object ID and provider
+     customer ID. For an agreement, verify the original seller, agreement
+     number, creation date and non-offer status, and include its effective
+     closure date. For a subscription, verify the exact relationship to the
+     agreement in the case and include its `ENDED` lifecycle. The saved case
+     supplies the object identity for this proof. Both evidence timestamps must
+     be newer than the newest retained live point.
+
    Both local commands compare the agreement's date-only `close_date` with
    the point read's date in the Portal RU billing calendar (`Europe/Moscow`).
-   Record the actual point completion time with its offset. The date check
-   supplements the required written confirmation of irreversible closure.
+   The date check supplements the required written confirmation of irreversible
+   closure.
    Confirm the calendar used by LBX for `close_date` as part of production
    evidence approval.
 4. Build a private JSON file of at most 24 KiB using the
@@ -676,8 +687,7 @@ Before closing ingress or stopping workers, verify that the target for
    account/customer/user/product/purchase scope, `drained_at` and both original
    operation IDs/kinds. Two `not_sent` outcomes also require a recorded
    preparation incident. Use
-   `any821-late-object-evidence:v1` for the exact case and object. Both closing
-   evidence times must be strictly newer than the newest retained live point.
+   `any821-late-object-evidence:v1` for the exact case and object.
    Keep raw provider bodies, correspondence and credentials in their private
    source systems. Use only sanitized references in the file and CLI flags.
    Read the fresh `terminal_resolution.expected_digest` or matching
