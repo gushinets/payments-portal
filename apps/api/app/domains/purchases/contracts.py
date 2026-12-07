@@ -11,7 +11,7 @@ from uuid import UUID
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 
 from app.domains.billing.contracts import BillingRefused
-from app.domains.billing.financial_point import FinancialPointHistory
+from app.domains.billing.financial_point import FinancialPointHistory, ProviderObjectId
 from app.domains.catalog.product_link import CurrentOffer, ProductLinkRequest
 from app.domains.catalog.mapping_evidence import Digest
 from app.domains.purchases.technical_terms import AcceptedTechnicalTerms
@@ -62,6 +62,12 @@ class PurchaseInventoryIncomplete(PurchaseRefused):
 
     def __init__(self) -> None:
         super().__init__(PreparationIncident.INVENTORY_INCOMPLETE, 409)
+
+
+class HistoricalRecoveryIncomplete(PurchaseInventoryIncomplete):
+    def __init__(self, subscription_ids: tuple[ProviderObjectId, ...]) -> None:
+        super().__init__()
+        self.subscription_ids = subscription_ids
 
 
 class LegalSelection(BaseModel):

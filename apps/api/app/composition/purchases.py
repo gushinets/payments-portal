@@ -200,7 +200,7 @@ async def _prepare(
                     customer,
                     budget=budget,
                     retain_agreement=partial(retain_financial_point, factory, purchase, customer)
-                    if kind == Kind.SUBSCRIPTION
+                    if kind == Kind.SUBSCRIPTION or operation.state == State.PROVEN_NOT_SENT
                     else None,
                 )
                 if found is not None and kind == Kind.SUBSCRIPTION:

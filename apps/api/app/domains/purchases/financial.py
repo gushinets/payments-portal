@@ -306,15 +306,19 @@ def changed_unsent_terms(factory: SessionFactory, purchase: Purchase) -> None:
         operations = queries.operations(db, purchase.id, lock=True)
         # Source I/O used this frozen snapshot. A later send, receipt or binding
         # invalidates its decision; the caller reloads the current purchase.
-        if (
-            row.state == IntentState.LINKED
-            or row.state != purchase.state
-            or tuple(_operation(db, op) for op in operations) != purchase.operations
-        ):
+        if row.state == IntentState.LINKED or row.state != purchase.state:
             return
+        current = tuple(_operation(db, op) for op in operations)
+        if current != purchase.operations:
+            return
+        # Point history does not participate in snapshot equality. Check it
+        # under the same locks before declaring there was no external effect.
         if any(
-            op.operation_state not in {State.PENDING, State.PROVEN_NOT_SENT} or op.bound_external_object_id
-            for op in operations
+            op.state not in {State.PENDING, State.PROVEN_NOT_SENT}
+            or op.bound_id is not None
+            or op.candidate_id is not None
+            or op.point_history is not None
+            for op in current
         ):
             target = next(op for op in operations if op.operation_kind == Kind.SUBSCRIPTION)
             _review(db, row, target, ACCEPTED_TERMS_CHANGED_AFTER_PREPARATION)

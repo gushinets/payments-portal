@@ -62,6 +62,13 @@ LATE_OBJECT_BLOCKED = "purchase_late_object_review_required"
 PROVIDER_OBJECT_ID = TypeAdapter(ProviderObjectId)
 
 
+class LateCaseClaimSuperseded(PurchaseRefused):
+    """The historical write requires the current generation of an otherwise valid claim."""
+
+    def __init__(self) -> None:
+        super().__init__("billing_work_stale", 409)
+
+
 @dataclass(frozen=True)
 class LateOwner:
     scope: ResolutionScope
@@ -422,7 +429,7 @@ def record_late_point(
                 if work_claim is not None and (
                     target.queue_row is None or target.queue_row.enqueue_generation != work_claim.generation
                 ):
-                    raise PurchaseRefused("billing_work_stale", 409)
+                    raise LateCaseClaimSuperseded()
             elif work_claim is not None:
                 work = verify_claim(db, work_claim)
                 if (

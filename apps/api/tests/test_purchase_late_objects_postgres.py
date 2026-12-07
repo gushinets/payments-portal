@@ -1,5 +1,6 @@
 """Late retired billing objects through the ordinary GET-only entry points."""
 
+from contextlib import nullcontext
 from copy import copy, deepcopy
 from dataclasses import replace
 import json
@@ -33,10 +34,19 @@ from app.domains.billing.late_purchase_cases import start_late_read
 from app.domains.billing.operator_contracts import ResolutionRequest
 from app.domains.billing.purchase_resolution_audit import require_available_object
 from app.domains.billing.reconciliation import read_source_time
+from app.domains.billing.reconciliation_contracts import IdentityProof
 from app.domains.billing.work_contracts import WorkLane
 from app.domains.purchases import financial, service
 from app.domains.purchases.contracts import Purchase, PurchaseInventoryIncomplete, PurchaseRefused
-from app.integrations.lbx.errors import LbxResponseInvalid, LbxScopeMismatch, LbxTimeout, LbxUnavailable
+from app.integrations.lbx.errors import (
+    LbxAuthenticationFailed,
+    LbxError,
+    LbxResponseInvalid,
+    LbxScopeForbidden,
+    LbxScopeMismatch,
+    LbxTimeout,
+    LbxUnavailable,
+)
 from app.infrastructure.preflight import PreflightBudget, PreflightDeadlineExceeded
 from app.integrations.lbx.financial import Agreement, NewAgreement, Subscription
 from app.jobs.billing import BillingWorker
@@ -105,6 +115,44 @@ async def test_explicit_recovery_records_open_retired_agreement_without_listing(
         assert db.get(ManualReviewCase, UUID(evidence[0]["case_id"])).case_state == "open"
     assert {request.method for request in transport.requests} == {"GET"}
     assert all(not request.url.path.endswith("/subscriptions") for request in transport.requests)
+
+
+async def test_recovery_cli_reports_subscription_timeout_and_keeps_recorded_case(
+    postgres_session_factory: sessionmaker[Session],
+    background_scenario: tuple,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    factory = postgres_session_factory
+    transport, sources, original = background_scenario
+    config = step1_settings()
+    original = synthetic_prepare(factory, transport, original, uncertain=False)
+    resolve_purchase(factory, config, request_for(factory, original, transport, agreement=True, sub=True), PRINCIPAL)
+    transport.agreements[0]["close_date"] = None
+    expected_subscription_id = original.operations[1].bound_id
+    assert expected_subscription_id is not None
+
+    async def unavailable_subscription(*, subscription_id: int, budget: PreflightBudget) -> Subscription:
+        assert subscription_id == int(expected_subscription_id)
+        raise LbxTimeout()
+
+    monkeypatch.setattr(sources.require_lbx(), "get_subscription", unavailable_subscription)
+    monkeypatch.setattr(database, "SessionLocal", factory)
+    monkeypatch.setattr(billing_purchases, "source_resources", lambda _: nullcontext(sources))
+    monkeypatch.setattr(billing_purchases, "Settings", lambda: config)
+    monkeypatch.setattr(billing_purchases, "resolve_operator_principal", lambda: PRINCIPAL)
+    status = await run_in_threadpool(
+        billing_purchases.main, ["recover", "--user-id", str(original.user_id), "--purchase-id", str(original.id)]
+    )
+
+    output = capsys.readouterr()
+    assert status == 1 and not output.out
+    assert json.loads(output.err) == {
+        "detail": {"code": "purchase_inventory_incomplete", "incomplete_subscription_ids": [expected_subscription_id]}
+    }
+    (case,) = cases_for(factory, original)
+    assert case.evidence.point.kind == Kind.AGREEMENT
+    assert case.evidence.point.provider_object_id == original.operations[0].bound_id
 
 
 def cases_for(factory: sessionmaker[Session], purchase: Purchase) -> list[LateCaseInspection]:
@@ -1238,6 +1286,47 @@ def terminal_with_active_sibling(
             select(ExternalSubscription.subscription_id).where(ExternalSubscription.purchase_intent_id == sibling.id)
         )
     return original, sibling, Scenario(factory, config, transport, sources, subscription_id)
+
+
+@pytest.mark.parametrize("source_error", [LbxScopeForbidden, LbxAuthenticationFailed], ids=["403", "401"])
+async def test_canonical_agreement_conflict_revokes_access_when_late_lookup_is_denied(
+    background_scenario: tuple,
+    postgres_session_factory: sessionmaker[Session],
+    monkeypatch: pytest.MonkeyPatch,
+    source_error: type[LbxError],
+) -> None:
+    factory = postgres_session_factory
+    original, sibling, scenario = terminal_with_active_sibling(background_scenario, factory)
+    await run_inventory(scenario)
+    product_id = sibling.accepted.selection.product_id
+    assert {grant["product_id"] for grant in effective(factory)[1]["grants"]} == {product_id}
+    agreement, subscription = sibling.operations
+    retired_agreement_id = original.operations[0].bound_id
+    assert retired_agreement_id is not None
+    retired_agreement = int(retired_agreement_id)
+    scenario.transport.subscriptions[1]["agreement_id"] = retired_agreement
+    client = scenario.sources.require_lbx()
+    get_agreement = client.get_agreement
+    denied = []
+
+    async def deny_retired_agreement(*, agreement_id: int, budget: PreflightBudget) -> Agreement:
+        if agreement_id == retired_agreement:
+            denied.append(agreement_id)
+            raise source_error()
+        return await get_agreement(agreement_id=agreement_id, budget=budget)
+
+    monkeypatch.setattr(client, "get_agreement", deny_retired_agreement)
+    result = await reconciliation.reconcile_subscription(
+        client, scenario.sources.billing, scenario.config, factory=factory, subscription_id=scenario.subscription_id
+    )
+
+    assert denied == [retired_agreement]
+    assert result.proof.identity == IdentityProof.CONFLICT
+    assert "subscription_identity_conflict" in result.proof.reasons
+    assert result.purchase.state == Intent.MANUAL_REVIEW
+    assert tuple(op.bound_id for op in result.purchase.operations) == (agreement.bound_id, subscription.bound_id)
+    assert effective(factory)[1]["grants"] == []
+    assert cases_for(factory, original) == []
 
 
 async def test_list_hint_of_held_agreement_does_not_hide_late_bound_point(

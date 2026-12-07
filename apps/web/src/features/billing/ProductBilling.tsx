@@ -14,7 +14,7 @@ import {
 } from "./errors";
 import { requestPaymentOpening } from "./payment-opening";
 import { PurchaseTerms } from "./PurchaseTerms";
-import { purchaseNeedsStatus, purchaseReleased, usePurchaseStatusPoll } from "./use-purchase-status-poll";
+import { hasMixedHoldStatus, purchaseNeedsStatus, purchaseReleased, usePurchaseStatusPoll } from "./use-purchase-status-poll";
 
 type PurchaseState =
   | { kind: "loading" | "unavailable" | "none" }
@@ -30,11 +30,6 @@ type ProductBillingProps = { productId: string; offerAvailable: boolean; user?: 
 function advanceOutcomeUnknown(purchase: PurchaseIntentResponse | null): boolean {
   // Preparing also covers an original CREATE that may still be in flight.
   return !purchase || (purchase.scope_held && purchaseNeedsStatus(purchase));
-}
-
-function hasMixedHoldStatus(purchase: PurchaseIntentResponse): boolean {
-  // A status read can see the old purchase state after the hold was removed.
-  return !purchase.scope_held && !purchaseReleased(purchase);
 }
 
 export function ProductBilling({ productId, offerAvailable, user, headingLevel = 2 }: ProductBillingProps) {

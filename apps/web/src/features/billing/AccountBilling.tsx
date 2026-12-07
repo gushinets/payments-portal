@@ -2,6 +2,7 @@
 
 import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
 import { useTranslations } from "next-intl";
+import type { PurchaseIntentResponse } from "@/generated/api-contracts/types.gen";
 import { Link } from "@/i18n/navigation";
 import { advancePurchase, purchaseStatus } from "@/shared/api/purchases";
 import { subscribeToSessionChanges, useSessionOperation } from "@/shared/session/use-session-operation";
@@ -9,7 +10,7 @@ import { advanceOutcomeUncertain, billingErrorKey, billingSessionRefusal, newReq
 import { claimPaymentOpening } from "./payment-opening";
 import { useAccountPurchases } from "./use-account-purchases";
 import { WidgetStatus, useBillingWidget } from "./use-billing-widget";
-import { purchaseNeedsStatus, purchaseReleased, usePurchaseStatusPoll } from "./use-purchase-status-poll";
+import { hasMixedHoldStatus, purchaseNeedsStatus, purchaseReleased, usePurchaseStatusPoll } from "./use-purchase-status-poll";
 import { WidgetView } from "./WidgetView";
 import { usePaidAccess } from "./use-paid-access";
 import { PaidProductAccess } from "./PaidProductAccess";
@@ -82,27 +83,34 @@ function Cabinet({ userId, emailVerified, initialPurchaseId }: AccountBillingPro
   const paid = usePaidAccess(canRead, handleRefusal, paymentWidgetOpen);
   const usage = usePaidUsage(canRead, handleRefusal);
 
-  useEffect(() => {
-    if (!initialPurchaseId || !canRead) return;
-    const consumeOpening = claimPaymentOpening(initialPurchaseId, userId, visit.current);
+  const loadSelection = useCallback(async (
+    purchaseId: string,
+    { opening, retryMixedStatus = false }: { opening?: () => boolean; retryMixedStatus?: boolean } = {},
+  ) => {
     const operation = begin();
     const requestId = newRequestId();
-    async function load(purchaseId: string) {
+    try {
       if (!operation.token) throw new Error("session_required");
-      const readStartedAt = performance.now();
-      const result = await purchaseStatus(operation.token, purchaseId, requestId);
-      if (operation.isCurrent()) {
-        if (result.purchase_intent_id === purchaseId) applyStatus(result, readStartedAt);
-        if (result.purchase_intent_id !== purchaseId || (!result.scope_held && !purchaseReleased(result))) {
-          consumeOpening?.();
-          setSelectionState({ status: "error", requestId });
-          return;
-        }
-        if (result.state !== "linked") consumeOpening?.();
-        setSelectionState({ status: "ready", openPayment: result.state === "linked" ? consumeOpening : undefined });
+      let readStartedAt = performance.now();
+      let result = await purchaseStatus(operation.token, purchaseId, requestId);
+      if (!operation.isCurrent()) return;
+      if (retryMixedStatus && result.purchase_intent_id === purchaseId && hasMixedHoldStatus(result)) {
+        applyStatus(result, readStartedAt);
+        opening?.();
+        opening = undefined;
+        readStartedAt = performance.now();
+        result = await purchaseStatus(operation.token, purchaseId, requestId);
+        if (!operation.isCurrent()) return;
       }
-    }
-    void load(initialPurchaseId).catch((error: unknown) => {
+      if (result.purchase_intent_id === purchaseId) applyStatus(result, readStartedAt);
+      if (result.purchase_intent_id !== purchaseId || hasMixedHoldStatus(result)) {
+        opening?.();
+        setSelectionState({ status: "error", requestId });
+        return;
+      }
+      if (result.state !== "linked") opening?.();
+      setSelectionState({ status: "ready", openPayment: result.state === "linked" ? opening : undefined });
+    } catch (error) {
       const refusal = purchaseReadRefusal(error, requestId);
       if (refusal) {
         if (operation.isCurrent()) {
@@ -113,11 +121,17 @@ function Cabinet({ userId, emailVerified, initialPurchaseId }: AccountBillingPro
         return;
       }
       if (!operation.isCurrent()) return;
-      consumeOpening?.();
+      opening?.();
       setSelectionState({ status: "error", requestId: safeRequestId(error) || requestId });
-    });
+    }
+  }, [applyStatus, begin, handleRefusal]);
+
+  useEffect(() => {
+    if (!initialPurchaseId || !canRead) return;
+    const opening = claimPaymentOpening(initialPurchaseId, userId, visit.current);
+    void loadSelection(initialPurchaseId, { opening, retryMixedStatus: true });
     return cancel;
-  }, [applyStatus, begin, cancel, canRead, handleRefusal, initialPurchaseId, userId]);
+  }, [cancel, canRead, initialPurchaseId, loadSelection, userId]);
 
   useEffect(() => subscribeToSessionChanges(() => {
     cancel();
@@ -144,7 +158,7 @@ function Cabinet({ userId, emailVerified, initialPurchaseId }: AccountBillingPro
   const paymentTarget = "target" in widget.state ? widget.state.target : null;
   const paymentPurchaseId = "purchaseId" in widget.state ? widget.state.purchaseId : undefined;
   const paymentUnavailable = paymentPurchaseId !== undefined && (
-    selectionState.status === "error" || selectionId !== paymentPurchaseId || (!checking && selection?.state !== "linked")
+    selectionState.status !== "ready" || selectionId !== paymentPurchaseId || (!checking && selection?.state !== "linked")
   );
 
   useLayoutEffect(() => {
@@ -157,6 +171,7 @@ function Cabinet({ userId, emailVerified, initialPurchaseId }: AccountBillingPro
       closeWidget();
       return;
     }
+    if (selectionState.status === "loading") return;
     const focused = focusBeforeStatusChange.current;
     focusBeforeStatusChange.current = null;
     if (
@@ -192,13 +207,32 @@ function Cabinet({ userId, emailVerified, initialPurchaseId }: AccountBillingPro
     }
   }, [canPay, checking, initialPurchaseId, openWidget, selectionId, selectionState]);
 
+  function rereadAfterMixedRelease(result: PurchaseIntentResponse, readStartedAt: number) {
+    const purchaseId = result.purchase_intent_id;
+    if (billingSection.current?.contains(document.activeElement)) rememberFocus();
+    applyStatus(result, readStartedAt);
+    automaticPaymentId.current = undefined;
+    claimPaymentOpening(purchaseId, userId, visit.current)?.();
+    setSelectedId(purchaseId);
+    setSelectionState({ status: "loading" });
+    setRecoveryPending(false);
+    void loadSelection(purchaseId);
+  }
+
   const statusTarget = canRead && !selectionBlocked ? selection : undefined;
   const poll = usePurchaseStatusPoll(
     statusTarget,
     undefined,
     (result, startedAt) => {
       if (result.purchase_intent_id !== statusTarget?.purchase_intent_id) return;
-      if (purchaseReleased(result) && billingSection.current?.contains(document.activeElement)) rememberFocus();
+      if (hasMixedHoldStatus(result)) {
+        rereadAfterMixedRelease(result, startedAt);
+        return;
+      }
+      if (purchaseReleased(result)) {
+        setSelectedId(result.purchase_intent_id);
+        if (billingSection.current?.contains(document.activeElement)) rememberFocus();
+      }
       applyStatus(result, startedAt);
     },
     handleRefusal,
@@ -251,9 +285,12 @@ function Cabinet({ userId, emailVerified, initialPurchaseId }: AccountBillingPro
     setRecoveryPending(true);
     setRecoveryFailure(undefined);
 
-    function applyRecoveryStatus(result: Awaited<ReturnType<typeof purchaseStatus>>, readStartedAt: number) {
-      if (!operation.isCurrent() || result.purchase_intent_id !== selectionId ||
-        (!result.scope_held && !purchaseReleased(result))) return false;
+    function applyRecoveryStatus(result: PurchaseIntentResponse, readStartedAt: number) {
+      if (!operation.isCurrent() || result.purchase_intent_id !== selectionId) return false;
+      if (hasMixedHoldStatus(result)) {
+        rereadAfterMixedRelease(result, readStartedAt);
+        return true;
+      }
       const changed = result.state !== "manual_review";
       if (changed && billingSection.current?.contains(document.activeElement)) rememberFocus();
       applyStatus(result, readStartedAt);

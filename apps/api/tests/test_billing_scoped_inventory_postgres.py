@@ -6,6 +6,7 @@ from collections.abc import Awaitable, Callable
 from typing import Any
 
 import pytest
+import httpx
 from sqlalchemy import select
 from sqlalchemy.orm import Session, sessionmaker
 from starlette.concurrency import run_in_threadpool
@@ -33,7 +34,7 @@ from app.domains.billing.operator_diagnostics import inspect_evidence
 from app.domains.billing.reconciliation_evidence import SUBSCRIPTION_POINT_SCHEMA, retained_subscription_point
 from app.domains.billing.work_contracts import WorkLane
 from app.domains.purchases import service
-from app.domains.purchases.contracts import PurchaseRefused
+from app.domains.purchases.contracts import PurchaseInventoryIncomplete, PurchaseRefused
 from app.domains.purchases.inventory import validate_inventory
 from app.infrastructure.preflight import PreflightBudget
 from app.integrations.lbx.errors import LbxUnavailable
@@ -529,17 +530,40 @@ async def test_restore_resolves_only_proved_related_inventory_and_canonical_case
         assert all(case.resolution_document["proof"]["commercial"] == "COMPLETE_MATCH" for case in cases)
 
 
-async def test_closed_foreign_agreement_is_not_a_live_competitor(
+@pytest.mark.parametrize(
+    ("response_id", "response_owner"),
+    [(9999, 345), (9000, 345), (9999, 346)],
+    ids=["matching-body-id", "different-body-id", "different-owner"],
+)
+async def test_closed_foreign_agreement_uses_point_url_and_checks_owner(
     background_scenario: tuple,
     postgres_session_factory: sessionmaker[Session],
+    monkeypatch: pytest.MonkeyPatch,
+    response_id: int,
+    response_owner: int,
 ) -> None:
     transport, sources, purchase = background_scenario
     factory = postgres_session_factory
     add_external_subscription(transport, -2)
     transport.agreements[-1]["close_date"] = "2026-10-28"
+    response = transport.response
+
+    def agreement_response(value: object, *, status: int = 200) -> httpx.Response:
+        if isinstance(value, dict) and value.get("agreement_id") == 9999 and "agreement_number" in value:
+            value = {**value, "agreement_id": response_id, "user_id": response_owner}
+        return response(value, status=status)
+
+    monkeypatch.setattr(transport, "response", agreement_response)
     result = await inventory(sources, factory, purchase)
-    assert result.complete and not result.conflicts and not result.pending
-    result.require_clear(purchase)
+    assert any(request.url.path.endswith("/agreements/9999") for request in transport.requests)
+    assert not result.conflicts and not result.pending
+    if response_owner == 345:
+        assert result.complete
+        result.require_clear(purchase)
+    else:
+        assert not result.complete
+        with pytest.raises(PurchaseInventoryIncomplete):
+            result.require_clear(purchase)
 
 
 async def test_background_competitor_preserves_unsent_history_without_review(

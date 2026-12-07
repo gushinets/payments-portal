@@ -22,7 +22,7 @@ from app.domains.billing.reconciliation import read_source_time
 from app.domains.billing.reconciliation_contracts import ReconciliationSubject
 from app.domains.billing.work_contracts import WorkClaim
 from app.domains.catalog.publication import SessionFactory
-from app.domains.purchases.contracts import Purchase, PurchaseInventoryIncomplete
+from app.domains.purchases.contracts import HistoricalRecoveryIncomplete, Purchase, PurchaseInventoryIncomplete
 from app.domains.purchases.financial_points import FinancialRecoverySubject
 from app.infrastructure.preflight import PreflightBudget, PreflightCleanupPending, PreflightDeadlineExceeded
 from app.integrations.lbx import financial
@@ -268,6 +268,7 @@ async def recover_late_original(
     if len(subscription_ids) > MAX_RELEVANT_SUBSCRIPTIONS:
         raise PurchaseInventoryIncomplete()
     owners = {(Kind.AGREEMENT, agreement_id): owner}
+    incomplete_subscription_ids = []
     for subscription_id in subscription_ids:
         witness = await delegate(
             start_late_read,
@@ -282,6 +283,7 @@ async def recover_late_original(
             lambda: client.get_subscription(subscription_id=int(subscription_id), budget=budget), budget
         )
         if subscription is None:
+            incomplete_subscription_ids.append(subscription_id)
             continue
         if str(subscription.subscription_id) != subscription_id or str(subscription.agreement_id) != agreement_id:
             raise LbxScopeMismatch()
@@ -300,6 +302,8 @@ async def recover_late_original(
         )
         if check is not LateSubscriptionCheck.PROVEN:
             raise LbxScopeMismatch()
+    if incomplete_subscription_ids:
+        raise HistoricalRecoveryIncomplete(tuple(incomplete_subscription_ids))
 
 
 async def read_inventory_point[T](read: Callable[[], Awaitable[T]], budget: PreflightBudget) -> T | None:
@@ -330,7 +334,8 @@ async def read_inventory_agreement(
         else None
     )
     point = await read_inventory_point(lambda: client.get_agreement(agreement_id=agreement_id, budget=budget), budget)
-    if point is None or (point.agreement_id, point.user_id) != (agreement_id, int(customer.provider_id)):
+    # The authenticated point URL selects the agreement for ordinary inventory.
+    if point is None or point.user_id != int(customer.provider_id):
         return None
     return LateAgreementRead(point, witness, await delegate(read_source_time, factory) if witness is not None else None)
 

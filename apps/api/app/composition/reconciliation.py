@@ -21,7 +21,7 @@ from app.core.settings import Settings
 from app.domains.billing.contracts import BillingRefused, CustomerOpen
 from app.domains.billing.financial_point import FinancialPoint, FinancialPointFact
 from app.domains.billing.late_object_contracts import LateRead
-from app.domains.billing.late_purchase_cases import start_late_read
+from app.domains.billing.late_purchase_cases import LateCaseClaimSuperseded, start_late_read
 from app.domains.billing.paid_allowances import frozen_cycle_offset
 from app.domains.billing.paid_policy import MeteringPolicy
 from app.domains.billing.reconciliation import apply_reconciliation, claim_reconciliation, read_source_time
@@ -46,7 +46,7 @@ from app.domains.billing.operator_contracts import ReviewResolution
 from app.integrations.lbx.calendar import retain_calendar
 from app.integrations.lbx.client import LbxServerClient
 from app.integrations.lbx.customer import LbxUser
-from app.integrations.lbx.errors import LbxResponseInvalid, LbxScopeMismatch
+from app.integrations.lbx.errors import LbxAuthenticationFailed, LbxResponseInvalid, LbxScopeForbidden, LbxScopeMismatch
 from app.integrations.lbx.financial import Agreement, Subscription, agreement_has_no_close_date, prove_effective_terms
 from app.integrations.lbx.financial_points import is_non_ended_subscription, is_original_agreement
 from app.integrations.lbx.reconciliation import SubscriptionPointRead, timely_point
@@ -115,11 +115,13 @@ async def retain_inventory_original_points(
     read_started_at: datetime,
     agreement: Agreement,
     *,
+    requested_agreement_id: int,
     retain_agreement_point: bool,
     subscription_point: FinancialPoint | None,
 ) -> None:
     original = next(op for op in purchase.operations if op.kind == Kind.AGREEMENT)
-    if str(agreement.agreement_id) != original.bound_id or not is_original_agreement(
+    provider_id = str(requested_agreement_id)
+    if provider_id != original.bound_id or not is_original_agreement(
         agreement,
         user_id=int(customer.provider_id),
         seller_id=purchase.accepted.seller_id,
@@ -134,7 +136,7 @@ async def retain_inventory_original_points(
         await retain(
             FinancialPoint(
                 kind=Kind.AGREEMENT,
-                provider_object_id=str(agreement.agreement_id),
+                provider_object_id=provider_id,
                 fact=FinancialPointFact.AGREEMENT_OPEN,
                 point_read_at=await delegate(read_source_time, factory),
             )
@@ -287,19 +289,24 @@ async def reconcile_subscription(
                         and user.outer_id == subject.customer.outer_key
                     ):
                         point_at = await delegate(read_source_time, factory)
-                        check = await retain_late_subscription(
-                            client,
-                            factory,
-                            subject.customer,
-                            point,
-                            witness,
-                            point_at,
-                            budget=active_budget,
-                            delegate=delegate,
-                            source=subject,
-                            work_claim=work_claim,
-                        )
-                        historical = check is LateSubscriptionCheck.PROVEN
+                        try:
+                            check = await retain_late_subscription(
+                                client,
+                                factory,
+                                subject.customer,
+                                point,
+                                witness,
+                                point_at,
+                                budget=active_budget,
+                                delegate=delegate,
+                                source=subject,
+                                work_claim=work_claim,
+                            )
+                        except (LbxAuthenticationFailed, LbxScopeForbidden, LateCaseClaimSuperseded):
+                            # Preserve the canonical relationship for the conflict decision.
+                            pass
+                        else:
+                            historical = check is LateSubscriptionCheck.PROVEN
                     if observer is not None:
                         observer(point, historical)
                     return point

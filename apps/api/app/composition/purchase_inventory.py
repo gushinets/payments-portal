@@ -378,23 +378,22 @@ async def collect_inventory(
             if known is not None and (owner is None or owner.id == known.id):
                 continue
             account = verified_account if witness is not None and owner is None else None
-            agreement_read = await read_inventory_agreement(
+            read = await read_inventory_agreement(
                 client, factory, current, point.agreement_id, budget=budget, delegate=delegate, account_id=account
             )
-            if agreement_read is None:
+            if read is None:
                 complete = False
                 continue
             if (
                 witness is not None
                 and point_at is not None
-                and await retain_late_point(point, witness, point_at, agreement_read=agreement_read)
+                and await retain_late_point(point, witness, point_at, agreement_read=read)
                 is LateSubscriptionCheck.PROVEN
             ):
                 if not unbound_listing_changed:
                     for product in affected:
                         candidates[product].pop()
                 continue
-            agreement = agreement_read.point
             if owner is not None and customer_verified:
                 try:
                     await retain_inventory_original_points(
@@ -404,7 +403,8 @@ async def collect_inventory(
                         work_claim,
                         delegate,
                         started,
-                        agreement,
+                        read.point,
+                        requested_agreement_id=point.agreement_id,
                         retain_agreement_point=not unbound_listing_changed,
                         subscription_point=subscription_point,
                     )
@@ -416,7 +416,7 @@ async def collect_inventory(
             if unbound_listing_changed or review_point_only:
                 continue
             try:
-                ineligible = inventory_history.ordinary_ineligible(agreement, point, initial, known=known, owner=owner)
+                ineligible = inventory_history.ordinary_ineligible(read.point, point, initial, known=known, owner=owner)
             except LbxResponseInvalid:
                 await inventory_history.retain_historical_inventory(
                     client,

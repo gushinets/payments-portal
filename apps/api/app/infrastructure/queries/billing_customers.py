@@ -42,11 +42,14 @@ def _bound_transaction(db: Session) -> None:
         )
 
 
-def lock_user(db: Session, user_id: UUID) -> User:
+def lock_user(db: Session, user_id: UUID, *, nowait: bool = False) -> User:
     _bound_transaction(db)
     try:
         return db.scalars(
-            select(User).where(User.id == user_id).with_for_update().execution_options(populate_existing=True)
+            select(User)
+            .where(User.id == user_id)
+            .with_for_update(nowait=nowait)
+            .execution_options(populate_existing=True)
         ).one()
     except DBAPIError as error:
         if getattr(error.orig, "sqlstate", None) == "55P03":

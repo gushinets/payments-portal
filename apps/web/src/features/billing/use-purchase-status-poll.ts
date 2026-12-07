@@ -29,6 +29,11 @@ export function purchaseReleased(purchase: Pick<PurchaseIntentResponse, "state" 
   );
 }
 
+export function hasMixedHoldStatus(purchase: Pick<PurchaseIntentResponse, "state" | "scope_held">): boolean {
+  // A status read can see the old purchase state after the hold was removed.
+  return !purchase.scope_held && !purchaseReleased(purchase);
+}
+
 export function usePurchaseStatusPoll(
   purchase: Pick<PurchaseIntentResponse, "purchase_intent_id" | "state"> | undefined,
   uncertainProductId: string | undefined,

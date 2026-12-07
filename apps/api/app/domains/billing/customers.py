@@ -48,9 +48,9 @@ from app.models import (
 RECOVERY_WINDOW = timedelta(hours=2)
 
 
-def lock_user(db: Session, user_id: UUID) -> User:
+def lock_user(db: Session, user_id: UUID, *, nowait: bool = False) -> User:
     try:
-        return lock_storage_user(db, user_id)
+        return lock_storage_user(db, user_id, nowait=nowait)
     except BillingRowLockBusy:
         raise BillingRefused("billing_busy", 503) from None
 

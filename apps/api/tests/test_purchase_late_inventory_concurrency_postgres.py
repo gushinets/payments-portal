@@ -18,6 +18,8 @@ from app.composition.purchases import advance_purchase, confirm_purchase, review
 from app.composition.sources import SourceResources
 from app.core.settings import Settings
 from app.domains.billing import work
+from app.domains.billing.background_recovery import hint_inventory
+from app.domains.billing.customers import lock_user
 from app.domains.billing.discovery import apply_inventory
 from app.domains.billing.late_inventory_rechecks import LateSubscriptionRecheck, pending_rechecks, register_rechecks
 from app.domains.billing.late_purchase_cases import observed_late_owners, record_late_point
@@ -28,8 +30,14 @@ from app.domains.purchases.contracts import Purchase, PurchaseInventoryIncomplet
 from app.infrastructure.preflight import PreflightAdmission, PreflightBudget, PreflightPolicy
 from app.integrations.lbx.errors import LbxUnavailable
 from app.integrations.lbx.financial import Subscription
-from app.models import BillingWorkItem, ExternalCreateOperationKind as Kind, PurchaseIntentState as Intent
-from apps.api.tests.test_paid_access_rebase_postgres import claim_inventory
+from app.models import (
+    BillingWorkItem,
+    BillingWorkState,
+    ExternalBillingCustomer,
+    ExternalCreateOperationKind as Kind,
+    PurchaseIntentState as Intent,
+)
+from apps.api.tests.test_paid_access_rebase_postgres import claim_inventory, run_inventory
 from apps.api.tests.test_purchase_late_objects_postgres import (
     TOKEN,
     Scenario,
@@ -136,6 +144,54 @@ async def test_inventory_generation_change_retains_first_late_subscription_signa
         await advance_purchase(sources, config, factory=factory, token=TOKEN, purchase_id=replacement.id)
     assert any(request.url.path.endswith(f"/subscriptions/{old_id}") for request in transport.requests)
     assert (transport.creates("/agreements"), transport.creates("/subscriptions")) == (0, 0)
+
+
+async def test_new_inventory_hint_keeps_canonical_conflict_without_writing_a_stale_late_case(
+    background_scenario: tuple, postgres_session_factory: sessionmaker[Session], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    factory = postgres_session_factory
+    original, sibling, scenario = terminal_with_active_sibling(background_scenario, factory)
+    await run_inventory(scenario)
+    assert {grant["product_id"] for grant in effective(factory)[1]["grants"]} == {sibling.accepted.selection.product_id}
+    agreement, subscription = sibling.operations
+    retired_agreement_id = original.operations[0].bound_id
+    assert retired_agreement_id is not None and subscription.bound_id is not None
+    scenario.transport.subscriptions[1]["agreement_id"] = int(retired_agreement_id)
+    scenario.transport.hide.add("/subscriptions")  # Only the canonical GET sees the changed relationship.
+
+    claim = claim_inventory(scenario)
+    client = scenario.sources.require_lbx()
+    get_subscription = client.get_subscription
+    hinted = False
+
+    def enqueue_hint() -> None:
+        with factory.begin() as db:
+            lock_user(db, sibling.user_id)
+            customer = db.get(ExternalBillingCustomer, sibling.customer_id)
+            assert customer is not None
+            hint_inventory(db, customer)
+            assert db.get(BillingWorkItem, claim.id).enqueue_generation == claim.generation + 1
+
+    async def read_with_new_hint(*, subscription_id: int, budget: PreflightBudget) -> Subscription:
+        nonlocal hinted
+        point = await get_subscription(subscription_id=subscription_id, budget=budget)
+        if str(subscription_id) == subscription.bound_id and not hinted:
+            await run_in_threadpool(enqueue_hint)
+            hinted = True
+        return point
+
+    monkeypatch.setattr(client, "get_subscription", read_with_new_hint)
+    await run_inventory(scenario, claim)
+
+    assert hinted
+    saved = service.read_purchase(factory, sibling.user_id, sibling.id)
+    assert saved.state == Intent.MANUAL_REVIEW
+    assert tuple(op.bound_id for op in saved.operations) == (agreement.bound_id, subscription.bound_id)
+    assert effective(factory)[1]["grants"] == []
+    assert cases_for(factory, original) == []
+    with factory() as db:
+        job = db.get(BillingWorkItem, claim.id)
+        assert job.enqueue_generation == claim.generation + 1 and job.work_state == BillingWorkState.PENDING
 
 
 async def replacement_purchases(

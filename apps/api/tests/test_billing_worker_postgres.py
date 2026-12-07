@@ -8,6 +8,7 @@ import time
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import replace
 from datetime import UTC, date, datetime, timedelta
+from threading import Event
 from uuid import UUID, uuid4
 
 import pytest
@@ -16,9 +17,11 @@ from sqlalchemy.orm import Session, sessionmaker
 
 from app.composition.purchase_observation import prepared_subscription_observation as _observation
 from app.composition.reconciliation import reconcile_subscription
-from app.domains.billing import work
+from app.domains.billing import reconciliation, work
 from app.domains.billing.contracts import BillingRefused
-from app.domains.billing.work_contracts import WorkLane
+from app.domains.billing.reconciliation_contracts import ReconciliationSubject
+from app.domains.billing.reconciliation_evidence import LockedReconciliation
+from app.domains.billing.work_contracts import WorkClaim, WorkLane
 from app.domains.catalog.link_publication import publish_product_link
 from app.domains.catalog.product_link import current_offer_fingerprint
 from app.domains.purchases import financial, service
@@ -221,6 +224,69 @@ async def test_billing_worker_enrolls_three_missing_batches_and_restart_preserve
         db.commit()
     assert work.enroll_batch(factory, config) == 1
     assert jobs(factory)[0].work_state == "pending"
+
+
+@pytest.mark.parametrize("repair_name", ["enroll_batch", "repair_paid_deadlines"])
+async def test_repair_and_foreground_reconciliation_share_business_lock_order(
+    scenario: tuple,
+    postgres_session_factory: sessionmaker[Session],
+    monkeypatch: pytest.MonkeyPatch,
+    repair_name: str,
+) -> None:
+    from apps.api.tests.test_paid_access_rebase_postgres import effective, run_inventory
+    from apps.api.tests.test_paid_access_reconciliation_postgres import Scenario
+
+    transport, sources, purchase = scenario
+    factory = postgres_session_factory
+    config = step1_settings(paid_access_clock_skew_seconds=10)
+    historical_link(factory, purchase, transport, "brief_decoder", 1)
+    for point in transport.subscriptions:
+        point.update(state=2, last_tariffication_period_start="2026-10-01", last_tariffication_period_end="2026-10-31")
+    with factory() as db:
+        first, second = db.scalars(select(ExternalSubscription).order_by(ExternalSubscription.subscription_id)).all()
+    await run_inventory(Scenario(factory, config, transport, sources, second.subscription_id))
+    paid_products = {first.product_id, second.product_id}
+    assert {grant["product_id"] for grant in effective(factory)[1]["grants"]} == paid_products
+
+    with factory.begin() as db:
+        db.execute(delete(BillingWorkItem).where(BillingWorkItem.work_kind.in_((work.RECONCILIATION, work.EXPIRY))))
+
+    reconciliation_locked = Event()
+    repair_finished = Event()
+    lock_reconciliation = reconciliation.lock_reconciliation
+    repair_batch = getattr(work, repair_name)
+
+    def pause_reconciliation(
+        db: Session, subject: ReconciliationSubject, started: datetime, finished: datetime, claim: WorkClaim | None
+    ) -> LockedReconciliation:
+        locked = lock_reconciliation(db, subject, started, finished, claim)
+        assert locked.row.purchase_intent_id == second.purchase_intent_id
+        reconciliation_locked.set()
+        assert repair_finished.wait(5)
+        return locked
+
+    def repair() -> int:
+        try:
+            assert reconciliation_locked.wait(5)
+            return repair_batch(factory, config)
+        finally:
+            repair_finished.set()
+
+    monkeypatch.setattr(reconciliation, "lock_reconciliation", pause_reconciliation)
+    with ThreadPoolExecutor(max_workers=1) as executor:
+        repaired = executor.submit(repair)
+        await reconcile_subscription(
+            sources.require_lbx(), sources.billing, config, factory=factory, subscription_id=second.subscription_id
+        )
+        assert repaired.result(timeout=5) == 0
+
+    repair_batch(factory, config)
+    work.enroll_batch(factory, config)
+    assert {row.scope_reference for row in jobs(factory)} == {str(first.subscription_id), str(second.subscription_id)}
+    deadlines = jobs(factory, work.EXPIRY)
+    assert {row.scope_reference for row in deadlines} == {str(first.subscription_id), str(second.subscription_id)}
+    assert all(row.payload_document["access_basis_observation_id"] for row in deadlines)
+    assert {grant["product_id"] for grant in effective(factory)[1]["grants"]} == paid_products
 
 
 async def test_billing_worker_two_products_link_hint_reconcile_and_restart(

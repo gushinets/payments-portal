@@ -309,16 +309,67 @@ it("keeps explicit account viewing when a delayed inventory later finds one purc
   expect(payloads()).toEqual([{}]);
 });
 
-it("refuses a deep link with a released hold and a nonterminal state", async () => {
+it("refuses a deep link when both reads return a released hold with a nonterminal state", async () => {
   let resolveList!: (response: Response) => void;
   list.mockReturnValueOnce(new Promise<Response>((resolve) => { resolveList = resolve; }));
-  status.mockResolvedValueOnce(json({ ...savedPurchase, scope_held: false }));
+  status.mockResolvedValueOnce(json({ ...savedPurchase, scope_held: false }))
+    .mockResolvedValueOnce(json({ ...savedPurchase, scope_held: false }));
   renderCabinet(first.purchase_intent_id);
   expect(await screen.findByRole("alert")).toHaveTextContent(ru.Billing.selectionUnavailable);
   await act(async () => resolveList(json({ purchases: [{ ...first, state: "created" }], next_cursor: null })));
   expect(screen.queryByRole("article")).not.toBeInTheDocument();
   expect(screen.getByText(ru.Account.products.empty)).toBeVisible();
   expect(screen.getByRole("button", { name: ru.Billing.open })).toBeDisabled();
+  expect(bootstrap).not.toHaveBeenCalled();
+});
+
+it.each(["deep link", "poll", "recovery"] as const)("reads the exact purchase again after a mixed release from the %s", async (source) => {
+  const pending = { ...first, state: source === "recovery" ? "manual_review" : "preparing" } as const;
+  const reread = Promise.withResolvers<Response>();
+  const deepLink = source === "deep link";
+  if (deepLink) requestPaymentOpening(first.purchase_intent_id, purchaseUser.user_id);
+  list.mockResolvedValueOnce(json({ purchases: [pending], next_cursor: null }));
+  const mixed = json({ ...savedPurchase, state: deepLink ? "linked" : pending.state, scope_held: false });
+  if (source === "recovery") advance.mockResolvedValueOnce(mixed);
+  else status.mockResolvedValueOnce(mixed);
+  status.mockReturnValueOnce(reread.promise);
+
+  renderCabinet(deepLink ? first.purchase_intent_id : undefined);
+  const billing = within(screen.getByRole("region", { name: ru.Billing.title }));
+  if (source === "recovery") fireEvent.click(await billing.findByRole("button", { name: ru.Purchase.recover }));
+  const statusReads = source === "recovery" ? 1 : 2;
+  await waitFor(() => expect(status).toHaveBeenCalledTimes(statusReads), { timeout: 4_000 });
+  expect(screen.queryByRole("article")).not.toBeInTheDocument();
+  expect(billing.queryByRole("alert")).not.toBeInTheDocument();
+  expect(billing.getByRole("button", { name: ru.Billing.open })).toBeDisabled();
+  expect(bootstrap).not.toHaveBeenCalled();
+
+  await act(async () => reread.resolve(json({ ...savedPurchase, state: "failed_before_external_effect", scope_held: false })));
+  expect(await billing.findByText(ru.Purchase.states.failed_before_external_effect)).toBeVisible();
+  expect(billing.getByRole("link", { name: ru.Account.products.detailAction })).toHaveAttribute("href", "/ru/products/proposal_ai");
+  expect(billing.queryByRole("alert")).not.toBeInTheDocument();
+  const paths = fetcher.mock.calls.map(([url]) => new URL(String(url)).pathname)
+    .filter((path) => path.startsWith("/api/purchase-intents/") && !path.endsWith("/advance"));
+  expect(paths).toEqual(Array(statusReads).fill(`/api/purchase-intents/${first.purchase_intent_id}`));
+  expect(bootstrap).not.toHaveBeenCalled();
+  expect(mount).not.toHaveBeenCalled();
+});
+
+it("keeps a released purchase out of the selector when the exact reread fails", async () => {
+  const precedingList = { ...first, state: "preparing" as const };
+  list.mockResolvedValueOnce(json({ purchases: [precedingList, second], next_cursor: null }));
+  status.mockResolvedValueOnce(json({ ...savedPurchase, state: "preparing", scope_held: false }))
+    .mockResolvedValueOnce(json({ detail: { code: "unavailable" } }, 503));
+
+  renderCabinet(first.purchase_intent_id);
+  const billing = within(screen.getByRole("region", { name: ru.Billing.title }));
+  await billing.findByRole("alert");
+  expect(status).toHaveBeenCalledTimes(2);
+  fireEvent.change(selector(), { target: { value: second.purchase_intent_id } });
+
+  expect(selector()).toHaveValue(second.purchase_intent_id);
+  expect(within(selector()).getAllByRole("option").map((option) => option.getAttribute("value")))
+    .toEqual(["", second.purchase_intent_id]);
   expect(bootstrap).not.toHaveBeenCalled();
 });
 

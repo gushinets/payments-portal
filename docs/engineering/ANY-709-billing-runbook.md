@@ -616,9 +616,13 @@ Before closing ingress or stopping workers, verify that the target for
      `recover` can recheck up to 20 distinct subscription IDs from the terminal
      audit and late-case history combined. With more than 20, it returns
      `purchase_inventory_incomplete` before any subscription GET. Let
-     `customer_inventory` handle further rechecks in that case. A GET that
-     verifies this subscription is `ENDED` on the original agreement for the
-     original customer clears pending observations accepted before it began.
+     `customer_inventory` handle further rechecks in that case. If LBX times
+     out on an exact subscription GET while the scan budget remains, `recover`
+     exits with `purchase_inventory_incomplete` and lists the incomplete checks
+     in `detail.incomplete_subscription_ids`. Any cases recorded during the run
+     stay saved. A GET that verifies this subscription is `ENDED` on the original
+     agreement for the original customer clears pending observations accepted
+     before it began.
    - A new subscription first listed on a retired agreement in the repeat LIST
      also qualifies for a bounded exact GET. If the relationship is still
      unproven, the affected product's inventory can be incomplete with no open

@@ -18,6 +18,7 @@ from app.domains.billing.first_activation import (
 from app.domains.billing.paid_policy import MeteringPolicy
 from app.domains.billing.customers import lock_user
 from app.domains.billing.customer_scope import connection_account
+from app.domains.billing.subscription_work_repair import repair_selected_subscriptions
 from app.domains.billing.work_contracts import WorkClaim, WorkLane
 from app.domains.billing.paid_deadlines import effective_deadline, schedule_deadline, trust_expiry_payload
 from app.domains.billing.paid_access import commit_paid_state
@@ -110,7 +111,7 @@ def hint_widget_reconciliation(db: Session, subscription: ExternalSubscription, 
 
 
 def enroll_batch(factory: SessionFactory, configuration: Settings) -> int:
-    """Committed missing set is the progress marker; no offset/cursor or HTTP."""
+    """Repair a bounded batch of missing subscription jobs."""
     if configuration.lbx_configuration_error is not None:
         return 0
     with factory() as db:
@@ -122,18 +123,25 @@ def enroll_batch(factory: SessionFactory, configuration: Settings) -> int:
             configuration.instance_region,
             configuration.billing_worker_scan_batch_size,
         )
-        for sub in subscriptions:
-            enroll_subscription(db, sub)
+    enrolled = repair_selected_subscriptions(factory, subscriptions, enroll_subscription)
+    return max(enrolled, _repair_trust_deadlines(factory, configuration))
+
+
+def _repair_trust_deadlines(factory: SessionFactory, configuration: Settings) -> int:
+    with factory() as db:
         deadlines = queries.missing_deadlines(
             db,
             configuration.instance_tenant_id,
             configuration.instance_region,
             configuration.billing_worker_scan_batch_size,
         )
-        for sub in deadlines:
-            schedule_deadline(db, sub)
-        db.commit()
-        return max(len(subscriptions), len(deadlines))
+    return repair_selected_subscriptions(factory, deadlines, _schedule_missing_trust_deadline)
+
+
+def _schedule_missing_trust_deadline(db: Session, sub: ExternalSubscription) -> None:
+    # Foreground reconciliation may have scheduled a paid deadline after selection.
+    if queries.by_key(db, BillingWorkKind.SUBSCRIPTION_TRUST_EXPIRY, key(sub)) is None:
+        schedule_deadline(db, sub)
 
 
 def repair_paid_deadlines(factory: SessionFactory, configuration: Settings) -> int:
@@ -167,17 +175,7 @@ def repair_paid_deadlines(factory: SessionFactory, configuration: Settings) -> i
             if error.code != "billing_busy":
                 raise
     # Retain Step 8 source-trust evidence repair even for non-paid projections.
-    with factory() as db:
-        deadlines = queries.missing_deadlines(
-            db,
-            configuration.instance_tenant_id,
-            configuration.instance_region,
-            configuration.billing_worker_scan_batch_size,
-        )
-        for sub in deadlines:
-            schedule_deadline(db, sub)
-        db.commit()
-    return max(repaired, len(deadlines))
+    return max(repaired, _repair_trust_deadlines(factory, configuration))
 
 
 def ensure_sweep(factory: SessionFactory, configuration: Settings) -> None:

@@ -205,6 +205,8 @@ def retain_original_point(
             if point.kind == Kind.SUBSCRIPTION:
                 agreement = next(item for item in operations.values() if item.operation_kind == Kind.AGREEMENT)
                 bound_agreement_at = _check_unbound_subscription(purchase, expected, op, agreement)
+            elif op.operation_state == expected.state == State.PROVEN_NOT_SENT:
+                frozen_financial_request(op, purchase)
             else:
                 pending_financial_request(op, purchase)
         elif point.provider_object_id != expected.bound_id:

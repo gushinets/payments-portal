@@ -201,6 +201,53 @@ def add_waiting_subscription(transport: PurchaseTransport, agreement_id: str) ->
     transport.subscriptions.append(point)
 
 
+@pytest.mark.parametrize("terms_changed", [False, True], ids=["same-terms", "changed-terms"])
+async def test_resolution_keeps_hold_after_open_agreement_is_found_on_no_send_retry(
+    background_scenario: tuple, postgres_session_factory: sessionmaker[Session], terms_changed: bool
+) -> None:
+    transport, sources, purchase = background_scenario
+    factory, config = postgres_session_factory, step1_settings()
+    purchase = never_sent_after_attempt(factory, purchase)
+    agreement, subscription = purchase.operations
+    assert (agreement.state, subscription.state) == (State.PROVEN_NOT_SENT, State.PENDING)
+    assert agreement.agreement_create_date is not None
+    command = NewAgreement(
+        user_id=345, organization_id=21, agreement_number=agreement.key, create_date=agreement.agreement_create_date
+    )
+    transport.agreements.append({**command.request_document(), "agreement_id": 456})
+    transport.requests.clear()
+
+    with pytest.raises(PurchaseInventoryIncomplete):
+        await advance_purchase(sources, config, factory=factory, token=TOKEN, purchase_id=purchase.id)
+
+    saved = service.read_purchase(factory, purchase.user_id, purchase.id)
+    assert saved.held and saved.operations[0].bound_id is None
+    point_history = saved.operations[0].point_history
+    assert point_history is not None
+    assert (point_history.latest.provider_object_id, point_history.latest.fact) == (
+        "456",
+        FinancialPointFact.AGREEMENT_OPEN,
+    )
+    if terms_changed:
+        transport.change_price()
+        saved = await advance_purchase(sources, config, factory=factory, token=TOKEN, purchase_id=purchase.id)
+        assert saved.held and saved.state == Intent.MANUAL_REVIEW
+        assert saved.reason == "purchase_terms_changed_after_preparation"
+        assert saved.operations[0].point_history == point_history
+
+    assert transport.creates("/agreements") == transport.creates("/subscriptions") == 0
+    request = request_for(factory, saved, transport, agreement=False, sub=False)
+    with pytest.raises(PurchaseRefused, match="purchase_resolution_not_sent_unproven"):
+        purchase_resolution.resolve_purchase(factory, config, request, PRINCIPAL)
+    assert service.read_purchase(factory, purchase.user_id, purchase.id).held
+    if terms_changed:
+        transport.agreements[0]["close_date"] = read_source_time(factory).date().isoformat()
+        terminal = request_for(factory, saved, transport, agreement=True, sub=False)
+        result = purchase_resolution.resolve_purchase(factory, config, terminal, PRINCIPAL)
+        assert result.state == Intent.RESOLVED_EXTERNAL_TERMINAL
+        assert not service.read_purchase(factory, purchase.user_id, purchase.id).held
+
+
 async def test_conflicting_receipt_after_get_preserves_point_and_blocks_binding_and_resolution(
     background_scenario: tuple,
     postgres_session_factory: sessionmaker[Session],
@@ -259,7 +306,15 @@ async def test_conflicting_receipt_after_get_preserves_point_and_blocks_binding_
 
 @pytest.mark.parametrize(
     "scenario",
-    ["agreement", "customer", "scheduled_termination", "other_ended_subscription", "tariff_changes_after_list", "none"],
+    [
+        "agreement",
+        "customer",
+        "different_agreement_body_id",
+        "scheduled_termination",
+        "other_ended_subscription",
+        "tariff_changes_after_list",
+        "none",
+    ],
 )
 async def test_resolution_checks_subscription_point_after_proven_not_sent(
     migrated_database: Engine,
@@ -273,6 +328,7 @@ async def test_resolution_checks_subscription_point_after_proven_not_sent(
     monkeypatch.setattr(purchases, "current_billing_date", lambda: billing_date - timedelta(days=7))
     attempts = 0
     listed_tariff = None
+    returned_agreement_ids = []
 
     def respond(request: httpx.Request) -> httpx.Response:
         nonlocal attempts, listed_tariff
@@ -291,7 +347,17 @@ async def test_resolution_checks_subscription_point_after_proven_not_sent(
                     point.update(tariff_id=701)
                     point["services"][0]["tariff_service_id"] = 1001
                     return response
-        return transport.respond(request)
+        response = transport.respond(request)
+        if (
+            scenario == "different_agreement_body_id"
+            and transport.subscriptions
+            and request.method == "GET"
+            and request.url.path.endswith("/agreements/456")
+        ):
+            point = response.json()["response"]
+            returned_agreement_ids.append(9123)
+            return transport.response({**point, "agreement_id": 9123})
+        return response
 
     async with source_resources(
         config, kernel_transport=httpx.MockTransport(transport.kernel), lbx_transport=httpx.MockTransport(respond)
@@ -331,10 +397,12 @@ async def test_resolution_checks_subscription_point_after_proven_not_sent(
                 assert listed_tariff == 702 and transport.subscriptions[0]["tariff_id"] == 701
             if scenario == "other_ended_subscription":
                 assert any(req.url.path.endswith("/subscriptions/568") for req in transport.requests)
+            if scenario == "different_agreement_body_id":
+                assert returned_agreement_ids == [9123]
 
     # Collect fresh terminal evidence for the agreement after the Portal readers have drained.
     transport.agreements[0]["close_date"] = billing_date.isoformat()
-    if transport.subscriptions:
+    if transport.subscriptions and scenario != "different_agreement_body_id":
         transport.subscriptions[0]["state"] = 3
     request = request_for(factory, purchase, transport, agreement=True, sub=False)
     if scenario == "none":
@@ -345,6 +413,9 @@ async def test_resolution_checks_subscription_point_after_proven_not_sent(
         before = service.read_purchase(factory, purchase.user_id, purchase.id)
         with pytest.raises(PurchaseRefused, match="purchase_resolution_not_sent_unproven"):
             purchase_resolution.resolve_purchase(factory, config, request, PRINCIPAL)
+        if scenario == "different_agreement_body_id":
+            agreement_history = before.operations[0].point_history
+            assert agreement_history is not None and agreement_history.latest.provider_object_id == "456"
         retained = before.operations[1].point_history
         assert retained is not None
         assert retained.latest.provider_object_id == "567"
@@ -1293,6 +1364,7 @@ async def test_resolution_retires_only_owned_primary_and_replacement_gets_first_
         db.commit()
     assert not any(background_recovery._repair_operation(factory, config, op.id) for op in purchase.operations)
     work.enroll_batch(factory, config)
+    work.repair_paid_deadlines(factory, config)
     with factory() as db:
         assert all(
             sub.subscription_id != sub_id

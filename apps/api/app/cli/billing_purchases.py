@@ -31,6 +31,7 @@ from app.domains.billing.purchase_resolution_contracts import (
 )
 from app.domains.billing.operator_diagnostics import inspect_evidence, inspect_operation
 from app.domains.billing.access_invalidation import inspect_delivery
+from app.domains.purchases.contracts import HistoricalRecoveryIncomplete
 from app.infrastructure.sentry import Operation, report_exception
 
 
@@ -192,6 +193,10 @@ def main(argv: list[str] | None = None) -> int:
         code = "purchase_configuration_invalid"
     except SQLAlchemyError:
         code = "purchase_database_error"
+    except HistoricalRecoveryIncomplete as error:
+        detail = {"code": error.code, "incomplete_subscription_ids": error.subscription_ids}
+        print(json.dumps({"detail": detail}), file=sys.stderr)
+        return 1
     except AppError as error:
         code = error.code
     except Exception as error:
