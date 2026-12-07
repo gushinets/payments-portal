@@ -127,7 +127,10 @@ def _operation(db: Session, operation: ExternalCreateOperation, *, may_send: boo
             agreement_date = date.fromisoformat(operation.recovery_hint_document["request"]["create_date"])
         except (KeyError, TypeError, ValueError):
             raise PurchaseRefused("purchase_history_unproven", 409) from None
-    if operation.operation_kind == Kind.SUBSCRIPTION and operation.recovery_hint_schema_version == "financial-create:v1":
+    if (
+        operation.operation_kind == Kind.SUBSCRIPTION
+        and operation.recovery_hint_schema_version == "financial-create:v1"
+    ):
         request = operation.recovery_hint_document.get("request")
         if not isinstance(request, dict):
             raise PurchaseRefused("purchase_history_unproven", 409)

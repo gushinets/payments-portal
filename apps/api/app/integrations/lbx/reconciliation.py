@@ -238,7 +238,8 @@ def normalize_subscription(
         (),
         cycle=cycle if calendar_complete else None,
         access_end_at=normalize_access_end(calendar.get("subscription_end_date"))
-        if accepted.offer.one_time_amount is None else None,
+        if accepted.offer.one_time_amount is None
+        else None,
         existing_allowance_only=use is CalendarUse.EXISTING_ALLOWANCE_ONLY,
     )
 
@@ -403,9 +404,14 @@ async def prove_one_time_settlement(
     amount = accepted.offer.one_time_amount
     currency = configuration.lbx_currency_mapping
     if (
-        amount is None or currency is None or point is None or agreement is None
-        or proof.identity != IdentityProof.MATCH or proof.commercial != CommercialProof.MATCH
-        or configuration.lbx_provider_origin != ONE_TIME_TEST_ORIGIN or accepted.seller_id != ONE_TIME_TEST_SELLER
+        amount is None
+        or currency is None
+        or point is None
+        or agreement is None
+        or proof.identity != IdentityProof.MATCH
+        or proof.commercial != CommercialProof.MATCH
+        or configuration.lbx_provider_origin != ONE_TIME_TEST_ORIGIN
+        or accepted.seller_id != ONE_TIME_TEST_SELLER
         or agreement.agreement_id != int(subject.agreement_id)
         or point.subscription_id != int(subject.provider_subscription_id)
     ):
@@ -430,12 +436,16 @@ async def prove_one_time_settlement(
         != (point.subscription_id, point.subscription_instance_id, service.service_id)
         or (assignment.tariff_service_id, assignment.periodic_service, assignment.price, assignment.multiplicator)
         != (accepted.selection.tariff_service_id, 0, amount, accepted.selection.quantity)
-        or assigned_on is None or not since <= assigned_on <= today
+        or assigned_on is None
+        or not since <= assigned_on <= today
     ):
         raise LbxResponseInvalid()
     ledger = await client.one_time_ledger(
-        agreement_id=agreement.agreement_id, user_id=agreement.user_id, since=since,
-        through=today + timedelta(days=1), budget=budget,
+        agreement_id=agreement.agreement_id,
+        user_id=agreement.user_id,
+        since=since,
+        through=today + timedelta(days=1),
+        budget=budget,
     )
     again = await client.get_agreement(agreement_id=agreement.agreement_id, budget=budget)
     budget.check()
@@ -447,8 +457,12 @@ async def prove_one_time_settlement(
     if settlement.reversed:
         lifecycle = proof.lifecycle or (Lifecycle.ENDED if point.state == 3 else None)
         return replace(
-            proof, complete=lifecycle is not None, lifecycle=lifecycle, financial=Financial.BLOCKED,
-            one_time_settlement=settlement, reasons=proof.reasons + ("one_time_refunded",),
+            proof,
+            complete=lifecycle is not None,
+            lifecycle=lifecycle,
+            financial=Financial.BLOCKED,
+            one_time_settlement=settlement,
+            reasons=proof.reasons + ("one_time_refunded",),
         )
     ended_on = provider_payment_day(point.subscription_end_date) if point.subscription_end_date else None
     if (
@@ -457,7 +471,10 @@ async def prove_one_time_settlement(
         and (proof.lifecycle == Lifecycle.ACTIVE or (point.state == 3 and ended_on and ended_on <= today))
     ):
         return replace(
-            proof, complete=True, lifecycle=Lifecycle.ENDED if point.state == 3 else Lifecycle.ACTIVE,
-            financial=Financial.ALLOWED, one_time_settlement=settlement,
+            proof,
+            complete=True,
+            lifecycle=Lifecycle.ENDED if point.state == 3 else Lifecycle.ACTIVE,
+            financial=Financial.ALLOWED,
+            one_time_settlement=settlement,
         )
     return proof

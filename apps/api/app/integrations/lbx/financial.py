@@ -141,9 +141,14 @@ class NewSubscription(PrivateDto):
     def request_document(self) -> dict[str, Any]:
         if self.blank_starts_on is not None:
             return {
-                "agreement_id": self.agreement_id, "tariff_id": self.tariff_id, "period_id": self.period_id,
-                "outer_id": self.outer_id, "activate_by_balance": False, "activate_manually": False,
-                "demo_period_length": 0, "subscription_start_date": f"{self.blank_starts_on.isoformat()} 00:00:00",
+                "agreement_id": self.agreement_id,
+                "tariff_id": self.tariff_id,
+                "period_id": self.period_id,
+                "outer_id": self.outer_id,
+                "activate_by_balance": False,
+                "activate_manually": False,
+                "demo_period_length": 0,
+                "subscription_start_date": f"{self.blank_starts_on.isoformat()} 00:00:00",
                 "services": [],
             }
         return {

@@ -102,12 +102,17 @@ class AcceptedPurchase(BaseModel):
     def verify_technical_meaning(self) -> AcceptedPurchase:
         terms = self.technical_terms
         one_time = self.selection.offer_kind == OfferKind.ONE_TIME
-        if one_time != (self.offer.one_time_amount is not None) or (
-            terms is not None and terms.offer.is_one_time != one_time
-        ) or (
-            one_time and (
-                terms is None or terms.offer.quantity <= 0 or self.offer.one_time_amount is None
-                or self.offer.one_time_amount <= 0
+        if (
+            one_time != (self.offer.one_time_amount is not None)
+            or (terms is not None and terms.offer.is_one_time != one_time)
+            or (
+                one_time
+                and (
+                    terms is None
+                    or terms.offer.quantity <= 0
+                    or self.offer.one_time_amount is None
+                    or self.offer.one_time_amount <= 0
+                )
             )
         ):
             raise ValueError("inconsistent accepted offer kind")

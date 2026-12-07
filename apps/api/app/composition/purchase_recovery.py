@@ -130,7 +130,9 @@ async def find_financial(
     if not ids:
         return None
     point = await timely_point(lambda: client.get_subscription(subscription_id=ids[0], budget=budget), budget)
-    if purchase.accepted.offer.one_time_amount is not None and (not rows or point.outer_id not in {None, operation.key}):
+    if purchase.accepted.offer.one_time_amount is not None and (
+        not rows or point.outer_id not in {None, operation.key}
+    ):
         raise LbxScopeMismatch()
     if operation.state in {State.PENDING, State.PROVEN_NOT_SENT}:
         prove_effective_terms(
@@ -193,10 +195,7 @@ async def recover_one(
             )
             if proof.identity == IdentityProof.CONFLICT or proof.commercial == CommercialProof.MISMATCH:
                 raise LbxScopeMismatch()
-            if (
-                proof.identity != IdentityProof.MATCH
-                or proof.commercial != CommercialProof.MATCH
-            ):
+            if proof.identity != IdentityProof.MATCH or proof.commercial != CommercialProof.MATCH:
                 raise LbxResponseInvalid()
             reads = ("customer", "agreement", "subscription", "tariff_policy")
             if purchase.accepted.offer.one_time_amount is not None:

@@ -23,6 +23,7 @@ from app.integrations.lbx.one_time import (
 
 class OneTimeLbxRequests:
     if TYPE_CHECKING:
+
         async def _read[T](
             self, path: str, model: type[LbxEnvelope[T]], *, budget: PreflightBudget, body: dict[str, Any] | None = None
         ) -> T: ...
@@ -54,7 +55,10 @@ class OneTimeLbxRequests:
     async def one_time_assignments(self, agreement_id: int, *, budget: PreflightBudget) -> list[AssignedService]:
         require_provider_identity(agreement_id)
         rows = await self._read(
-            "/one_time_services/", LbxEnvelope[list[AssignedService]], budget=budget, body={"agreement_id": agreement_id}
+            "/one_time_services/",
+            LbxEnvelope[list[AssignedService]],
+            budget=budget,
+            body={"agreement_id": agreement_id},
         )
         if len(rows) >= MAX_FINANCIAL_INVENTORY_ROWS or any(row.agreement_id != agreement_id for row in rows):
             raise LbxResponseInvalid()
@@ -68,30 +72,50 @@ class OneTimeLbxRequests:
         scope = {"agreement_id": agreement_id, "user_id": user_id}
         lo, hi = since.isoformat(), through.isoformat()
         payments = await self._read(
-            "/payments", LbxEnvelope[list[WidgetPayment]], budget=budget, body=scope | {
-                "pay_date_from": lo, "pay_date_to": hi,
+            "/payments",
+            LbxEnvelope[list[WidgetPayment]],
+            budget=budget,
+            body=scope
+            | {
+                "pay_date_from": lo,
+                "pay_date_to": hi,
             },
         )
         prepayments = await self._read(
             "/prepayments", LbxEnvelope[list[Prepayment]], budget=budget, body={"agreement_id": agreement_id}
         )
         charges = await self._read(
-            "/charges", LbxEnvelope[list[Charge]], budget=budget, body={
-                "agreement_id": agreement_id, "period_from": lo + " 00:00:00", "period_to": hi + " 23:59:59",
-                "charges_type": 0, "show_zero_charges": True,
+            "/charges",
+            LbxEnvelope[list[Charge]],
+            budget=budget,
+            body={
+                "agreement_id": agreement_id,
+                "period_from": lo + " 00:00:00",
+                "period_to": hi + " 23:59:59",
+                "charges_type": 0,
+                "show_zero_charges": True,
             },
         )
         movements = await self._read(
-            "/balance_changes", LbxEnvelope[list[Movement]], budget=budget, body=scope | {
-                "start_date": lo, "end_date": hi,
+            "/balance_changes",
+            LbxEnvelope[list[Movement]],
+            budget=budget,
+            body=scope
+            | {
+                "start_date": lo,
+                "end_date": hi,
             },
         )
         methods = await self._read("/payment_methods", LbxEnvelope[list[PaymentMethod]], budget=budget, body=scope)
-        if any(len(rows) >= MAX_FINANCIAL_INVENTORY_ROWS for rows in (payments, prepayments, charges, movements, methods)):
+        if any(
+            len(rows) >= MAX_FINANCIAL_INVENTORY_ROWS for rows in (payments, prepayments, charges, movements, methods)
+        ):
             raise LbxResponseInvalid()
         return OneTimeLedger(payments, prepayments, charges, movements, methods)
 
-    async def subscription_instances(self, subscription_id: int, *, budget: PreflightBudget) -> list[SubscriptionInstance]:
+    async def subscription_instances(
+        self, subscription_id: int, *, budget: PreflightBudget
+    ) -> list[SubscriptionInstance]:
         require_provider_identity(subscription_id)
         rows = await self._read(
             f"/subscriptions/{subscription_id}/history", LbxEnvelope[list[SubscriptionInstance]], budget=budget

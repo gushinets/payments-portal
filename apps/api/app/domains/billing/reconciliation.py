@@ -59,6 +59,7 @@ from app.models import (
 SOURCE_TRUST = timedelta(hours=6)
 APPLY_SAFETY_SECONDS = 30
 
+
 def read_source_time(factory: SessionFactory) -> datetime:
     """Bracket source I/O with database time; close the session before HTTP."""
     with factory() as db:
@@ -278,7 +279,9 @@ def apply_reconciliation(
                 raise BillingRefused("billing_work_stale", 409)
             else:
                 inventory_attempt = InventoryAttempt.from_claim(queue_row, work_claim, subject.fence)
-        latest = db.get(BillingStateObservation, current.latest_observation_id) if current.latest_observation_id else None
+        latest = (
+            db.get(BillingStateObservation, current.latest_observation_id) if current.latest_observation_id else None
+        )
         if latest is not None and as_utc(latest.observed_at) > proof.read_started_at:
             raise BillingRefused("subscription_reconciliation_stale", 409)
         if purchase.accepted.offer.one_time_amount is not None:

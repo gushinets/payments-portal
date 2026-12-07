@@ -40,8 +40,10 @@ def require_one_time_claim(
     db: Session, row: PurchaseIntent, purchase: Purchase, expected: FinancialOperation, claim: WorkClaim | None
 ) -> None:
     if (
-        claim is None or claim.kind != BillingWorkKind.ONE_TIME_PURCHASE
-        or claim.reference != str(expected.id) or expected.kind != Kind.SUBSCRIPTION
+        claim is None
+        or claim.kind != BillingWorkKind.ONE_TIME_PURCHASE
+        or claim.reference != str(expected.id)
+        or expected.kind != Kind.SUBSCRIPTION
         or purchase.accepted.offer.one_time_amount is None
     ):
         raise PurchaseRefused("purchase_not_prepared", 409)
@@ -86,10 +88,12 @@ def record_first_binding(
         if accepted(row).offer.one_time_amount is not None:
             job = db.get(BillingWorkItem, op.create_operation_id)
             if (
-                job is None or job.work_kind != BillingWorkKind.ONE_TIME_PURCHASE
+                job is None
+                or job.work_kind != BillingWorkKind.ONE_TIME_PURCHASE
                 or job.payload_schema_version != ONE_TIME_WORK_SCHEMA
                 or "assignment" not in job.payload_document
-                or original is None or original.one_time_settlement is None
+                or original is None
+                or original.one_time_settlement is None
             ):
                 raise PurchaseRefused("purchase_history_unproven", 409)
         if (

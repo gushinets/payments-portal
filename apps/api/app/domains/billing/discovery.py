@@ -241,7 +241,9 @@ def select_primaries(
                 or sub.financial_access_status != Financial.ALLOWED
                 or (
                     sub.lifecycle_status != Lifecycle.ACTIVE
-                    and not (sub.lifecycle_status == Lifecycle.ENDED and purchase.accepted.offer.one_time_amount is not None)
+                    and not (
+                        sub.lifecycle_status == Lifecycle.ENDED and purchase.accepted.offer.one_time_amount is not None
+                    )
                 )
                 or billing_reconciliation.open_reviews(db, sub.subscription_id)
                 or as_utc(sub.projection_valid_until) <= now
