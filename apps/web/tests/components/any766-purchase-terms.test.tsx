@@ -1,4 +1,4 @@
-import { cleanup, fireEvent, screen, within } from "@testing-library/react";
+import { act, cleanup, fireEvent, screen, within } from "@testing-library/react";
 import { afterEach, expect, it, vi } from "vitest";
 import { NextIntlClientProvider } from "next-intl";
 import { ProductBilling } from "@/features/billing/ProductBilling";
@@ -74,6 +74,50 @@ it("opens checkout from an agreement prepared for an unpaid one-time purchase", 
     "href", `/ru/account?purchase=${prepared.purchase_intent_id}#billing`,
   );
   expect(screen.queryByRole("button", { name: ru.Purchase.continue })).not.toBeInTheDocument();
+});
+
+it("updates the one-time purchase page when the queued recovery finishes", async () => {
+  window.localStorage.setItem(sessionStorageKey, "synthetic-session");
+  const review = {
+    ...savedPurchase, state: "manual_review", reason: "purchase_outcome_unknown", one_time_payment_ready: false,
+    accepted: { ...purchaseReview, terms: { ...purchaseReview.terms, one_time_amount: "10.00" } },
+  };
+  const pending = { ...review, reason: "purchase_pending" };
+  const linked = { ...review, state: "linked", reason: null };
+  let advances = 0;
+  let statusReads = 0;
+  let assigned = false;
+  vi.stubGlobal("fetch", vi.fn<typeof fetch>(async (input) => {
+    const path = new URL(String(input)).pathname;
+    if (path.endsWith("/current")) return Response.json({ purchase: review });
+    if (path.endsWith("/advance")) {
+      advances++;
+      return Response.json(pending);
+    }
+    if (path.endsWith(review.purchase_intent_id)) {
+      statusReads++;
+      return Response.json(assigned ? linked : pending);
+    }
+    throw new Error(`Unexpected test request ${path}`);
+  }));
+  renderWithIntl(<ProductBilling productId="proposal_ai" offerAvailable user={purchaseUser} />, { locale: "ru", messages: ru });
+  const recover = await screen.findByRole("button", { name: ru.Purchase.recover });
+  vi.useFakeTimers();
+  await act(async () => { fireEvent.click(recover); });
+  expect(advances).toBe(1);
+
+  await act(async () => { await vi.advanceTimersByTimeAsync(3_000); });
+  expect(statusReads).toBe(1);
+  expect(screen.getByRole("status")).toHaveTextContent(ru.Purchase.states.awaiting_external_result);
+  expect(screen.queryByRole("button", { name: ru.Purchase.recover })).not.toBeInTheDocument();
+
+  await act(async () => { await vi.advanceTimersByTimeAsync(5 * 60_000); });
+  assigned = true;
+  await act(async () => { await vi.advanceTimersByTimeAsync(60_000); });
+  expect(screen.getByRole("heading", { name: ru.Purchase.oneTimePackage })).toBeVisible();
+  const completedReads = statusReads;
+  await act(async () => { await vi.advanceTimersByTimeAsync(60_000); });
+  expect(statusReads).toBe(completedReads);
 });
 
 it("updates selected quantity before a new consent while retaining the original review object", () => {

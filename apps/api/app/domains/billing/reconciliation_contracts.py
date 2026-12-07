@@ -4,8 +4,10 @@ from collections.abc import Callable
 from dataclasses import asdict, dataclass
 from datetime import date, datetime
 from enum import StrEnum
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Annotated
 from uuid import UUID
+
+from pydantic import AfterValidator, ConfigDict, Field, StrictBool, StrictStr, with_config
 
 from app.domains.billing.contracts import BillingRefused, CustomerOpen
 from app.domains.billing.financial_point import FinancialPoint
@@ -40,13 +42,20 @@ class IdentityProof(StrEnum):
     INCOMPLETE = "incomplete"
 
 
+def _iso_payment_day(value: str) -> str:
+    if date.fromisoformat(value).isoformat() != value:
+        raise ValueError("expected canonical payment date")
+    return value
+
+
+@with_config(ConfigDict(extra="forbid"))
 @dataclass(frozen=True)
 class OneTimeSettlement:
-    payment_id: int
-    charge_id: int
-    service_id: int
-    paid_on: str
-    reversed: bool
+    payment_id: Annotated[int, Field(strict=True, gt=0)]
+    charge_id: Annotated[int, Field(strict=True, gt=0)]
+    service_id: Annotated[int, Field(strict=True, gt=0)]
+    paid_on: Annotated[StrictStr, AfterValidator(_iso_payment_day)]
+    reversed: StrictBool
 
 
 class SubscriptionLifecycleReason(StrEnum):
@@ -67,6 +76,7 @@ class SubscriptionCandidateSubject:
     agreement_id: str
     agreement_key: str
     provider_subscription_id: str
+    subscription_key: str | None = None
 
 
 @dataclass(frozen=True)

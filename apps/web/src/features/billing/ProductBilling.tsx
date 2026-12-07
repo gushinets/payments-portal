@@ -101,6 +101,8 @@ function PurchasePanel({ productId, offerAvailable, user, headingLevel }: { prod
   const ReviewHeading = headingLevel === 2 ? "h3" : "h5";
   const purchase = state.kind === "purchase" ? state.purchase : null;
   const linked = purchase?.scope_held && purchase.state === "linked";
+  const needsRecovery = purchase?.state === "manual_review";
+  const recoveryPending = needsRecovery && purchaseNeedsStatus(purchase);
   const oneTime = purchase?.accepted.terms.one_time_amount != null;
   const payable = purchase?.scope_held && purchaseCanPay(purchase);
   const released = purchase !== null && purchaseReleased(purchase);
@@ -126,13 +128,13 @@ function PurchasePanel({ productId, offerAvailable, user, headingLevel }: { prod
     else if (released) (offerAvailable ? buyButton.current : refreshButton.current)?.focus();
     else if (readRefused) refreshButton.current?.focus();
     else if (state.kind === "purchase") (resumeButton.current ?? refreshButton.current)?.focus();
-  }, [payable, offerAvailable, readRefused, released, state.kind]);
+  }, [payable, offerAvailable, readRefused, released, recoveryPending, state.kind]);
 
   function showPurchase(saved: PurchaseIntentResponse) {
     const focused = document.activeElement;
     const resumeFocused = focused === resumeButton.current;
     focusAfterStatus.current = reviewPanel.current?.contains(focused) ||
-      (resumeFocused && purchaseReleased(saved)) ||
+      (resumeFocused && (purchaseReleased(saved) || (saved.state === "manual_review" && purchaseNeedsStatus(saved)))) ||
       (saved.scope_held && purchaseCanPay(saved) && (resumeFocused || focused === refreshButton.current));
     setState({ kind: "purchase", purchase: saved });
   }
@@ -326,11 +328,11 @@ function PurchasePanel({ productId, offerAvailable, user, headingLevel }: { prod
   }
 
   const resumable = purchase && purchase.scope_held && !linked && !payable;
-  const needsRecovery = purchase?.state === "manual_review";
   return <section className={linked ? "purchase-panel purchase-complete" : "purchase-panel"} aria-label={t("title")}>
     {!linked && <Heading>{t("title")}</Heading>}
     <div role="status">
-      {linked ? <Heading>{t(oneTime ? "oneTimePackage" : "states.linked")}</Heading> : purchase && !payable && <p>{t(`states.${purchase.state}`)}</p>}
+      {linked ? <Heading>{t(oneTime ? "oneTimePackage" : "states.linked")}</Heading> : purchase && !payable &&
+        <p>{t(recoveryPending ? "states.awaiting_external_result" : `states.${purchase.state}`)}</p>}
     </div>
     {linked ? <>
       {oneTime ? <p className="card-copy">{t("oneTimeInAccount")}</p> : <>
@@ -376,12 +378,12 @@ function PurchasePanel({ productId, offerAvailable, user, headingLevel }: { prod
       {!linked && <>
         {payable && <Link ref={paymentLink} className="btn-primary" href={`/account?purchase=${encodeURIComponent(purchase.purchase_intent_id)}#billing`}
           onNavigate={() => requestPaymentOpening(purchase.purchase_intent_id, user.user_id)}>{b("pay")}</Link>}
-        {purchase.reason && !payable && <p>{t(purchase.reason === "terms_changed" ? "termsChanged" : purchase.reason === "purchase_pending" ? "pending" : "reviewRequired")}</p>}
+        {purchase.reason && !payable && !recoveryPending && <p>{t(purchase.reason === "terms_changed" ? "termsChanged" : purchase.reason === "purchase_pending" ? "pending" : "reviewRequired")}</p>}
         <p className="catalog-product-id">{t("reference", { id: purchase.purchase_intent_id })}</p>
       </>}
       <details><summary>{t("acceptedTerms")}</summary><PurchaseTerms review={purchase.accepted} /></details>
       {!linked && <>
-        {resumable && !readRefused &&
+        {resumable && !readRefused && !recoveryPending &&
           <button ref={resumeButton} className="btn-primary" type="button" aria-disabled={working}
             onClick={() => void run((token, id, current) => prepare(token, purchase, id, current), pendingAdvanceFailure)}>{t(needsRecovery ? "recover" : "continue")}</button>}
         {!released && !payable && <p>{t("awaitingVerification")}</p>}

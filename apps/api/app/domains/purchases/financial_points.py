@@ -29,6 +29,7 @@ from app.infrastructure.queries.billing_customers import BillingRowLockBusy, cus
 from app.infrastructure.queries import billing_reconciliation
 from app.models import (
     BillingWorkKind,
+    BillingWorkState,
     ExternalBillingCustomer,
     ExternalBillingCustomerBindingState as Binding,
     ExternalCreateOperation,
@@ -243,7 +244,13 @@ def retain_locked_point(
     return retained
 
 
-def proven_not_sent(factory: SessionFactory, purchase: Purchase, expected: FinancialOperation) -> None:
+def proven_not_sent(
+    factory: SessionFactory,
+    purchase: Purchase,
+    expected: FinancialOperation,
+    *,
+    one_time_claim: WorkClaim | None = None,
+) -> None:
     """Only a completed typed no-send result, never a GET or expiry, permits resume."""
     with factory() as db:
         row = service._locked(db, purchase)
@@ -265,13 +272,27 @@ def proven_not_sent(factory: SessionFactory, purchase: Purchase, expected: Finan
             return
         op.operation_state = State.PROVEN_NOT_SENT
         op.send_fence = uuid4()
-        work.work_state = "done"
+        work.work_state = BillingWorkState.DONE
         work.payload_document = {
             **work.payload_document,
             "last_failure": {"code": "lbx_create_not_sent", "reason": "network"},
         }
         row.state = IntentState.PREPARING
         row.state_updated_at = utc_now()
+        if one_time_claim is not None:
+            from app.domains.billing.contracts import BillingRefused
+            from app.domains.billing.work import finish
+            from app.domains.purchases.preparation import require_one_time_claim
+
+            try:
+                job = require_one_time_claim(db, row, purchase, expected, one_time_claim)
+            except BillingRefused as error:
+                if error.code != "billing_work_stale":
+                    raise
+                # The financial fence still proves no send. Only the current
+                # owner may finish the provisioning lease.
+            else:
+                finish(db, job, one_time_claim, due=billing_reconciliation.database_now(db))
         db.commit()
 
 

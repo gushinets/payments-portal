@@ -23,7 +23,7 @@ from app.domains.catalog.link_publication import (
     query_product_link,
 )
 from app.domains.catalog.product_link import OfferKind, ProductLinkRequest
-from app.domains.catalog.technical_offer import TechnicalOffer
+from app.domains.catalog.technical_offer import TechnicalOffer, TechnicalQuantityMode
 from app.domains.catalog.publication import StoredMapping
 from app.infrastructure.operator_preflight import operator_preflight_lock
 
@@ -132,7 +132,11 @@ def execute(arguments: argparse.Namespace, configuration: Settings) -> str:
         metric_key=arguments.metric_key,
         unit=arguments.unit,
         quantity=arguments.allowance_quantity,
-        quantity_mode="fixed_per_purchase" if selection.offer_kind == OfferKind.ONE_TIME else "fixed_per_cycle",
+        quantity_mode=(
+            TechnicalQuantityMode.FIXED_PER_PURCHASE
+            if selection.offer_kind == OfferKind.ONE_TIME
+            else TechnicalQuantityMode.FIXED_PER_CYCLE
+        ),
     )
     with operator_preflight_lock(configuration.mapping_operator_lock_file):
         with asyncio.Runner() as runner:

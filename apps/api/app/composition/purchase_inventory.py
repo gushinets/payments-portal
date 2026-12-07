@@ -292,10 +292,32 @@ async def collect_inventory(
             # UNKNOWN candidate, even when LBX now places it on this agreement.
             if candidate is not None and known is None and owner is not None:
                 operation = next(op for op in owner.operations if op.kind == Kind.SUBSCRIPTION)
+                one_time = owner.accepted.offer.one_time_amount is not None
+                reuses_original = (
+                    reuse is not None
+                    and owner.id == reuse.purchase.id
+                    and str(candidate.subscription_id) == reuse.provider_id
+                )
+                if (
+                    one_time
+                    and operation.bound_id is None
+                    and not reuses_original
+                    and (
+                        operation.state == State.MANUAL_REVIEW
+                        or (operation.deadline is not None and operation.deadline <= started)
+                    )
+                ):
+                    # Explicit recovery supplies its own proof through reuse.
+                    complete = False
+                    continue
                 if counts[candidate.agreement_id] == 1 and operation.bound_id is None:
-                    if reuse is not None and owner.id == reuse.purchase.id and provider_id == reuse.provider_id:
+                    if reuse is not None and reuses_original:
                         proof = reuse.proof
                     elif operation.state in {State.POSSIBLE_SEND, State.UNKNOWN, State.MANUAL_REVIEW}:
+                        if one_time and candidate.outer_id != operation.key:
+                            conflicts.add(owner.id)
+                            complete = False
+                            continue
                         try:
                             proof = await read_inventory_original(
                                 client,

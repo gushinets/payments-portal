@@ -28,22 +28,18 @@ from app.domains.purchases.contracts import (
 )
 from app.domains.purchases.financial_points import (
     FINANCIAL_HINT_SCHEMA,
-    lock_original_customer,
     pending_financial_request,
     proven_not_sent as proven_not_sent,
     record_receipt as record_receipt,
 )
 from app.domains.billing.purchase_resolution_audit import require_available_object
-from app.domains.purchases.preparation import record_first_binding, record_preparation_incident, require_one_time_claim
+from app.domains.purchases.preparation import record_first_binding, record_preparation_incident, require_one_time_claim, verify_binding_proof
 from app.domains.purchases.service import _locked, _operation, _verify_original_consent, read_point_history
 from app.infrastructure.queries import purchases as queries
-from app.infrastructure.queries.billing_customers import (
-    customer_operation,
-    recovery_work,
-    open_customer_reviews,
-)
+from app.infrastructure.queries.billing_customers import customer_operation, open_customer_reviews, recovery_work
 from app.infrastructure.queries.billing_reconciliation import database_now
 from app.domains.billing.work_contracts import SendInterruption, WorkClaim
+from app.domains.billing.operator_cases import unknown_outcome_reason
 from app.domains.billing.operator_contracts import OriginalOperationProof, ReviewResolution
 from app.models import (
     BillingWorkItem,
@@ -274,7 +270,14 @@ def financial_pending(
             return  # A failed GET cannot erase completed no-send evidence.
         elif op.operation_state != State.BOUND:
             if deadline and as_utc(database_now(db)) >= as_utc(deadline):
-                _review(db, row, op, "external_create_outcome_unknown:" + op.operation_kind.value)
+                reason = unknown_outcome_reason(op.operation_kind)
+                # Repeating an incomplete read must leave an active recovery's fence valid.
+                if (
+                    purchase.accepted.offer.one_time_amount is None
+                    or op.operation_state != State.MANUAL_REVIEW
+                    or not any(case.reason_code == reason for case in open_customer_reviews(db, op.create_operation_id))
+                ):
+                    _review(db, row, op, reason)
             elif op.operation_state != State.MANUAL_REVIEW:
                 op.operation_state = State.UNKNOWN if op.unknown_since else State.PENDING
                 row.state = IntentState.AWAITING_EXTERNAL_RESULT
@@ -364,7 +367,7 @@ def original_request(
         if pending_financial_request(operation, purchase) != command:
             raise PurchaseRefused("purchase_history_unproven", 409)
         if resolution is None and any(
-            case.reason_code != "external_create_outcome_unknown:" + operation.operation_kind.value
+            case.reason_code != unknown_outcome_reason(operation.operation_kind)
             for case in open_customer_reviews(db, operation.create_operation_id)
         ):
             raise PurchaseRefused("purchase_review_required", 409)
@@ -382,8 +385,6 @@ def _bind_financial(
     work_claim: WorkClaim | None = None,
     resolution: ReviewResolution | None = None,
 ) -> bool:
-    from app.domains.billing.operator_review import digest
-
     with factory() as db:
         row = _locked(db, purchase)
         _verify_original_consent(db, row, purchase.accepted)
@@ -395,16 +396,7 @@ def _bind_financial(
             return False  # Discard the stale candidate; caller uses claimed reconciliation.
         if op.send_fence != expected.fence:
             raise PurchaseRefused("billing_review_stale" if resolution is not None else "purchase_pending", 409)
-        if proof.request_digest != digest(pending_financial_request(op, purchase)):
-            raise PurchaseRefused("purchase_history_unproven", 409)
-        now = as_utc(database_now(db))
-        if (
-            proof.read_started_at < as_utc(op.unknown_since)
-            or not proof.read_started_at <= proof.read_finished_at <= now
-        ):
-            raise PurchaseRefused("purchase_history_unproven", 409)
-        customer, customer_create = lock_original_customer(db, row, purchase, proof.customer)
-        customer_admission_reviews(db, customer, customer_create)
+        now = verify_binding_proof(db, row, op, purchase, proof)
         require_clear_late_scope(db, row)
         require_available_object(db, row.external_billing_account_id, op.operation_kind, str(provider_id))
         if work_claim is not None:
@@ -412,7 +404,7 @@ def _bind_financial(
             from app.domains.billing.work import verify_operation_claim
 
             verify_operation_claim(db, work_claim, expected.id)
-            if pause_expired_recovery(db, op, customer.external_billing_account_id):
+            if pause_expired_recovery(db, op, row.external_billing_account_id):
                 db.commit()
                 raise PurchaseRefused("billing_work_stale", 409)
         existing = queries.linked_subscription(db, purchase.id)
@@ -432,7 +424,7 @@ def _bind_financial(
 
             resolved_case = authorize_original_binding(db, resolution, proof, row, operations, existing, expected)
         elif any(
-            case.reason_code != "external_create_outcome_unknown:" + op.operation_kind.value
+            case.reason_code != unknown_outcome_reason(op.operation_kind)
             for case in open_customer_reviews(db, op.create_operation_id)
         ):
             raise PurchaseRefused("purchase_review_required", 409)
@@ -448,7 +440,7 @@ def _bind_financial(
             else:
                 work.work_state = "done"
         for case in open_customer_reviews(db, op.create_operation_id):
-            if case.reason_code == "external_create_outcome_unknown:" + op.operation_kind.value:
+            if case.reason_code == unknown_outcome_reason(op.operation_kind):
                 case.case_state = "resolved"
                 case.resolved_at = now
                 case.resolved_by_principal = "system:financial-point-read"
