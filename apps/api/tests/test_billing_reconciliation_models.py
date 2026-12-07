@@ -116,6 +116,9 @@ def test_target_reconciliation_model_columns_are_exact() -> None:
     assert _column_names(PurchasedAllowance) == {
         "allowance_id",
         "subscription_id",
+        "purchase_intent_id",
+        "source_billing_account_id",
+        "source_payment_id",
         "source_component_id",
         "product_id",
         "metric_key",
@@ -215,6 +218,9 @@ def test_nullable_slots_are_limited_to_the_approved_contract() -> None:
         "resulting_access_revision",
     }
     assert _nullable_columns(PurchasedAllowance) == {
+        "purchase_intent_id",
+        "source_billing_account_id",
+        "source_payment_id",
         "period_start",
         "period_end",
         "cycle_date_start",
@@ -367,6 +373,7 @@ def test_access_scope_subscription_and_observation_keys_are_exact() -> None:
         ),
     }
     assert _foreign_keys(PurchasedAllowance) == {
+        (("purchase_intent_id",), ("purchase_intents.purchase_intent_id",), "RESTRICT"),
         (
             ("subscription_id", "product_id"),
             (
@@ -425,6 +432,7 @@ def test_step_4_safe_checks_are_exact() -> None:
     }
     assert _check_names(PurchasedAllowance) == {
         "ck_purchased_allowances_cycle_shape",
+        "ck_purchased_allowances_one_time_identity",
         "ck_purchased_allowances_quantity_nonnegative",
         "ck_purchased_allowances_provider_cycle_pair",
         "ck_purchased_allowances_period_order",
@@ -522,6 +530,8 @@ def test_lookup_indexes_cover_the_fixed_contract() -> None:
             "provider_cycle_key",
         ),
         "ix_purchased_allowances_product_metric": ("product_id", "metric_key"),
+        "uq_purchased_allowances_one_time_item": ("purchase_intent_id", "source_component_id", "metric_key"),
+        "uq_purchased_allowances_one_time_payment": ("source_billing_account_id", "source_payment_id"),
     }
     assert _indexes(ExternalBillingWebhookDelivery) == {
         "ix_external_billing_webhook_deliveries_account_received": (
