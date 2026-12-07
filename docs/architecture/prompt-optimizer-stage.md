@@ -11,6 +11,11 @@ secret-store entries.
 
 ## Prepare the settings
 
+- **Compose projects.** Set `prompt_stage_project` and `stage_project` to the
+  approved PromptTune and Portal stage project names before running any
+  Compose commands. Use distinct, stable names and reuse them on every
+  rollout. Compose can fall back to `infra` for PromptTune and
+  `payments-portal-prod` for Portal when the project name is empty.
 - **Portal.** Start from [the Portal environment example](../../.env.production.example)
   and apply the [stage overrides](../../deploy/prompt-optimizer.stage.env.example)
   to a private deployment file. Set the stage API origin in the web image
@@ -83,21 +88,28 @@ over a Unix socket. Allow up to 60 seconds for TCP on `postgres:5432` before
 stopping the API and running Alembic.
 
 ```bash
-prompt_stage=(
-  docker compose --project-name "$prompt_stage_project" --env-file .env
-  -f docker-compose.base.yml -f docker-compose.release.yml
-  -f "$prompt_stage_edge"
-)
-"${prompt_stage[@]}" config --quiet &&
-"${prompt_stage[@]}" up -d --wait --no-recreate --no-build --pull never postgres redis &&
-"${prompt_stage[@]}" exec -T postgres timeout 60 sh -ec '
+prompt_stage() {
+  case "${prompt_stage_project:-}" in
+    ''|infra|payments-portal-prod)
+      printf '%s\n' 'Set prompt_stage_project to the approved PromptTune stage project name.' >&2
+      return 1
+      ;;
+  esac
+  docker compose --project-name "$prompt_stage_project" --env-file .env \
+    -f docker-compose.base.yml -f docker-compose.release.yml \
+    -f "$prompt_stage_edge" "$@"
+}
+
+prompt_stage config --quiet &&
+prompt_stage up -d --wait --no-recreate --no-build --pull never postgres redis &&
+prompt_stage exec -T postgres timeout 60 sh -ec '
   until pg_isready -q -h postgres -p 5432 -U "$POSTGRES_USER" -d "$POSTGRES_DB"; do
     sleep 1
   done
 ' &&
-"${prompt_stage[@]}" stop api &&
-"${prompt_stage[@]}" run --rm --no-deps --pull never api alembic upgrade head &&
-"${prompt_stage[@]}" up -d --wait --no-deps --no-build --pull never api
+prompt_stage stop api &&
+prompt_stage run --rm --no-deps --pull never api alembic upgrade head &&
+prompt_stage up -d --wait --no-deps --no-build --pull never api
 ```
 
 If the TCP check times out, inspect the PostgreSQL logs before retrying. The
@@ -115,27 +127,46 @@ with unit `improvement`.
 Use the [reviewed image path](deployment.md#reviewed-image-installation-any-766-step-17).
 For a shared edge, use the network-only overlay from that guide and route
 the Portal [API and web paths](deployment.md#portal-api-ingress) to the stage
-aliases. For a standalone Portal host, use the standalone Caddy start
-command from the guide after `image-up`.
+aliases.
+
+Set `stage_env_file` to the private Portal environment file and
+`stage_deploy_lock` to the shared deployment lock. Define `portal_stage` in
+the Portal checkout for both rollout and operator commands:
 
 ```bash
 portal_overlay=()
-if [[ -n "${stage_network_overlay:-}" ]]; then
-  portal_overlay=(-f "$stage_network_overlay")
-fi
-portal_stage=(
-  docker compose --project-name "$stage_project" --env-file "$stage_env_file"
-  -f docker-compose.prod.yml "${portal_overlay[@]}" -f deploy/compose.images.yml
-)
-"${portal_stage[@]}" config --quiet
-
 image_up_options=()
 if [[ -n "${stage_network_overlay:-}" ]]; then
+  portal_overlay=(-f "$stage_network_overlay")
   image_up_options=(--network-overlay "$stage_network_overlay")
 fi
+
+portal_stage() {
+  case "${stage_project:-}" in
+    ''|infra|payments-portal-prod)
+      printf '%s\n' 'Set stage_project to the approved Portal stage project name.' >&2
+      return 1
+      ;;
+  esac
+  docker compose --project-name "$stage_project" --env-file "$stage_env_file" \
+    -f docker-compose.prod.yml "${portal_overlay[@]}" -f deploy/compose.images.yml "$@"
+}
+```
+
+Deploy only after Compose validates the selected project configuration:
+
+```bash
+portal_stage config --quiet &&
 ./.venv/bin/python scripts/repo.py image-up \
   --env-file "$stage_env_file" --project "$stage_project" \
   --lock-file "$stage_deploy_lock" "${image_up_options[@]}"
+```
+
+On a standalone stage host, start Caddy in the same Portal project after
+`image-up` succeeds:
+
+```bash
+portal_stage up -d --no-deps --no-build --pull never caddy
 ```
 
 Check stage `/api/health/ready` and `/api/health/billing` (`running`).
@@ -144,13 +175,13 @@ Check that pre-existing products and Prompt Optimizer appear in the catalog.
 
 ## Link the test offer
 
-Use the same `portal_stage` array, API user and configured mapping lock.
+Use the same `portal_stage` function, API user and configured mapping lock.
 Set `stage_allowance_quantity` to the agreed quantity. The tested value was
 `2` and the LBX commercial quantity is `1`.
 
 ```bash
 portal_operator() {
-  "${portal_stage[@]}" exec -T -e PYTHONPATH=apps/api api \
+  portal_stage exec -T -e PYTHONPATH=apps/api api \
     python -m app.cli.commercial_mappings "$@"
 }
 

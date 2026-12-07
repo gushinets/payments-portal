@@ -12,8 +12,9 @@ the selected Prompt Optimizer offer at
 A verified user can sign in through Portal, open the offer review, and pay
 through test LBX 043. After authoritative billing reconciliation, the user's
 cabinet and PromptTune show the same purchased allowance. An unpaid return
-and a separate account leave the allowance absent. Reconciliation of the
-same paid cycle retains the allowance ID and quantity.
+leaves the buyer without a grant or allowance, and the control account
+stays without either. Reconciliation of the same paid cycle retains the
+allowance ID and quantity.
 
 ## Baseline and scope
 
@@ -201,24 +202,13 @@ references and authorization to deploy to the selected test environment.
    `prompt_optimizer` and `prompt_optimizer.improvements` with unit
    `improvement`. If only early sign-in is ready, keep its product scope
    empty and continue offer setup when the real manifest is available.
-2. Deploy Portal via the [reviewed image path](../../architecture/deployment.md#reviewed-image-installation-any-766-step-17)
-   or the stage's existing equivalent. Supply the same
-   `--network-overlay "$stage_network_overlay"` on every shared-edge
-   update. Use the stage's approved images, protected env file, Compose
-   project, and shared deployment lock:
+2. Deploy Portal using [Launch Portal](../../architecture/prompt-optimizer-stage.md#launch-portal).
+   Use the approved images, protected env file, explicit stage project,
+   and shared deployment lock. Reuse the same network overlay on every
+   shared-edge update.
 
-   ```bash
-   deploy_args=()
-   if [[ -n "$stage_network_overlay" ]]; then
-     deploy_args+=(--network-overlay "$stage_network_overlay")
-   fi
-   ./.venv/bin/python scripts/repo.py image-up \
-     --env-file "$stage_env_file" --project "$stage_project" \
-     --lock-file "$stage_deploy_lock" "${deploy_args[@]}"
-   ```
-
-3. Start standalone Caddy via the deployment guide if this stage owns
-   ingress; on a shared VPS use the operator's edge. Verify
+3. Start standalone Caddy via [Launch Portal](../../architecture/prompt-optimizer-stage.md#launch-portal)
+   if this stage owns ingress. On a shared VPS use the operator's edge. Verify
    `/api/health/ready` and `/api/health/billing` (`running`) through that
    ingress. Sign in with a verified test identity using the intended consumer
    and fixed callback. With an authorized second test consumer in the same
@@ -259,38 +249,14 @@ container, app user and private mapping lock as the deployed service.
 
 1. Use `query` to read the current product link and revision, then run
    `dry-run` to verify live sources, terms and quantities. Expect
-   `persisted: false` in the dry-run result.
-
-   ```bash
-   stage_compose=(docker compose --project-name "$stage_project" --env-file "$stage_env_file"
-     -f docker-compose.prod.yml)
-   # Add the same network-only overlay on a shared VPS.
-   # stage_compose+=(-f "$stage_network_overlay")
-   stage_compose+=(-f deploy/compose.images.yml)
-
-   portal_operator() {
-     "${stage_compose[@]}" exec -T -e PYTHONPATH=apps/api api \
-       python -m app.cli.commercial_mappings "$@"
-   }
-
-   portal_operator query --product-id prompt_optimizer
-   offer_args=(--product-id prompt_optimizer --tariff-id 33 --tariff-service-id 1
-     --period-id 1 --quantity 1 --metric-key prompt_optimizer.improvements
-     --unit improvement --allowance-quantity "$stage_allowance_quantity")
-   portal_operator dry-run "${offer_args[@]}"
-   ```
-
-   Set the actual quantity before dry-run, then use the same
-   [operator and lock](../../engineering/ANY-709-billing-runbook.md#cli-execution-and-product-linking)
-   for publication. If the current mapping already
-   matches the selected terms, reuse it. Otherwise record the current product
-   revision as `stage_current_revision` (`0` for a first link), publish once
-   in the target DB, and read back the ID and revision:
-
-   ```bash
-   portal_operator publish "${offer_args[@]}" --expected-previous-revision "$stage_current_revision"
-   portal_operator query --product-id prompt_optimizer
-   ```
+   `persisted: false`. Set the agreed allowance quantity and follow
+   [Link the test offer](../../architecture/prompt-optimizer-stage.md#link-the-test-offer)
+   for query, dry-run and publication. Reuse the guarded `portal_stage`
+   function with the deployed Portal project, env file and overlay.
+   In a fresh shell, define that function again using the approved stage
+   settings before running the operator commands. If the current mapping
+   matches the selected terms, reuse it. Otherwise publish it once and
+   read back the offer ID and revision.
 
    For a new or changed link, `publish` checks the expected product revision
    and offer ownership under the mapping locks. On
@@ -304,27 +270,36 @@ container, app user and private mapping lock as the deployed service.
    For both roles, confirm that the authenticated Portal and PromptTune
    sessions refer to the same `user_id` in `anytoolai/ru`.
 3. With authorized test purchase and payment operations, close or return from
-   the Widget before payment and confirm that the bound purchase has no
-   payment or allowance. Resume the same purchase and make one test payment.
-   Record zero, one, and then one posted payment of the expected amount on
-   the same LBX agreement before payment, after the worker applies it, and
-   after the repeated reconciliation. Confirm one matching `product_id`,
-   `allowance_id`, metric, unit and quantity for the same buyer in
-   `GET /api/paid-access` and PromptTune `GET /v1/paid-access`. With valid
-   sessions, the unpaid buyer and control have no Portal allowance and
-   PromptTune returns `403 paid_access_denied`. Wait for a new worker
-   observation for the original purchase or run operator reconciliation in
-   the stage API container. Set `buyer_user_id` to the verified buyer's
-   Portal user ID and `purchase_intent_id` to the original Portal purchase
-   intent ID. Use the same `stage_compose` array as for publication.
+   the Widget before payment and confirm zero posted payments on the bound
+   LBX agreement. With valid sessions for the unpaid buyer and the control
+   account, confirm that `prompt_optimizer` is absent from both `grants`
+   and `allowances` in Portal `GET /api/paid-access`. Check that their
+   cabinets show no confirmed Optimizer access and PromptTune
+   `GET /v1/paid-access` returns `403 paid_access_denied`.
+
+   Resume the same purchase and make one test payment. Once the worker
+   applies it, confirm that the buyer's cabinet shows the purchased
+   access and limit. Compare the buyer's `product_id`, `allowance_id`,
+   metric, unit and quantity between Portal `GET /api/paid-access` and
+   PromptTune `GET /v1/paid-access`. Repeat the negative checks for the
+   control account.
+
+   Wait for a new worker observation for the original purchase or run
+   operator reconciliation in the stage API container. Set
+   `buyer_user_id` to the verified buyer's Portal user ID and
+   `purchase_intent_id` to the original Portal purchase intent ID. Use
+   the same guarded `portal_stage` function as for publication.
 
    ```bash
-   "${stage_compose[@]}" exec -T -e PYTHONPATH=apps/api api \
+   portal_stage exec -T -e PYTHONPATH=apps/api api \
      python -m app.cli.billing_purchases reconcile \
      --user-id "$buyer_user_id" --purchase-id "$purchase_intent_id"
    ```
 
-   Read the allowance again and check that its ID and quantity stay fixed. See the
+   Read the allowance again and check that its ID and quantity stay fixed.
+   Record zero, one, and then one posted payment of the expected amount on
+   the same LBX agreement before payment, after the worker applies it, and
+   after repeat reconciliation. See the
    [after-payment procedure](../../engineering/ANY-709-billing-runbook.md#after-test-payment).
 4. The authorized stage operator sends the verified URL, `billing_offer_id`
    and current mapping revision to the extension team. Record where the link
@@ -350,6 +325,16 @@ container, app user and private mapping lock as the deployed service.
 > external communication by itself.
 
 ## Final Verification & Review
+
+On 2026-12-05, a local checkout of Portal ANY-962(`f511e16f`) and
+PromptTune ANY-956(`10ab0b63`) used separate test databases and test LBX 043.
+Closing the Widget before payment left the buyer without a grant or an
+allowance. A single RUB 100 YooKassa test payment activated one package of
+two improvements. The Portal cabinet and PromptTune showed the same
+buyer's allowance, and the control account had neither a grant nor an
+allowance. Repeat reconciliation preserved the allowance ID and quantity.
+The LBX agreement showed zero, one, and then one posted payment. Shared
+HTTPS stage acceptance and offer URL handoff are pending.
 
 - **ANY-961:** confirm the stage record, matching HTTPS callback, unique
   owner, service key directions and permissions, scoped delegated identity and
