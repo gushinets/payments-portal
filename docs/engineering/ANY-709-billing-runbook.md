@@ -611,16 +611,18 @@ Before closing ingress or stopping workers, verify that the target for
      non-ended (including waiting), inventory keeps its ID for an exact GET
      even if later LISTs omit it. While the check is pending, the replacement
      can report `purchase_inventory_incomplete` with an empty `late_cases` list
-     in `inspect`. Let the customer inventory worker retry, or run
-     `billing-purchase recover` with the original resolved purchase ID. A GET
-     that verifies this subscription is `ENDED` on the original agreement for
-     the original customer clears pending observations accepted before it began.
+     in `inspect`. Let the `customer_inventory` worker retry, or run
+     `billing-purchase recover` with the original resolved purchase ID.
+     `recover` can recheck up to 20 distinct subscription IDs from the terminal
+     audit and late-case history combined. With more than 20, it returns
+     `purchase_inventory_incomplete` before any subscription GET. Let
+     `customer_inventory` handle further rechecks in that case. A GET that
+     verifies this subscription is `ENDED` on the original agreement for the
+     original customer clears pending observations accepted before it began.
    - A new subscription first listed on a retired agreement in the repeat LIST
      also qualifies for a bounded exact GET. If the relationship is still
      unproven, the affected product's inventory can be incomplete with no open
-     case or saved subscription recheck. Let customer inventory retry discovery.
-     `recover` rechecks subscription IDs already known from the terminal audit
-     or late-case history.
+     case or saved subscription recheck. Let `customer_inventory` retry discovery.
    - If an exact GET proves a late object is live, `inspect` lists the open
      case in `late_cases` for the affected product, including a case owned by an
      earlier purchase. A later `ENDED` GET leaves an open case in place. Use
@@ -711,9 +713,12 @@ Before closing ingress or stopping workers, verify that the target for
    nonproduction harness stack, use the [`portal_compose` helper](#startup-and-restart)
    to select its Compose project, files and environment. For other Compose
    stacks, use the equivalent `docker compose` prefix for the inspected target.
-   Set `EVIDENCE_FILE` to an absolute path on the Docker host. Keep the file
-   private and give the API service's authorized non-root execution UID read
-   access. Mount the file read-only in the Compose invocation.
+   The one-off commands below inherit the API service user. The local harness
+   uses the `development` image, which defaults to root (UID 0). The
+   `production` image defaults to the non-root `app` user. If Compose overrides
+   the user, use the service's effective UID. Set `EVIDENCE_FILE` to an absolute
+   path on the Docker host. Keep the file private, grant the effective UID read
+   access and mount the file read-only.
 
    ```bash
    portal_compose run --rm --no-deps -T -e PYTHONPATH=/app/apps/api \
@@ -735,13 +740,13 @@ Before closing ingress or stopping workers, verify that the target for
      --reason "$REASON" --reference "$REFERENCE"
    ```
 
-   The one-off process uses the API service's execution UID and leaves regular
-   producers stopped.
+   The one-off process leaves regular producers stopped.
    Both maintenance writers use PostgreSQL only. If the CLI exits without a
-   trustworthy outcome, replay the same normalized command and evidence with the
-   same OS principal. A committed command returns the saved result on replay,
-   even after restart. For a busy or stale refusal, check the drain and collect
-   fresh proof and digest before attempting a changed command.
+   trustworthy outcome, replay the same normalized command and evidence under
+   the same effective UID. The CLI records the OS principal as `os-euid:<uid>`.
+   A committed command returns the saved result on replay, even after restart.
+   For a busy or stale refusal, check the drain and collect fresh proof and
+   digest before attempting a changed command.
 6. Inspect the saved result and exact hold or case. Purchase resolution retires
    the purchase's own primary, reduces access and queues any resulting
    invalidation in the same transaction. Closing a case keeps its audit and
