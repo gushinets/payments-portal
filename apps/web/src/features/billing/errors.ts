@@ -85,6 +85,7 @@ export function billingErrorKey(error: unknown): BillingErrorKey {
     case "lbx_scope_mismatch":
     case "purchase_scope_released":
     case "purchase_review_required":
+    case "purchase_late_object_review_required":
     case "purchase_existing_subscription_review":
     case "purchase_history_unproven":
     case "purchase_scope_occupied":

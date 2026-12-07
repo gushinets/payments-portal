@@ -26,6 +26,8 @@ from app.models import (
 Id = Annotated[int, Field(strict=True, gt=0)]
 EMPTY_CALENDAR = {None, "", "0000-00-00", "0000-00-00 00:00:00", "1970-01-01", "1970-01-01 00:00:00"}
 WAITING_SUBSCRIPTION_STATE = -2
+SCHEDULED_SUBSCRIPTION_STATE = -1
+PROCESSING_SUBSCRIPTION_STATE = 0
 ACTIVE_SUBSCRIPTION_STATE = 2
 
 
@@ -173,8 +175,8 @@ def subscription_lifecycle(point: Subscription) -> tuple[Lifecycle, Financial, S
     """Recognized canonical states; unknown codes never prove a negative."""
     states = {
         (WAITING_SUBSCRIPTION_STATE, 0): (Lifecycle.INACTIVE, Financial.BLOCKED, SubscriptionLifecycleReason.WAITING),
-        (-1, 0): (Lifecycle.INACTIVE, Financial.BLOCKED, SubscriptionLifecycleReason.INACTIVE),
-        (0, 0): (Lifecycle.INACTIVE, Financial.BLOCKED, SubscriptionLifecycleReason.INACTIVE),
+        (SCHEDULED_SUBSCRIPTION_STATE, 0): (Lifecycle.INACTIVE, Financial.BLOCKED, SubscriptionLifecycleReason.INACTIVE),
+        (PROCESSING_SUBSCRIPTION_STATE, 0): (Lifecycle.INACTIVE, Financial.BLOCKED, SubscriptionLifecycleReason.INACTIVE),
         (ACTIVE_SUBSCRIPTION_STATE, 0): (Lifecycle.ACTIVE, Financial.ALLOWED, SubscriptionLifecycleReason.ACTIVE),
         (ACTIVE_SUBSCRIPTION_STATE, 1): (
             Lifecycle.ACTIVE,

@@ -13,6 +13,8 @@ from app.integrations.lbx.customer import LbxUser
 from app.integrations.lbx.errors import LbxError, LbxResponseInvalid
 from app.integrations.lbx.financial import (
     ACTIVE_SUBSCRIPTION_STATE,
+    PROCESSING_SUBSCRIPTION_STATE,
+    SCHEDULED_SUBSCRIPTION_STATE,
     WAITING_SUBSCRIPTION_STATE,
     Agreement,
     Subscription,
@@ -130,8 +132,12 @@ def is_non_ended_subscription(subscription: Subscription) -> bool:
 
 
 def subscription_list_signals_non_ended(subscription: Subscription) -> bool:
-    """Active and waiting LIST rows can schedule a point GET without blocking data."""
-    return (
-        subscription.state in (WAITING_SUBSCRIPTION_STATE, ACTIVE_SUBSCRIPTION_STATE)
-        and subscription.current_blocking is None
-    ) or is_non_ended_subscription(subscription)
+    """Known non-ended LIST states can schedule a point GET without blocking data."""
+    if subscription.current_blocking is None:
+        return subscription.state in (
+            WAITING_SUBSCRIPTION_STATE,
+            SCHEDULED_SUBSCRIPTION_STATE,
+            PROCESSING_SUBSCRIPTION_STATE,
+            ACTIVE_SUBSCRIPTION_STATE,
+        )
+    return is_non_ended_subscription(subscription)

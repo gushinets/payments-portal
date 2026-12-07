@@ -1885,6 +1885,8 @@ async def test_late_history_survives_incomplete_inventory_and_blocks_replacement
         pytest.param(2, "invalid-list", id="invalid-repeat"),
         pytest.param(2, "missing-blocking-timeout", id="missing-blocking-timeout"),
         pytest.param(-2, "missing-blocking-timeout", id="awaiting-payment-missing-blocking-timeout"),
+        pytest.param(-1, "missing-blocking-timeout", id="scheduled-missing-blocking-timeout"),
+        pytest.param(0, "missing-blocking-timeout", id="processing-missing-blocking-timeout"),
         pytest.param(2, "occupied-slot", id="occupied-slot"),
         pytest.param(2, "occupied-slot-ended", id="occupied-slot-ended"),
         pytest.param(-2, "occupied-slot-worker", id="occupied-slot-worker"),

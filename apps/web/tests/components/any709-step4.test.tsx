@@ -52,6 +52,20 @@ it("keeps incomplete inventory retryable without a support conflict or another c
   expect(advance).toHaveBeenCalledTimes(2);
 });
 
+it("directs the buyer to support when a late object blocks the replacement purchase", async () => {
+  owned = { ...savedPurchase, state: "created" };
+  advance.mockResolvedValueOnce(json({
+    detail: { code: "purchase_late_object_review_required", request_id: "late-object-review" }
+  }, 409));
+  renderProduct();
+  fireEvent.click(await screen.findByRole("button", { name: ru.Purchase.continue }));
+  const alert = await screen.findByRole("alert");
+  expect(alert).toHaveTextContent(ru.Billing.errors.purchaseConflict);
+  expect(alert).toHaveTextContent("late-object-review");
+  expect(screen.queryByRole("link", { name: ru.Billing.pay })).not.toBeInTheDocument();
+  expect(advance).toHaveBeenCalledTimes(1);
+});
+
 it("recovers a concurrent confirmation without a false support warning or another advance", async () => {
   confirm.mockImplementationOnce(async () => {
     owned = { ...savedPurchase, state: "created" };
