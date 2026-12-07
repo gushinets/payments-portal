@@ -1884,6 +1884,7 @@ async def test_late_history_survives_incomplete_inventory_and_blocks_replacement
         pytest.param(2, "ended-repeat", id="active-then-stale-ended"),
         pytest.param(2, "invalid-list", id="invalid-repeat"),
         pytest.param(2, "missing-blocking-timeout", id="missing-blocking-timeout"),
+        pytest.param(-2, "missing-blocking-timeout", id="awaiting-payment-missing-blocking-timeout"),
         pytest.param(2, "occupied-slot", id="occupied-slot"),
         pytest.param(2, "occupied-slot-ended", id="occupied-slot-ended"),
         pytest.param(-2, "occupied-slot-worker", id="occupied-slot-worker"),
@@ -1917,12 +1918,13 @@ async def test_live_history_blocks_replacement_after_omission(
     assert terms is None and documents == original.accepted.documents
     old_subscription = transport.subscriptions[1]
     old_id = old_subscription["subscription_id"]
-    old_subscription["state"] = 2
+    point_state = first_list_state if interruption == "missing-blocking-timeout" else 2
+    old_subscription["state"] = point_state
     transport.agreements[1]["close_date"] = None
     client = sources.require_lbx()
     discover = client.discover_subscriptions
     observed_states: list[int] = []
-    repeat_state = 3 if interruption == "ended-repeat" else 2
+    repeat_state = 3 if interruption == "ended-repeat" else point_state
 
     async def stale_then_live_then_omitted(**kwargs: object) -> tuple[Subscription, ...]:
         rows = await discover(**kwargs)
@@ -1931,7 +1933,7 @@ async def test_live_history_blocks_replacement_after_omission(
         if len(observed_states) == 2:
             return tuple(row for row in rows if row.subscription_id != old_id)
         (old_row,) = (row for row in rows if row.subscription_id == old_id)
-        assert old_row.state == 2
+        assert old_row.state == point_state
         state = first_list_state if not observed_states else repeat_state
         observed_states.append(state)
         if interruption == "invalid-list" and len(observed_states) == 2:
