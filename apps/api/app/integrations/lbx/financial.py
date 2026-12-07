@@ -175,8 +175,16 @@ def subscription_lifecycle(point: Subscription) -> tuple[Lifecycle, Financial, S
     """Recognized canonical states; unknown codes never prove a negative."""
     states = {
         (WAITING_SUBSCRIPTION_STATE, 0): (Lifecycle.INACTIVE, Financial.BLOCKED, SubscriptionLifecycleReason.WAITING),
-        (SCHEDULED_SUBSCRIPTION_STATE, 0): (Lifecycle.INACTIVE, Financial.BLOCKED, SubscriptionLifecycleReason.INACTIVE),
-        (PROCESSING_SUBSCRIPTION_STATE, 0): (Lifecycle.INACTIVE, Financial.BLOCKED, SubscriptionLifecycleReason.INACTIVE),
+        (SCHEDULED_SUBSCRIPTION_STATE, 0): (
+            Lifecycle.INACTIVE,
+            Financial.BLOCKED,
+            SubscriptionLifecycleReason.INACTIVE,
+        ),
+        (PROCESSING_SUBSCRIPTION_STATE, 0): (
+            Lifecycle.INACTIVE,
+            Financial.BLOCKED,
+            SubscriptionLifecycleReason.INACTIVE,
+        ),
         (ACTIVE_SUBSCRIPTION_STATE, 0): (Lifecycle.ACTIVE, Financial.ALLOWED, SubscriptionLifecycleReason.ACTIVE),
         (ACTIVE_SUBSCRIPTION_STATE, 1): (
             Lifecycle.ACTIVE,
