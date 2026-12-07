@@ -19,7 +19,7 @@ BASELINE_REVISION = "20260924_0001"
 EMAIL_VERIFICATION_REVISION = "20261001_0002"
 BILLING_PREPARATION_REVISION = "20261029_0003"
 WORKER_REVISION = "20261028_0005"
-HEAD_REVISION = "20261123_0014"
+HEAD_REVISION = "20261207_0015"
 
 SURVIVOR_TABLES = {
     "regions",
@@ -331,6 +331,9 @@ EXPECTED_COLUMNS = {
     "purchased_allowances": {
         "allowance_id",
         "subscription_id",
+        "purchase_intent_id",
+        "source_billing_account_id",
+        "source_payment_id",
         "source_component_id",
         "product_id",
         "metric_key",
@@ -503,6 +506,7 @@ EXPECTED_CHECKS = {
     },
     "purchased_allowances": {
         "ck_purchased_allowances_cycle_shape",
+        "ck_purchased_allowances_one_time_identity",
         "ck_purchased_allowances_quantity_nonnegative",
         "ck_purchased_allowances_provider_cycle_pair",
         "ck_purchased_allowances_period_order",
@@ -713,6 +717,8 @@ EXPECTED_INDEXES = {
         "ix_purchased_allowances_subscription_cycle",
         "ix_purchased_allowances_subscription_component_cycle",
         "ix_purchased_allowances_product_metric",
+        "uq_purchased_allowances_one_time_item",
+        "uq_purchased_allowances_one_time_payment",
     },
     "external_billing_webhook_deliveries": {
         "ix_external_billing_webhook_deliveries_account_received",
@@ -805,6 +811,7 @@ def test_clean_first_install_has_expected_revisions_and_exact_application_schema
         assert script.get_bases() == [BASELINE_REVISION]
         assert [item.revision for item in script.walk_revisions()] == [
             HEAD_REVISION,
+            "20261123_0014",
             "20261113_0013",
             "20261113_0012",
             "20261111_0011",
@@ -860,7 +867,9 @@ def test_clean_first_install_has_expected_revisions_and_exact_application_schema
                     "SELECT indexname, indexdef FROM pg_indexes WHERE schemaname = 'public' "
                     "AND indexname IN ('uq_document_versions_active_doc', "
                     "'uq_external_create_operations_unresolved_customer', "
-                    "'uq_external_subscriptions_purchase_intent')"
+                    "'uq_external_subscriptions_purchase_intent', "
+                    "'uq_purchased_allowances_one_time_item', "
+                    "'uq_purchased_allowances_one_time_payment')"
                 )
             ).all()
         )
@@ -875,6 +884,9 @@ def test_clean_first_install_has_expected_revisions_and_exact_application_schema
     assert normalized_predicates["uq_external_subscriptions_purchase_intent"].endswith(
         "WHERE PURCHASE_INTENT_ID IS NOT NULL"
     )
+    for index_name in ("uq_purchased_allowances_one_time_item", "uq_purchased_allowances_one_time_payment"):
+        assert normalized_predicates[index_name].startswith("CREATE UNIQUE INDEX ")
+        assert normalized_predicates[index_name].endswith("WHERE CYCLE_SCHEMA_VERSION = 'ONE-TIME:V1'::TEXT")
 
     all_foreign_keys = {
         foreign_key["name"]: (
@@ -911,6 +923,7 @@ def test_clean_first_install_has_expected_revisions_and_exact_application_schema
         "fk_billing_state_observations_purchase_scope",
         "fk_billing_state_observations_basis_scope",
         "fk_purchased_allowances_subscription_product",
+        "fk_purchased_allowances_one_time_purchase",
         "fk_paid_access_states_user_scope",
         "fk_access_invalidation_outbox_user_scope",
     }
@@ -938,6 +951,12 @@ def test_clean_first_install_has_expected_revisions_and_exact_application_schema
         ("latest_observation_id", "subscription_id"),
         "billing_state_observations",
         ("observation_id", "subscription_id"),
+    )
+    assert all_foreign_keys["fk_purchased_allowances_one_time_purchase"] == (
+        "purchased_allowances",
+        ("purchase_intent_id",),
+        "purchase_intents",
+        ("purchase_intent_id",),
     )
 
     json_columns = {

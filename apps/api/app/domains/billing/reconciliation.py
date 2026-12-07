@@ -293,14 +293,7 @@ def apply_reconciliation(
         if due is not None and due <= now:
             # Preserve the expired revision before applying new proof in the same transaction.
             # The final writer schedules work from the resulting state.
-            commit_paid_state(
-                db,
-                user,
-                None,
-                now,
-                metering_policy=metering_policy,
-                schedule_deadlines=False,
-            )
+            commit_paid_state(db, user, None, now, metering_policy=metering_policy, schedule_deadlines=False)
         resolved_case = None
         if resolution is not None:
             from app.domains.billing.operator_review import authorize_resolution
