@@ -1,9 +1,11 @@
-from dataclasses import dataclass, replace
+from dataclasses import asdict, dataclass, replace
 from datetime import date
 from decimal import Decimal
 
 import pytest
 
+from app.domains.billing.contracts import BillingRefused
+from app.domains.billing.one_time_settlement import _decode_settlement
 from app.integrations.lbx.financial import Agreement, Subscription, SubscriptionService
 from app.integrations.lbx.one_time import Charge, Movement, OneTimeLedger, Prepayment, WidgetPayment
 
@@ -108,3 +110,16 @@ def test_full_return_requires_cancelled_payment_missing_credit_and_original_debi
     assert result is not None and result.reversed and result.charge_id == 326
     assert ledger.settlement(record.agreement, record.subscription, AMOUNT, DAY, DAY, 1) is None
     assert replace(ledger, movements=[]).settlement(returned, record.subscription, AMOUNT, DAY, DAY, 1) is None
+
+
+@pytest.mark.parametrize(
+    "changes", [{"payment_id": "106"}, {"charge_id": True}, {"paid_on": "2026-02-31"}, {"reversed": "false"}]
+)
+def test_retained_settlement_rejects_invalid_evidence(changes: dict[str, object]) -> None:
+    record = sample()
+    settlement = record.ledger.settlement(record.agreement, record.subscription, AMOUNT, DAY, DAY, 1)
+    assert settlement is not None
+    document = asdict(settlement)
+    assert _decode_settlement(document) == settlement
+    with pytest.raises(BillingRefused, match="one_time_settlement_history_unproven"):
+        _decode_settlement(document | changes)

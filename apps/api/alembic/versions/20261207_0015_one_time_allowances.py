@@ -64,7 +64,15 @@ def upgrade() -> None:
 def downgrade() -> None:
     if op.get_bind().scalar(
         sa.text(f"""SELECT EXISTS (SELECT 1 FROM {TABLE} WHERE {ONE_TIME})
-        OR EXISTS (SELECT 1 FROM billing_work_items WHERE work_kind = 'one_time_purchase')""")
+        OR EXISTS (SELECT 1 FROM billing_work_items WHERE work_kind = 'one_time_purchase')
+        OR EXISTS (
+            SELECT 1 FROM commercial_mapping_revisions
+            WHERE mapping_document -> 'selection' ->> 'offer_kind' = 'one_time'
+        )
+        OR EXISTS (
+            SELECT 1 FROM purchase_intents
+            WHERE accepted_snapshot -> 'selection' ->> 'offer_kind' = 'one_time'
+        )""")
     ):
         raise RuntimeError("Retain the one-time purchase schema while one-time purchase evidence exists.")
     for name in UNIQUE_KEYS:

@@ -2342,12 +2342,7 @@
             "type": "integer"
           },
           "quantity_mode": {
-            "enum": [
-              "fixed_per_cycle",
-              "fixed_per_purchase"
-            ],
-            "title": "Quantity Mode",
-            "type": "string"
+            "$ref": "#/components/schemas/TechnicalQuantityMode"
           },
           "unit": {
             "maxLength": 1024,
@@ -2366,6 +2361,14 @@
         ],
         "title": "TechnicalOffer",
         "type": "object"
+      },
+      "TechnicalQuantityMode": {
+        "enum": [
+          "fixed_per_cycle",
+          "fixed_per_purchase"
+        ],
+        "title": "TechnicalQuantityMode",
+        "type": "string"
       },
       "UnavailablePaidUsage": {
         "properties": {

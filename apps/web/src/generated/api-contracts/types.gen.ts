@@ -1374,15 +1374,17 @@ export type TechnicalOffer = {
      * Quantity
      */
     quantity: number;
-    /**
-     * Quantity Mode
-     */
-    quantity_mode: 'fixed_per_cycle' | 'fixed_per_purchase';
+    quantity_mode: TechnicalQuantityMode;
     /**
      * Unit
      */
     unit: string;
 };
+
+/**
+ * TechnicalQuantityMode
+ */
+export type TechnicalQuantityMode = 'fixed_per_cycle' | 'fixed_per_purchase';
 
 /**
  * UnavailablePaidUsage

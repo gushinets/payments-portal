@@ -471,6 +471,9 @@ changing affected contracts.
   Only Step 1's scoped complete settlement proof can produce the paid transition.
   Handle a delayed read through the ordinary worker. Apply the agreed reversal
   behavior and stale-read handling under the same write fence.
+  Follow the [one-time operations guide](../../engineering/billing-background-operations.md#one-time-package-checkout-on-lbx-043)
+  for funded price changes, deadline recovery of the original subscription and
+  retention of confirmed refunds across binding.
 - Keep the external binding for provenance if proven. In
   [PurchasedAllowance](../../../apps/api/app/models/billing_allowances.py) and
   [allowance issuance](../../../apps/api/app/domains/billing/paid_allowances.py),
@@ -522,9 +525,28 @@ changing affected contracts.
   followed by successful revalidation. Assert that the same ID and quantity are
   in a current, usable V3 allowance with the corresponding grant. Cover
   historical reads, ownership isolation, periodic renewal and accepted terms
-  after republication. Add migration checks if applicable. Under the agreed
-  reversal policy, deliver a stale paid observation after a confirmed reversal
-  and verify that it cannot grant or restore access.
+  after republication. Verify the cabinet's one-time payment action and periodic
+  management action. Check that downgrade refuses saved one-time mappings and
+  purchase terms, including before financial preparation.
+- Cover funded price and sellability changes and proven identity or commercial
+  scope conflicts. Keep accepted terms and the original hold during review.
+  Cover a conflict racing deadline escalation and a conflicting tariff with a
+  missing period. Agreement or subscription conflicts at Widget opening affect
+  only the purchase. A matching reread cannot restart provisioning while a
+  blocking review remains open.
+- Exercise the original CREATE deadline with and without a recorded candidate.
+  Cover explicitly resuming a proven blank under the sole deadline review and
+  re-enrolling previously completed work for a recorded candidate. Ensure the
+  assignment reservation retains its review link. Cover pre-dispatch cancellation
+  for agreement CREATE, subscription CREATE and assignment, including
+  cancellation during the subscription claim. Retry assignment after a
+  connection failure proving no send. Recover uncertain writes through readback.
+- Prove that recovery and customer inventory retain a confirmed refund before
+  first binding, including budget expiry during binding or the operator's
+  inventory check and a concurrent review or binding. Deliver stale paid
+  evidence afterwards and verify that it cannot grant or restore access.
+  An incomplete read with positive payment evidence at an ordinary end
+  preserves the prior finite trust deadline.
 - Adapt the [mixed-owner usage contract scenario](../../../apps/api/tests/test_paid_usage_postgres.py#L351)
   using a second synthetic `product_id` with a different `metric_key` and a
   separate allowance. Configure and buy both one-time offers using the same
@@ -533,6 +555,8 @@ changing affected contracts.
   Exercise the existing refusal for a foreign `allowance_id`. Also return a
   foreign product or metric for the expected ID and verify that the affected
   item's counters are rejected without contaminating the other item's result.
+  A confirmed refund preserves that package's usage history and the other
+  package's availability.
 - Use [Testing Strategy](../../engineering/TESTING.md#commands) for new tests and
   relevant existing modules. Run the smallest command during iteration. The
   following commands select existing tests, with the worktree test DB started
@@ -600,33 +624,3 @@ npm --workspace @anytoolai/web run test:components -- tests/components/CatalogPr
   and the billing-boundary reproduction method. On the live backend, Part 2
   verifies accumulated usage, reservation/replay/exhaustion and
   `100 → 80 → 80 → 79` on the same ID, then records full ticket acceptance.
-
-### Step 2 local verification — 2026-12-07
-
-- The Portal scenario passed on isolated PostgreSQL with simulated LBX 043
-  and two independently owned product backends. It covered a saved unpaid
-  checkout, resuming the same agreement, unknown create/assignment responses,
-  delayed charge visibility, duplicate issuance constraints, the next
-  calculation, an ordinary end, source trust expiry and revalidation, and a
-  confirmed full return followed by a stale posted-payment read.
-- Both packages reached their respective V3 consumer. Cabinet usage was
-  attributed to the saved package and owner. A wrong metric affected only the
-  offending item and a foreign allowance ID was refused. Returning one
-  package left the second available and retained the first in usage history.
-- The selected API suite passed 251 checks. The related PostgreSQL regression
-  suite passed 93 checks across periodic purchases, V3 and paid usage. The web
-  suite passed 565 component checks. TypeScript, architecture, generated
-  contract and documentation checks passed.
-- The current Portal completed an official Widget purchase on LBX 043 for
-  agreement 171 under the same test profile (seller 21, tariff 38, service 1,
-  period 4). LBX recorded one payment and one charge of 10 RUB. The Portal
-  worker issued one 100-unit package. Cabinet and V3 agreed, the second buyer
-  had no package, and repeat reconciliation retained the same allowance ID.
-- The catalog, checkout review and original purchase terms now state that the
-  one-time package has no expiration date or automatic payments. Initial and
-  saved terms show the package quantity. Desktop and mobile Chromium confirmed
-  both terms views and the existing periodic cycle label with fixture responses.
-- Part 1 combines the observed LBX calculation on agreement 163, the automated
-  Portal calculation-boundary regression and the live Portal purchase on
-  agreement 171. Part 2 retains the live calculation-boundary acceptance with
-  actual Prompt Optimizer usage.
