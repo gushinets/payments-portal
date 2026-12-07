@@ -29,7 +29,8 @@ def recheck_one_time_widget(
         _verify_original_consent(db, row, expected.accepted)
         current = _snapshot(db, row)
         if (
-            not current.one_time_payment_ready or current.accepted != expected.accepted
+            not current.one_time_payment_ready
+            or current.accepted != expected.accepted
             or tuple(op.admission_snapshot() for op in current.operations)
             != tuple(op.admission_snapshot() for op in expected.operations)
         ):

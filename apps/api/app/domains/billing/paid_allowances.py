@@ -94,26 +94,41 @@ def materialize_allowance(
         )
         if same is None and not rows:
             same = PurchasedAllowance(
-                allowance_id=uuid4(), subscription_id=subscription.subscription_id,
+                allowance_id=uuid4(),
+                subscription_id=subscription.subscription_id,
                 purchase_intent_id=subscription.purchase_intent_id,
-                source_billing_account_id=subscription.external_billing_account_id, source_payment_id=payment_id,
-                source_component_id=component, product_id=offer.product_id, metric_key=offer.metric_key,
-                unit=offer.unit, quantity=offer.quantity, terms_document=terms, cycle_schema_version="one-time:v1",
+                source_billing_account_id=subscription.external_billing_account_id,
+                source_payment_id=payment_id,
+                source_component_id=component,
+                product_id=offer.product_id,
+                metric_key=offer.metric_key,
+                unit=offer.unit,
+                quantity=offer.quantity,
+                terms_document=terms,
+                cycle_schema_version="one-time:v1",
             )
             db.add(same)
             db.flush()
         elif (
-            same is None or len(rows) != 1 or rows[0].allowance_id != same.allowance_id
+            same is None
+            or len(rows) != 1
+            or rows[0].allowance_id != same.allowance_id
             or same.subscription_id != subscription.subscription_id
             or same.purchase_intent_id != subscription.purchase_intent_id
             or same.product_id != offer.product_id
-            or same.unit != offer.unit or same.quantity != offer.quantity or same.terms_document != terms
+            or same.unit != offer.unit
+            or same.quantity != offer.quantity
+            or same.terms_document != terms
         ):
             diagnose_cycle(db, subscription, offer.metric_key)
             return None
         return EffectiveAllowance(
-            allowance_id=str(same.allowance_id), product_id=offer.product_id, metric_key=offer.metric_key,
-            unit=offer.unit, quantity=offer.quantity, cycle=None,
+            allowance_id=str(same.allowance_id),
+            product_id=offer.product_id,
+            metric_key=offer.metric_key,
+            unit=offer.unit,
+            quantity=offer.quantity,
+            cycle=None,
         )
     # Legacy UTC evidence has no proven calendar anchor. Preserve it, never infer.
     if any(row.calendar_document is None for row in rows):

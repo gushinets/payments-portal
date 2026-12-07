@@ -328,10 +328,7 @@ async def recover_one(
             )
             if proof.identity == IdentityProof.CONFLICT or proof.commercial == CommercialProof.MISMATCH:
                 raise LbxScopeMismatch()
-            if (
-                proof.identity != IdentityProof.MATCH
-                or proof.commercial != CommercialProof.MATCH
-            ):
+            if proof.identity != IdentityProof.MATCH or proof.commercial != CommercialProof.MATCH:
                 raise LbxResponseInvalid()
             reads = ("customer", "agreement", "subscription", "tariff_policy")
             if purchase.accepted.offer.one_time_amount is not None:

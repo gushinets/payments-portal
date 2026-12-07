@@ -128,7 +128,9 @@ def present_product(product: ProductPreview) -> CatalogProductResponse:
                 amount=format(offer.one_time_amount, f".{money.decimal_places}f"),
                 quantity=technical.quantity,
                 unit=technical.unit,
-            ) if offer.one_time_amount is not None and technical is not None else None,
+            )
+            if offer.one_time_amount is not None and technical is not None
+            else None,
         )
     return CatalogProductResponse(
         product_id=product.product_id,

@@ -193,8 +193,12 @@ def normalize_current_offer(
     for amount in (recurring, connection, total):
         _minor_units(amount, currency.scale)
     money = CommercialMoney(
-        currency.iso_currency, currency.scale, Decimal(0) if one_time else recurring,
-        connection, Decimal(0) if one_time else total, connection,
+        currency.iso_currency,
+        currency.scale,
+        Decimal(0) if one_time else recurring,
+        connection,
+        Decimal(0) if one_time else total,
+        connection,
     )
     normalized_period = CommercialPeriod(
         PERIOD_UNITS[period.period_type],
