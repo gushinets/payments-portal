@@ -44,6 +44,7 @@ from app.integrations.lbx.errors import (
     LbxAttemptsExhausted,
     LbxAuthenticationFailed,
     LbxClosed,
+    LbxCreateCancelledNotSent,
     LbxCreateNotSent,
     LbxNotConfigured,
     LbxResponseInvalid,
@@ -259,6 +260,18 @@ class LbxServerClient(OneTimeLbxRequests):
 
         try:
             return await budget.run(send, on_schedule=mark_scheduled)
+        except asyncio.CancelledError as error:
+            # A completed connect failure can prove no send even after the
+            # HTTP dispatch hook ran. An undrained task remains uncertain.
+            if source_task is None or (
+                source_task.done()
+                and (
+                    not dispatched
+                    or (not source_task.cancelled() and isinstance(source_task.exception(), LbxCreateNotSent))
+                )
+            ):
+                raise LbxCreateCancelledNotSent(*error.args) from None
+            raise
         except AppError:
             if not dispatched and (source_task is None or source_task.done()):
                 raise LbxCreateNotSent() from None

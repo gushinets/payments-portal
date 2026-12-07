@@ -1,23 +1,34 @@
 """Preparation state and initial facts inside the original financial bind transaction."""
 
-from dataclasses import asdict
-from uuid import uuid4
+from dataclasses import asdict, replace
+from datetime import datetime
+from uuid import UUID, uuid4
 
 from sqlalchemy.orm import Session
 
+from app.domains.billing.customer_reviews import customer_admission_reviews
+from app.domains.billing.customers import lock_customer
+from app.domains.billing.one_time_settlement import confirmed_refund, record_original_refund, retain_original_refund
+from app.domains.billing.operator_cases import digest, original_possible_send, unknown_outcome_reason
 from app.domains.billing.operator_contracts import OriginalOperationProof
 from app.domains.billing.reconciliation_contracts import CommercialProof, IdentityProof
 from app.domains.billing.work import enroll_subscription, verify_claim
 from app.domains.billing.work_contracts import WorkClaim
-from app.infrastructure.queries.billing_reconciliation import scope as access_scope
+from app.domains.catalog.publication import SessionFactory
+from app.domains.identity.services.auth import as_utc
 from app.domains.purchases.contracts import (
     ONE_TIME_WORK_SCHEMA,
     FinancialOperation,
+    FinancialRequestDocument,
     PreparedSubscriptionObservation,
     Purchase,
     PurchaseRefused,
 )
 from app.domains.purchases.evidence import accepted
+from app.infrastructure.queries import purchases as queries
+from app.infrastructure.queries.billing_work import item as lock_work_item
+from app.infrastructure.queries.billing_customers import customer_operation, open_customer_reviews, recovery_work
+from app.infrastructure.queries.billing_reconciliation import database_now, scope as access_scope
 from app.models import (
     BillingProductAccessScope,
     BillingStateObservation,
@@ -25,20 +36,138 @@ from app.models import (
     BillingWorkItem,
     BillingWorkKind,
     BillingWorkScope,
+    BillingWorkState,
+    ExternalBillingCustomerBindingState as Binding,
     ExternalCreateOperation,
     ExternalCreateOperationKind as Kind,
     ExternalCreateOperationState as State,
     ExternalSubscription,
     ExternalSubscriptionCommercialAccessStatus as Commercial,
     ExternalSubscriptionFinancialAccessStatus as Financial,
+    ManualReviewCase,
     PurchaseIntent,
     PurchaseIntentState as IntentState,
 )
 
 
+FINANCIAL_HINT_SCHEMA = "financial-create:v1"
+
+
+def saved_financial_request(
+    operation: ExternalCreateOperation, purchase: Purchase, *, allow_bound: bool = False
+) -> FinancialRequestDocument:
+    hint = operation.recovery_hint_document
+    if (
+        (
+            operation.operation_state not in {State.POSSIBLE_SEND, State.UNKNOWN, State.MANUAL_REVIEW}
+            and not (allow_bound and operation.operation_state == State.BOUND)
+        )
+        or operation.unknown_since is None
+        or operation.unknown_recovery_deadline_at is None
+        or operation.send_fence is None
+        or operation.recovery_hint_schema_version != FINANCIAL_HINT_SCHEMA
+        or not isinstance(hint, dict)
+        or hint.get("purchase_intent_id") != str(purchase.id)
+        or hint.get("accepted_fingerprint") != purchase.accepted.offer.fingerprint
+        or not isinstance(hint.get("request"), dict)
+    ):
+        raise PurchaseRefused("purchase_history_unproven", 409)
+    return hint["request"]
+
+
+def verify_binding_proof(
+    db: Session,
+    row: PurchaseIntent,
+    op: ExternalCreateOperation,
+    purchase: Purchase,
+    proof: OriginalOperationProof,
+    *,
+    allow_bound: bool = False,
+) -> datetime:
+    if proof.request_digest != digest(saved_financial_request(op, purchase, allow_bound=allow_bound)):
+        raise PurchaseRefused("purchase_history_unproven", 409)
+    now = as_utc(database_now(db))
+    if proof.read_started_at < as_utc(op.unknown_since) or not proof.read_started_at <= proof.read_finished_at <= now:
+        raise PurchaseRefused("purchase_history_unproven", 409)
+    customer = lock_customer(db, row.customer_id)
+    customer_create = customer_operation(db, customer.customer_id)
+    if (
+        customer.customer_id != proof.customer.customer_id
+        or customer.binding_state != Binding.BOUND
+        or customer.provider_customer_id != proof.customer.provider_id
+        or customer.billing_customer_key != proof.customer.outer_key
+        or customer.provider_origin != purchase.accepted.provider_origin
+        or customer_create is None
+        or customer_create.create_operation_id != proof.customer.operation_id
+        or customer_create.request_correlation_key != proof.customer.outer_key
+        or customer_create.send_fence != proof.customer.fence
+        or customer_create.operation_state != State.BOUND
+        or customer_create.bound_external_object_id != proof.customer.provider_id
+    ):
+        raise PurchaseRefused("billing_identity_unproven", 409)
+    customer_admission_reviews(db, customer, customer_create)
+    return now
+
+
+def preserve_original_refund(
+    factory: SessionFactory,
+    purchase: Purchase,
+    expected: FinancialOperation,
+    provider_id: int,
+    proof: OriginalOperationProof,
+) -> None:
+    from app.domains.purchases.service import _locked, _verify_original_consent
+
+    subscription_proof = proof.subscription
+    refund = confirmed_refund(subscription_proof)
+    if (
+        purchase.accepted.offer.one_time_amount is None
+        or expected.kind != Kind.SUBSCRIPTION
+        or refund is None
+        or subscription_proof is None
+        or subscription_proof.identity != IdentityProof.MATCH
+        or subscription_proof.commercial != CommercialProof.MATCH
+    ):
+        raise PurchaseRefused("purchase_history_unproven", 409)
+    with factory() as db:
+        row = _locked(db, purchase)
+        _verify_original_consent(db, row, purchase.accepted)
+        op = next(op for op in queries.operations(db, purchase.id, lock=True) if op.create_operation_id == expected.id)
+        saved_id = str(provider_id)
+        already_bound = op.bound_external_object_id == saved_id
+        if not already_bound:
+            if op.bound_external_object_id is not None:
+                raise PurchaseRefused("purchase_pending", 409)
+            if op.send_fence != expected.fence:
+                # An open review can rotate the fence again without authorizing a new send.
+                cases = open_customer_reviews(db, op.create_operation_id)
+                if (
+                    op.operation_state != State.MANUAL_REVIEW
+                    or expected.fence is None
+                    or not any(
+                        original_possible_send(case, cases, purchase)
+                        and (
+                            expected.state == State.MANUAL_REVIEW
+                            or case.evidence_document.get("send_fence_at_conflict") == str(expected.fence)
+                        )
+                        for case in cases
+                    )
+                ):
+                    raise PurchaseRefused("purchase_pending", 409)
+        verify_binding_proof(db, row, op, purchase, proof, allow_bound=already_bound)
+        recovery = recovery_work(db, op.create_operation_id)
+        if recovery is None or recovery.payload_document.get("candidate_id") not in {None, saved_id}:
+            raise PurchaseRefused("purchase_history_unproven", 409)
+        sub = queries.linked_subscription(db, purchase.id) if already_bound else None
+        if already_bound and (sub is None or sub.external_subscription_id != saved_id):
+            raise PurchaseRefused("purchase_history_unproven", 409)
+        record_original_refund(db, purchase, saved_id, refund, subscription_proof, subscription=sub)
+        db.commit()
+
+
 def require_one_time_claim(
     db: Session, row: PurchaseIntent, purchase: Purchase, expected: FinancialOperation, claim: WorkClaim | None
-) -> None:
+) -> BillingWorkItem:
     if (
         claim is None
         or claim.kind != BillingWorkKind.ONE_TIME_PURCHASE
@@ -49,8 +178,100 @@ def require_one_time_claim(
         raise PurchaseRefused("purchase_not_prepared", 409)
     from app.domains.purchases.service import _verify_original_consent
 
-    verify_claim(db, claim)
+    job = verify_claim(db, claim)
     _verify_original_consent(db, row, purchase.accepted)
+    return job
+
+
+def one_time_deadline_review(db: Session, operation_id: UUID, operation_ids: tuple[UUID, ...]) -> UUID | None:
+    cases = [case for identity in operation_ids for case in open_customer_reviews(db, identity)]
+    if len(cases) == 1 and (cases[0].scope_reference, cases[0].reason_code) == (
+        str(operation_id),
+        unknown_outcome_reason(Kind.SUBSCRIPTION),
+    ):
+        return cases[0].review_case_id
+    return None
+
+
+def pending_one_time_recovery(
+    db: Session, operations: tuple[FinancialOperation, ...], cases: list[ManualReviewCase]
+) -> bool:
+    if len(cases) != 1 or cases[0].reason_code != unknown_outcome_reason(Kind.SUBSCRIPTION):
+        return False
+    subscription = next((op for op in operations if op.kind == Kind.SUBSCRIPTION), None)
+    if (
+        subscription is None
+        or cases[0].scope_reference != str(subscription.id)
+        or subscription.state != State.MANUAL_REVIEW
+        or subscription.candidate_id is None
+    ):
+        return False
+    job = db.get(BillingWorkItem, subscription.id)
+    return (
+        job is not None
+        and job.work_kind == BillingWorkKind.ONE_TIME_PURCHASE
+        and job.payload_schema_version == ONE_TIME_WORK_SCHEMA
+        and job.work_state in {BillingWorkState.PENDING, BillingWorkState.RUNNING}
+    )
+
+
+def remember_subscription_candidate(db: Session, operation_id: UUID, provider_id: int) -> bool:
+    """Record the proven original ID. Return whether it was already recorded."""
+    recovery = recovery_work(db, operation_id)
+    candidate_id = str(provider_id)
+    if recovery is None or recovery.payload_document.get("candidate_id") not in {None, candidate_id}:
+        raise PurchaseRefused("purchase_history_unproven", 409)
+    if recovery.payload_document.get("candidate_id") == candidate_id:
+        return True
+    recovery.payload_document = {**recovery.payload_document, "candidate_id": candidate_id}
+    return False
+
+
+def resume_original_assignment(
+    factory: SessionFactory,
+    purchase: Purchase,
+    expected: FinancialOperation,
+    provider_id: int,
+    proof: OriginalOperationProof,
+) -> None:
+    from app.domains.purchases.service import _locked, _verify_original_consent
+
+    with factory() as db:
+        row = _locked(db, purchase)
+        operations = queries.operations(db, purchase.id, lock=True)
+        op = next(item for item in operations if item.create_operation_id == expected.id)
+        if op.operation_state == State.BOUND:
+            return
+        if (
+            expected.kind != Kind.SUBSCRIPTION
+            or purchase.accepted.offer.one_time_amount is None
+            or row.state != IntentState.MANUAL_REVIEW
+            or op.operation_state != State.MANUAL_REVIEW
+            or op.send_fence != expected.fence
+            or op.bound_external_object_id is not None
+            or one_time_deadline_review(db, expected.id, tuple(item.create_operation_id for item in operations)) is None
+        ):
+            raise PurchaseRefused("purchase_review_required", 409)
+        _verify_original_consent(db, row, purchase.accepted)
+        now = verify_binding_proof(db, row, op, purchase, proof)
+        job = lock_work_item(db, op.create_operation_id)
+        if (
+            job is None
+            or job.work_kind != BillingWorkKind.ONE_TIME_PURCHASE
+            or job.payload_schema_version != ONE_TIME_WORK_SCHEMA
+            or job.work_state == BillingWorkState.INVALID
+        ):
+            raise PurchaseRefused("purchase_history_unproven", 409)
+        if "assignment" in job.payload_document:
+            return  # A previous send can only be recovered by readback.
+        known = remember_subscription_candidate(db, op.create_operation_id, provider_id)
+        if not known or job.work_state not in {BillingWorkState.PENDING, BillingWorkState.RUNNING}:
+            job.work_state = BillingWorkState.PENDING
+            job.next_attempt_at = now
+            job.lease_owner = None
+            job.lease_expires_at = None
+            job.last_error_classification = None
+        db.commit()
 
 
 def record_first_binding(
@@ -109,6 +330,9 @@ def record_first_binding(
             <= proof.read_finished_at
         ):
             raise PurchaseRefused("purchase_history_unproven", 409)
+        if accepted(row).offer.one_time_amount is not None:
+            original = retain_original_refund(db, row.purchase_intent_id, str(provider_id), original)
+            proof = replace(proof, subscription=original)
         sub = ExternalSubscription(
             subscription_id=uuid4(),
             external_billing_account_id=row.external_billing_account_id,

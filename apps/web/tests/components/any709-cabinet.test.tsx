@@ -91,6 +91,19 @@ it("selects a single owned purchase and uses the same verified payment bootstrap
   expect(document.querySelectorAll("iframe")).toHaveLength(1);
 });
 
+it("labels a ready one-time card as payment and keeps the recurring management action", async () => {
+  const oneTime = { ...first, state: "preparing", one_time_payment_ready: true };
+  list.mockResolvedValue(json({ purchases: [oneTime, second], next_cursor: null }));
+  status.mockImplementation(async () => json({ ...savedPurchase, ...oneTime, scope_held: true }));
+  renderCabinet();
+
+  const [oneTimeCard, recurringCard] = await screen.findAllByRole("article");
+  const pay = await within(oneTimeCard).findByRole("button", { name: ru.Billing.pay });
+  expect(within(recurringCard).getByRole("button", { name: ru.Purchase.manage })).toBeEnabled();
+  fireEvent.click(pay);
+  await waitFor(() => expect(payloads()).toEqual([{ purchase_intent_id: first.purchase_intent_id }]));
+});
+
 it("loads a deep link outside the first page and requires an explicit action before payment", async () => {
   const earlier = { ...second, purchase_intent_id: "33333333-3333-4333-8333-333333333333" };
   list.mockImplementation(async () => json({ purchases: [earlier], next_cursor: earlier.purchase_intent_id }));

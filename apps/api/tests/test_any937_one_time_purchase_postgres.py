@@ -1,38 +1,64 @@
 """Checkout, recovery and paid membership with an isolated simulated LBX 043."""
 
+import asyncio
 import json
+from collections.abc import Awaitable, Callable
 from dataclasses import replace
 from datetime import UTC, datetime, time, timedelta
+from importlib import import_module
+from time import monotonic
+from types import SimpleNamespace
+from typing import Any
 from uuid import uuid4
 
 import httpx
 import pytest
-from sqlalchemy import select
+from sqlalchemy import select, text
 from sqlalchemy.engine import Engine
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session, sessionmaker
 
 from app.composition import purchases
+from app.composition import one_time_purchase
+from app.composition import purchase_inventory
+from app.composition import purchase_recovery
 from app.composition.billing import bootstrap_account
+from app.composition.billing_operator import resolve_review
 from app.composition.mapping_operator import fresh_link_evaluation
 from app.composition.paid_usage import paid_usage_resources
 from app.composition.reconciliation import reconcile_subscription
 from app.composition.sources import source_resources
+from app.domains.billing.background_recovery import hint_inventory, repair_batch
 from app.domains.billing.paid_read import read_access_snapshot, read_committed_state
 from app.domains.billing.contracts import BillingRefused
+from app.domains.billing.reconciliation_contracts import CommercialProof, SubscriptionProof
+from app.domains.billing.operator_diagnostics import inspect_evidence
 from app.domains.billing.paid_usage import UsageClassification, select_paid_usage
 from app.domains.billing.work_contracts import WorkLane
 from app.domains.catalog.link_publication import publish_product_link
+from app.domains.catalog.technical_offer import TechnicalQuantityMode
 from app.domains.purchases import service
+from app.domains.purchases import financial
+from app.domains.purchases.contracts import FinancialOperation, PurchaseRefused
 from app.jobs.billing import BillingWorker
 from app.infrastructure.queries.backend_policies import install_policy
+from app.infrastructure.preflight import PreflightBudget, PreflightDeadlineExceeded
+from app.integrations.lbx import reconciliation as lbx_reconciliation
+from app.integrations.lbx.errors import LbxCreateCancelledNotSent, LbxScopeMismatch
 from app.models import (
     BillingProductAccessScope,
+    BillingStateObservation,
     BillingWorkItem,
     BillingWorkKind,
+    BillingWorkState,
+    ExternalBillingCustomer,
+    ExternalSubscription,
     ExternalCreateOperationKind,
+    ExternalCreateOperationState,
+    ManualReviewCase,
     PurchasedAllowance,
 )
+from apps.api.tests.factories.billing_operator import resolution_request
 from apps.api.tests.factories.purchase_terms import reviewed_meaning
 from apps.api.tests.support.any709_step1 import link_selection, step1_settings
 from apps.api.tests.support.any709_step3 import PurchaseTransport
@@ -55,6 +81,10 @@ class CheckoutTransport(PurchaseTransport):
     funding = "pending"
     charge_visible = True
     assignment_count = 0
+    assignment_uncertain = False
+    assignment_connect_failed = False
+    subscription_absent = False
+    subscription_receipt = False
 
     def __init__(self, offset: int = 0) -> None:
         super().__init__()
@@ -95,6 +125,8 @@ class CheckoutTransport(PurchaseTransport):
             assert self.funding == "credited"
             assert not body["activate_by_balance"] and body["services"] == []
             assert body["subscription_start_date"] == "2026-12-04 00:00:00"
+            if self.subscription_absent:
+                return self.response({}, status=500)
             self.subscriptions.append(
                 {
                     "agreement_id": body["agreement_id"],
@@ -116,6 +148,8 @@ class CheckoutTransport(PurchaseTransport):
                     "subscription_start_date": body["subscription_start_date"],
                 }
             )
+            if self.subscription_receipt:
+                return self.response({"subscription_id": self.subscription_id}, status=201)
             # The persisted remote object must be recovered even when the send has no success receipt.
             return self.response({}, status=500)
         if route == f"/subscriptions/{self.subscription_id}/history":
@@ -134,6 +168,8 @@ class CheckoutTransport(PurchaseTransport):
                 ]
             )
         if route == f"/one_time_services/{self.instance_id}":
+            if self.assignment_connect_failed:
+                raise httpx.ConnectError("synthetic connection failure")
             self.assignment_count += 1
             assert body == {
                 "tariff_id": self.tariff_id,
@@ -141,6 +177,8 @@ class CheckoutTransport(PurchaseTransport):
                 "multiplicator": 1,
                 "service_start_date": "2026-12-04",
             }
+            if self.assignment_uncertain:
+                return self.response({}, status=500)
             self.subscriptions[0]["services"] = [
                 {
                     "tariff_service_id": 1001,
@@ -213,7 +251,504 @@ class SharedCheckout:
         return (self.second if selected else self.first).respond(request)
 
 
+@pytest.mark.parametrize(
+    "scenario",
+    [
+        "deadline",
+        "completed_deadline",
+        "price_before_create",
+        "price_before_assignment",
+        "price_unsupported",
+        "scope",
+        "scope_at_deadline",
+        "scope_without_period",
+        "cancel",
+        "cancel_before_dispatch",
+        "cancel_at_connect",
+        "cancel_after_dispatch",
+        "uncertain_assignment",
+        "cancel_subscription_before_dispatch",
+        "cancel_subscription_during_claim",
+        "missing_at_deadline",
+        "late_blank_buyer",
+        "late_blank_operator",
+        "late_blank_empty_reread",
+        "late_blank_worker_empty_before_assignment",
+        "late_blank_worker_empty_after_assignment",
+        "cancel_agreement_before_dispatch",
+        "rollback_after_publication",
+        "rollback_after_acceptance",
+    ],
+)
+async def test_one_time_provisioning_recovers_or_parks(
+    scenario: str,
+    migrated_database: Engine,
+    postgres_session_factory: sessionmaker[Session],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr("app.integrations.lbx.current_offer.utc_now", lambda: datetime.combine(DAY, time(10), UTC))
+    factory = postgres_session_factory
+    seed(factory)
+    transport = CheckoutTransport()
+    transport.pool = migrated_database.pool
+    config = step1_settings(lbx_base_url="https://043.lbxbilling.ru", kernel_mock_enabled=False)
+    kernel = httpx.MockTransport(lambda _: httpx.Response(200, json=configured_manifest()))
+    lbx = httpx.MockTransport(transport.respond)
+    evaluation = await fresh_link_evaluation(
+        config,
+        selection=link_selection(offer_kind="one_time"),
+        principal="os-euid:29001",
+        technical_offer=technical_offer().model_copy(
+            update={"quantity_mode": TechnicalQuantityMode.FIXED_PER_PURCHASE}
+        ),
+        kernel_transport=kernel,
+        lbx_transport=lbx,
+    )
+    publish_product_link(
+        factory,
+        evaluation=evaluation.document,
+        expected_previous_revision=0,
+        deadline=evaluation.deadline,
+        lock_timeout_seconds=1,
+        provider_origin=config.lbx_provider_origin,
+    )
+
+    def check_rollback_guard(db: Session) -> None:
+        migration = import_module("apps.api.alembic.versions.20261207_0015_one_time_allowances")
+
+        def unexpected_ddl(*args: Any, **kwargs: Any) -> None:
+            pytest.fail("Downgrade reached schema changes with retained one-time terms")
+
+        with monkeypatch.context() as guard:
+            guard.setattr(migration, "op", SimpleNamespace(get_bind=db.connection, drop_index=unexpected_ddl))
+            with pytest.raises(RuntimeError, match="Retain the one-time purchase schema"):
+                migration.downgrade()
+
+    if scenario == "rollback_after_publication":
+        with factory() as db:
+            check_rollback_guard(db)
+        return
+
+    async with source_resources(config, kernel_transport=kernel, lbx_transport=lbx) as sources:
+        link, offer, documents, terms = await purchases.review_purchase(
+            sources, config, factory=factory, token=TOKEN, product_id="proposal_ai"
+        )
+        purchase = await purchases.confirm_purchase(
+            sources,
+            config,
+            factory=factory,
+            token=TOKEN,
+            key="one-time",
+            meaning=reviewed_meaning("proposal_ai", link.mapping_revision_id, offer.fingerprint, documents, terms),
+        )
+        if scenario == "rollback_after_acceptance":
+            assert purchase.state == "created"
+            with factory() as db:
+                # Hide the publication only on this connection. The saved
+                # acceptance must block rollback independently of that row.
+                db.execute(
+                    text("CREATE TEMP TABLE commercial_mapping_revisions (mapping_document jsonb) ON COMMIT DROP")
+                )
+                check_rollback_guard(db)
+            return
+        if scenario == "cancel_agreement_before_dispatch":
+            await bootstrap_account(sources, config, factory=factory, token=TOKEN)
+            run = PreflightBudget.run
+
+            async def cancel_agreement_send(
+                budget: PreflightBudget,
+                source: Callable[[], Awaitable[Any]],
+                *,
+                on_schedule: Callable[[asyncio.Task[Any]], None] | None = None,
+            ) -> Any:
+                if on_schedule is not None:
+                    caller = asyncio.current_task()
+                    assert caller is not None
+
+                    def stop() -> None:
+                        budget.limit_deadline(monotonic(), max_cleanup_seconds=0)
+                        caller.cancel()
+
+                    asyncio.get_running_loop().call_soon(stop)
+                return await run(budget, source, on_schedule=on_schedule)
+
+            with monkeypatch.context() as interrupted:
+                interrupted.setattr(PreflightBudget, "run", cancel_agreement_send)
+                with pytest.raises(LbxCreateCancelledNotSent):
+                    await purchases.advance_purchase(
+                        sources, config, factory=factory, token=TOKEN, purchase_id=purchase.id
+                    )
+            assert transport.creates("/agreements") == 0
+            saved = service.read_purchase(factory, purchase.user_id, purchase.id)
+            agreement = next(item for item in saved.operations if item.kind == ExternalCreateOperationKind.AGREEMENT)
+            assert agreement.state == ExternalCreateOperationState.PROVEN_NOT_SENT
+            retried = await purchases.advance_purchase(
+                sources, config, factory=factory, token=TOKEN, purchase_id=purchase.id
+            )
+            assert retried.one_time_payment_ready and transport.creates("/agreements") == 1
+            return
+        purchase = await purchases.advance_purchase(
+            sources, config, factory=factory, token=TOKEN, purchase_id=purchase.id
+        )
+        await bootstrap_account(sources, config, factory=factory, token=TOKEN, purchase_id=purchase.id)
+        transport.funding = "credited"
+        op = next(op for op in purchase.operations if op.kind == ExternalCreateOperationKind.SUBSCRIPTION)
+        worker = BillingWorker(config, factory, sources.require_lbx())
+
+        async def tick() -> None:
+            with factory() as db:
+                job = db.get(BillingWorkItem, op.id)
+                job.next_attempt_at = datetime.now(UTC) - timedelta(days=1)
+                db.commit()
+            assert await worker.tick(WorkLane.NORMAL)
+
+        async def expire_create() -> None:
+            with factory() as db:
+                deadline = datetime.now(UTC) - timedelta(minutes=1)
+                for job in db.scalars(select(BillingWorkItem).where(BillingWorkItem.scope_reference == str(op.id))):
+                    if job.work_kind == BillingWorkKind.EXTERNAL_CREATE_RECOVERY:
+                        job.active_recovery_deadline_at = deadline
+                    elif job.work_kind == BillingWorkKind.EXTERNAL_CREATE_DEADLINE:
+                        job.next_attempt_at = deadline
+                db.commit()
+            assert await worker.tick(WorkLane.LOCAL)
+            assert service.read_purchase(factory, purchase.user_id, purchase.id).state == "manual_review"
+
+        try:
+            if scenario.startswith("late_blank_"):
+                transport.hide.add("/subscriptions")
+                await tick()
+                await expire_create()
+                transport.hide.remove("/subscriptions")
+                assert transport.creates("/subscriptions") == 1 and transport.assignment_count == 0
+                paused = service.read_purchase(factory, purchase.user_id, purchase.id)
+                customer = service.customer_for_purchase(factory, config, paused)
+                point_path = f"/subscriptions/{transport.subscription_id}"
+                if scenario == "late_blank_operator":
+                    transport.subscriptions.append(
+                        transport.subscriptions[0]
+                        | {"subscription_id": transport.subscription_id + 1, "outer_id": "other"}
+                    )
+                before = sum(request.url.path.endswith(point_path) for request in transport.requests)
+                async with sources.billing.operation(bound_scope=False) as budget:
+                    await purchase_inventory.collect_inventory(
+                        sources.require_lbx(),
+                        sources.billing,
+                        config,
+                        factory=factory,
+                        customer=customer,
+                        budget=budget,
+                    )
+                assert sum(request.url.path.endswith(point_path) for request in transport.requests) == before
+                if scenario == "late_blank_operator":
+                    transport.subscriptions.pop()
+                assert paused.reason == "purchase_outcome_unknown"
+                paused_fence = next(item.fence for item in paused.operations if item.id == op.id)
+                for attempt in range(2):
+                    if scenario == "late_blank_empty_reread" and attempt == 1:
+                        transport.hide.add("/subscriptions")
+                    try:
+                        if scenario == "late_blank_operator":
+                            resumed = await purchase_recovery.recover_financial(
+                                sources, config, factory=factory, user_id=purchase.user_id, purchase_id=purchase.id
+                            )
+                        else:
+                            resumed = await purchases.advance_purchase(
+                                sources, config, factory=factory, token=TOKEN, purchase_id=purchase.id
+                            )
+                    finally:
+                        transport.hide.discard("/subscriptions")
+                    assert resumed.state == "manual_review"
+                    if attempt == 0:
+                        assert resumed.reason == "purchase_pending"
+                assert transport.creates("/subscriptions") == 1 and transport.assignment_count == 0
+                with factory() as db:
+                    assert db.get(BillingWorkItem, op.id).work_state == BillingWorkState.PENDING
+                    reasons = set(
+                        db.scalars(
+                            select(ManualReviewCase.reason_code).where(
+                                ManualReviewCase.scope_reference == str(op.id), ManualReviewCase.case_state == "open"
+                            )
+                        )
+                    )
+                    assert reasons == {"external_create_outcome_unknown:subscription"}
+                assert resumed.reason == "purchase_pending"
+                assert next(item.fence for item in resumed.operations if item.id == op.id) == paused_fence
+                after_assignment = scenario == "late_blank_worker_empty_after_assignment"
+                if after_assignment:
+                    await tick()
+                    assert transport.assignment_count == 1
+                if scenario.startswith("late_blank_worker_empty_"):
+                    transport.hide.add("/subscriptions")
+                    await tick()
+                    transport.hide.remove("/subscriptions")
+                    with factory() as db:
+                        job = db.get(BillingWorkItem, op.id)
+                        assert job.work_state == BillingWorkState.PENDING
+                        assert ("assignment" in job.payload_document) == after_assignment
+                    assert service.read_purchase(factory, purchase.user_id, purchase.id).reason == "purchase_pending"
+                    assert transport.assignment_count == int(after_assignment)
+                if not after_assignment:
+                    await tick()
+                await tick()
+                assert transport.creates("/subscriptions") == transport.assignment_count == 1
+                assert service.read_purchase(factory, purchase.user_id, purchase.id).state == "linked"
+                return
+            if scenario in {"cancel_subscription_before_dispatch", "cancel_subscription_during_claim"}:
+                run = PreflightBudget.run
+                db = worker.db
+
+                async def cancel_before_send(
+                    budget: PreflightBudget,
+                    source: Callable[[], Awaitable[Any]],
+                    *,
+                    on_schedule: Callable[[asyncio.Task[Any]], None] | None = None,
+                ) -> Any:
+                    if on_schedule is not None:
+                        waiter = asyncio.current_task()
+                        assert waiter is not None
+
+                        def interrupt() -> None:
+                            budget.limit_deadline(monotonic(), max_cleanup_seconds=0)
+                            waiter.cancel()
+
+                        asyncio.get_running_loop().call_soon(interrupt)
+                    return await run(budget, source, on_schedule=on_schedule)
+
+                waiter = asyncio.current_task()
+                assert waiter is not None
+
+                async def cancel_during_claim(
+                    lane: WorkLane, function: Callable[..., Any], *args: Any, **kwargs: Any
+                ) -> Any:
+                    result = await db(lane, function, *args, **kwargs)
+                    if function is financial.claim_financial:
+                        assert isinstance(result, FinancialOperation) and result.may_send
+                        waiter.cancel()
+                        await asyncio.sleep(0)
+                    return result
+
+                with monkeypatch.context() as interrupted:
+                    if scenario == "cancel_subscription_before_dispatch":
+                        interrupted.setattr(PreflightBudget, "run", cancel_before_send)
+                        with pytest.raises(LbxCreateCancelledNotSent):
+                            await tick()
+                    else:
+                        interrupted.setattr(worker, "db", cancel_during_claim)
+                        with pytest.raises(asyncio.CancelledError):
+                            await tick()
+                state = service.read_purchase(factory, purchase.user_id, purchase.id)
+                assert next(item for item in state.operations if item.id == op.id).state == (
+                    ExternalCreateOperationState.PROVEN_NOT_SENT
+                )
+                assert transport.creates("/subscriptions") == 0
+                for _ in range(3):
+                    await tick()
+                assert transport.creates("/subscriptions") == transport.assignment_count == 1
+                assert service.read_purchase(factory, purchase.user_id, purchase.id).state == "linked"
+                return
+            if scenario == "missing_at_deadline":
+                transport.subscription_absent = True
+                await tick()
+                await expire_create()
+                requests_at_deadline = len(transport.requests)
+                with factory() as db:
+                    job = db.get(BillingWorkItem, op.id)
+                    assert job.work_state == BillingWorkState.PAUSED and job.lease_owner is None
+                    job.work_state = BillingWorkState.COMPLETED  # Older workers used this state.
+                    db.commit()
+                repair_batch(factory, config)
+                with factory() as db:
+                    job = db.get(BillingWorkItem, op.id)
+                    assert job.work_state == BillingWorkState.COMPLETED
+                    job.work_state = BillingWorkState.PENDING  # Simulate a stale enrollment.
+                    db.commit()
+                await tick()
+                with factory() as db:
+                    assert db.get(BillingWorkItem, op.id).work_state == BillingWorkState.PAUSED
+                assert len(transport.requests) == requests_at_deadline
+                assert transport.creates("/subscriptions") == 1 and transport.assignment_count == 0
+                reviewed = service.read_purchase(factory, purchase.user_id, purchase.id)
+                request = resolution_request(
+                    reviewed, inspect_evidence(factory, config, reviewed.user_id, reviewed.id), bind=True
+                )
+                with pytest.raises(BillingRefused, match="billing_review_proof_incomplete"):
+                    await resolve_review(sources, config, factory=factory, request=request, principal="os-euid:29001")
+                assert transport.creates("/subscriptions") == 1
+                return
+            before_create = scenario in {"price_before_create", "price_unsupported"}
+            changed_price = 0 if scenario == "price_unsupported" else 11
+            transport.subscription_receipt = scenario in {"deadline", "completed_deadline", "scope_at_deadline"}
+            if not before_create:
+                await tick()
+                assert transport.creates("/subscriptions") == 1 and transport.assignment_count == 0
+            if scenario in {"deadline", "completed_deadline", "uncertain_assignment"}:
+                if scenario == "uncertain_assignment":
+                    transport.assignment_uncertain = True
+                    await tick()
+                    assert transport.assignment_count == 1 and transport.subscriptions[0]["services"] == []
+                await expire_create()
+                if scenario == "completed_deadline":
+                    with factory() as db:
+                        db.get(BillingWorkItem, op.id).work_state = BillingWorkState.COMPLETED
+                        db.commit()
+                    repair_batch(factory, config)
+            elif scenario.startswith("price_"):
+                for name in ("services", "prices"):
+                    transport.offer.replace(name, '"price":10', f'"price":{changed_price}')
+            elif scenario.startswith("scope"):
+                if scenario == "scope_without_period":
+                    transport.subscriptions[0].update(tariff_id=999, period_id=None)
+                else:
+                    transport.subscriptions[0]["period_id"] = 999
+                if scenario == "scope_at_deadline":
+                    provision = one_time_purchase._provision
+
+                    async def deadline_before_review(*args, **kwargs):
+                        try:
+                            return await provision(*args, **kwargs)
+                        except LbxScopeMismatch:
+                            await expire_create()
+                            raise
+
+                    monkeypatch.setattr(one_time_purchase, "_provision", deadline_before_review)
+            elif scenario == "cancel":
+                delegate = worker.db
+
+                async def cancel_after_claim(lane, function, *args, **kwargs):
+                    result = await delegate(lane, function, *args, **kwargs)
+                    if function is one_time_purchase._claim_assignment:
+                        assert result
+                        raise asyncio.CancelledError
+                    return result
+
+                with monkeypatch.context() as interrupted:
+                    interrupted.setattr(worker, "db", cancel_after_claim)
+                    with pytest.raises(asyncio.CancelledError):
+                        await tick()
+                assert transport.assignment_count == 0
+            elif scenario in {"cancel_before_dispatch", "cancel_at_connect", "cancel_after_dispatch"}:
+                run = PreflightBudget.run
+                before_dispatch = scenario == "cancel_before_dispatch"
+                no_send = scenario != "cancel_after_dispatch"
+                transport.assignment_connect_failed = scenario == "cancel_at_connect"
+                transport.assignment_uncertain = not no_send
+
+                async def expire_and_cancel(budget, source, *, on_schedule=None):
+                    if on_schedule is None:
+                        return await run(budget, source)
+                    waiter = asyncio.current_task()
+                    loop = asyncio.get_running_loop()
+
+                    def cancel_before_send() -> None:
+                        budget.limit_deadline(monotonic(), max_cleanup_seconds=0)
+                        waiter.cancel()
+
+                    def cancel_after_source_starts(task) -> None:
+                        on_schedule(task)
+                        # The source is already queued ahead of this cancellation.
+                        loop.call_soon(waiter.cancel)
+
+                    if before_dispatch:
+                        # Run before the newly created source task checks its budget.
+                        loop.call_soon(cancel_before_send)
+                    return await run(
+                        budget, source, on_schedule=on_schedule if before_dispatch else cancel_after_source_starts
+                    )
+
+                with monkeypatch.context() as interrupted:
+                    interrupted.setattr(PreflightBudget, "run", expire_and_cancel)
+                    with pytest.raises(asyncio.CancelledError):
+                        await tick()
+                assert transport.assignment_count == int(not no_send)
+                transport.assignment_connect_failed = False
+                with factory() as db:
+                    job = db.get(BillingWorkItem, op.id)
+                    if no_send:
+                        assert job.work_state == BillingWorkState.PENDING and "assignment" not in job.payload_document
+                    else:
+                        assert job.work_state == BillingWorkState.RUNNING and "assignment" in job.payload_document
+                        job.lease_expires_at = datetime.now(UTC) - timedelta(seconds=1)
+                        db.commit()
+                if not no_send:
+                    await tick()
+                    assert transport.assignment_count == 1
+                    return
+
+            if scenario in {"deadline", "completed_deadline", "cancel", "cancel_before_dispatch", "cancel_at_connect"}:
+                await tick()
+                assert transport.creates("/subscriptions") == transport.assignment_count == 1
+                await tick()
+                assert service.read_purchase(factory, purchase.user_id, purchase.id).state == "linked"
+                if scenario in {"deadline", "completed_deadline"}:
+                    with factory() as db:
+                        case = db.scalars(
+                            select(ManualReviewCase).where(ManualReviewCase.scope_reference == str(op.id))
+                        ).one()
+                        assert case.case_state == "resolved"
+                        assert db.get(BillingWorkItem, op.id).payload_document["assignment"][
+                            "deadline_review_case_id"
+                        ] == str(case.review_case_id)
+                return
+            if scenario == "uncertain_assignment":
+                await tick()
+                await purchase_recovery.recover_financial(
+                    sources, config, factory=factory, user_id=purchase.user_id, purchase_id=purchase.id
+                )
+                with factory() as db:
+                    assert db.get(BillingWorkItem, op.id).work_state == BillingWorkState.PAUSED
+                assert transport.assignment_count == 1
+                assert service.read_purchase(factory, purchase.user_id, purchase.id).state == "manual_review"
+                return
+
+            await tick()
+            current = service.read_purchase(factory, purchase.user_id, purchase.id)
+            assert current.state == "manual_review" and current.held and current.accepted == purchase.accepted
+            with factory() as db:
+                reasons = set(
+                    db.scalars(
+                        select(ManualReviewCase.reason_code).where(ManualReviewCase.scope_reference == str(op.id))
+                    )
+                )
+                expected_reason = (
+                    "financial_binding_conflict"
+                    if scenario.startswith("scope")
+                    else "accepted_terms_changed_after_preparation"
+                )
+                assert expected_reason in reasons
+                assert len(reasons) == (2 if scenario == "scope_at_deadline" else 1)
+                assert db.get(BillingWorkItem, op.id).work_state == "completed"
+            if scenario.startswith("scope"):
+                transport.subscriptions[0].update(tariff_id=transport.tariff_id, period_id=901)
+            else:
+                for name in ("services", "prices"):
+                    transport.offer.replace(name, f'"price":{changed_price}', '"price":10')
+            with factory() as db:
+                job = db.get(BillingWorkItem, op.id)
+                job.work_state = "pending"  # A stale re-enrollment must not bypass the review.
+                db.commit()
+            await tick()
+            assert transport.assignment_count == 0
+            assert transport.creates("/subscriptions") == int(not before_create)
+        finally:
+            await worker.aclose()
+
+
+@pytest.mark.parametrize(
+    "scenario",
+    [
+        "linked_refund",
+        "first_binding_refund",
+        "first_binding_operator_refund",
+        "concurrent_first_binding_refund",
+        "inventory_first_binding_refund",
+        "inventory_refund_races_binding_review",
+        "operator_refund_races_repeated_review",
+        "widget_agreement_conflict",
+    ],
+)
 async def test_widget_purchase_recovers_once_and_refund_survives_stale_read(
+    scenario: str,
     migrated_database: Engine,
     postgres_session_factory: sessionmaker[Session],
     monkeypatch: pytest.MonkeyPatch,
@@ -247,7 +782,9 @@ async def test_widget_purchase_recovers_once_and_refund_survives_stale_read(
         config,
         selection=link_selection(offer_kind="one_time"),
         principal="os-euid:29001",
-        technical_offer=technical_offer().model_copy(update={"quantity_mode": "fixed_per_purchase"}),
+        technical_offer=technical_offer().model_copy(
+            update={"quantity_mode": TechnicalQuantityMode.FIXED_PER_PURCHASE}
+        ),
         kernel_transport=kernel,
         lbx_transport=lbx,
     )
@@ -316,6 +853,249 @@ async def test_widget_purchase_recovers_once_and_refund_survives_stale_read(
         await process(BillingWorkKind.ONE_TIME_PURCHASE)
         assert not committed().document.grants
         transport.charge_visible = True
+        if scenario == "operator_refund_races_repeated_review":
+            # A competing subscription on a different agreement triggers the ordinary inventory review.
+            transport.agreements.append(transport.agreements[0] | {"agreement_id": 602})
+            transport.subscriptions.append(
+                transport.subscriptions[0] | {"agreement_id": 602, "subscription_id": 601, "outer_id": "competing"}
+            )
+            with factory() as db:
+                hint_inventory(db, db.get(ExternalBillingCustomer, purchase.customer_id))
+                db.commit()
+            await process(BillingWorkKind.CUSTOMER_INVENTORY)
+            reviewed = service.read_purchase(factory, purchase.user_id, purchase.id)
+            evidence = inspect_evidence(factory, config, purchase.user_id, purchase.id)
+            case = next(case for case in evidence["reviews"] if case["reason"] == "customer_inventory_conflict")
+            request = resolution_request(reviewed, evidence, bind=True)
+            op = next(item for item in reviewed.operations if item.id == request.operation_id)
+            prove = purchase_recovery.prove_one_time_settlement
+            transport.funding = "reversed"
+
+            async def repeat_inventory_after_refund(*args: Any, **kwargs: Any) -> SubscriptionProof:
+                proof = await prove(*args, **kwargs)
+                assert proof.complete and proof.one_time_settlement and proof.one_time_settlement.reversed
+                await process(BillingWorkKind.CUSTOMER_INVENTORY)
+                latest = service.read_purchase(factory, purchase.user_id, purchase.id)
+                assert next(item.fence for item in latest.operations if item.id == op.id) != op.fence
+                evidence_after = inspect_evidence(factory, config, purchase.user_id, purchase.id)
+                assert next(item for item in evidence_after["reviews"] if item["reason"] == case["reason"]) == case
+                transport.subscriptions.pop()
+                transport.agreements.pop()
+                return proof
+
+            with monkeypatch.context() as instrumented:
+                instrumented.setattr(purchase_recovery, "prove_one_time_settlement", repeat_inventory_after_refund)
+                with pytest.raises(PurchaseRefused) as stale:
+                    await resolve_review(sources, config, factory=factory, request=request, principal="os-euid:29001")
+                assert stale.value.code in {"purchase_pending", "billing_review_stale"}
+            with factory() as db:
+                retained_refund = db.scalar(
+                    select(BillingStateObservation).where(
+                        BillingStateObservation.purchase_intent_id == purchase.id,
+                        BillingStateObservation.evidence_schema_version == "original-one-time-refund:v1",
+                    )
+                )
+            transport.funding = "settled"
+            reviewed = service.read_purchase(factory, purchase.user_id, purchase.id)
+            evidence = inspect_evidence(factory, config, purchase.user_id, purchase.id)
+            request = resolution_request(reviewed, evidence, bind=True)
+            resolved = await resolve_review(
+                sources, config, factory=factory, request=request, principal="os-euid:29001"
+            )
+            assert resolved["outcome"] == "resolved"
+            await reconcile_subscription(
+                sources.require_lbx(),
+                sources.billing,
+                config,
+                factory=factory,
+                subscription_id=service.linked_subscription_id(factory, purchase),
+            )
+            await process(BillingWorkKind.CUSTOMER_INVENTORY)
+            snapshot = read_access_snapshot(factory, config, purchase.user_id, owner)
+            assert not snapshot.document.allowances and not snapshot.document.grants
+            assert retained_refund is not None and retained_refund.evidence_document["one_time_settlement"]["reversed"]
+            return
+        if scenario in {"inventory_first_binding_refund", "inventory_refund_races_binding_review"}:
+            transport.funding = "reversed"
+            read = purchase_inventory.read_subscription_proof
+            observed: list[SubscriptionProof] = []
+            current = service.read_purchase(factory, purchase.user_id, purchase.id)
+            customer = service.customer_for_purchase(factory, config, current)
+            operation = next(
+                item for item in current.operations if item.kind == ExternalCreateOperationKind.SUBSCRIPTION
+            )
+
+            async def observe_inventory_proof(*args: Any, **kwargs: Any) -> SubscriptionProof:
+                proof = await read(*args, **kwargs)
+                observed.append(proof)
+                if scenario == "inventory_refund_races_binding_review":
+                    # Complete the other read after LBX proves the refund and
+                    # before inventory attempts to persist it.
+                    assert proof.complete and proof.one_time_settlement and proof.one_time_settlement.reversed
+                    point = transport.subscriptions[0]
+                    period_id = point["period_id"]
+                    point["period_id"] = 999
+                    try:
+                        async with sources.billing.operation(bound_scope=False) as other_budget:
+                            assert not await purchase_recovery.recover_one(
+                                sources, config, current, operation, customer, factory, budget=other_budget
+                            )
+                    finally:
+                        point["period_id"] = period_id
+                    reviewed = service.read_purchase(factory, purchase.user_id, purchase.id)
+                    rotated = next(item for item in reviewed.operations if item.id == operation.id)
+                    assert reviewed.state == "manual_review" and rotated.fence != operation.fence
+                return proof
+
+            with monkeypatch.context() as instrumented:
+                instrumented.setattr(purchase_inventory, "read_subscription_proof", observe_inventory_proof)
+                async with sources.billing.operation(bound_scope=False) as budget:
+                    await purchase_inventory.collect_inventory(
+                        sources.require_lbx(),
+                        sources.billing,
+                        config,
+                        factory=factory,
+                        customer=customer,
+                        budget=budget,
+                    )
+            assert any(
+                proof.complete and proof.one_time_settlement is not None and proof.one_time_settlement.reversed
+                for proof in observed
+            )
+            assert service.read_purchase(factory, purchase.user_id, purchase.id).state != "linked"
+            transport.funding = "settled"
+            if scenario == "inventory_refund_races_binding_review":
+                reviewed = service.read_purchase(factory, purchase.user_id, purchase.id)
+                evidence = inspect_evidence(factory, config, purchase.user_id, purchase.id)
+                assert any(
+                    case["reason"] == "financial_binding_conflict" and case["state"] == "open"
+                    for case in evidence["reviews"]
+                )
+                request = resolution_request(reviewed, evidence, bind=True)
+                resolved = await resolve_review(
+                    sources, config, factory=factory, request=request, principal="os-euid:29001"
+                )
+                assert resolved["outcome"] == "resolved"
+                assert not committed().document.grants
+            await process(BillingWorkKind.ONE_TIME_PURCHASE)
+            await reconcile_subscription(
+                sources.require_lbx(),
+                sources.billing,
+                config,
+                factory=factory,
+                subscription_id=service.linked_subscription_id(factory, purchase),
+            )
+            await process(BillingWorkKind.CUSTOMER_INVENTORY)
+            snapshot = read_access_snapshot(factory, config, purchase.user_id, owner)
+            assert not snapshot.document.allowances and not snapshot.document.grants
+            return
+        if scenario in {"first_binding_refund", "first_binding_operator_refund", "concurrent_first_binding_refund"}:
+            transport.funding = "reversed"
+            prove = purchase_recovery.prove_one_time_settlement
+            collect = purchase_inventory.collect_inventory
+            op = next(op for op in purchase.operations if op.kind == ExternalCreateOperationKind.SUBSCRIPTION)
+
+            async def expire_after_refund(*args: Any, **kwargs: Any) -> SubscriptionProof:
+                proof = await prove(*args, **kwargs)
+                if transport.funding == "settled":
+                    return proof
+                assert proof.one_time_settlement and proof.one_time_settlement.reversed
+                assert proof.complete and proof.commercial == CommercialProof.MATCH
+                if scenario == "concurrent_first_binding_refund":
+                    # A competing, stale read binds and grants before the refund writer takes the user lock.
+                    transport.funding = "settled"
+                    current = service.read_purchase(factory, purchase.user_id, purchase.id)
+                    current_op = next(item for item in current.operations if item.id == op.id)
+                    customer = service.customer_for_purchase(factory, config, current)
+                    async with sources.billing.operation(bound_scope=False) as budget:
+                        assert await purchase_recovery.recover_one(
+                            sources, config, current, current_op, customer, factory, budget=budget
+                        )
+                    await reconcile_subscription(
+                        sources.require_lbx(),
+                        sources.billing,
+                        config,
+                        factory=factory,
+                        subscription_id=service.linked_subscription_id(factory, purchase),
+                    )
+                    await process(BillingWorkKind.CUSTOMER_INVENTORY)
+                    assert read_access_snapshot(factory, config, purchase.user_id, owner).document.allowances
+                args[-1].limit_deadline(monotonic(), max_cleanup_seconds=0)
+                return proof
+
+            async def expire_operator_inventory(*args: Any, **kwargs: Any) -> Any:
+                proof = kwargs["reuse"].proof
+                assert proof.one_time_settlement and proof.one_time_settlement.reversed and proof.complete
+                kwargs["budget"].limit_deadline(monotonic(), max_cleanup_seconds=0)
+                return await collect(*args, **kwargs)
+
+            if scenario == "first_binding_operator_refund":
+                with factory() as db:
+                    past = datetime.now(UTC) - timedelta(minutes=1)
+                    for job in db.scalars(select(BillingWorkItem).where(BillingWorkItem.scope_reference == str(op.id))):
+                        if job.work_kind == BillingWorkKind.EXTERNAL_CREATE_RECOVERY:
+                            job.active_recovery_deadline_at = past
+                        elif job.work_kind == BillingWorkKind.EXTERNAL_CREATE_DEADLINE:
+                            job.next_attempt_at = past
+                    db.commit()
+                worker = BillingWorker(config, factory, sources.require_lbx())
+                try:
+                    assert await worker.tick(WorkLane.LOCAL)
+                finally:
+                    await worker.aclose()
+                reviewed = service.read_purchase(factory, purchase.user_id, purchase.id)
+                request = resolution_request(
+                    reviewed, inspect_evidence(factory, config, reviewed.user_id, reviewed.id), bind=True
+                )
+                with monkeypatch.context() as expired:
+                    expired.setattr(purchase_inventory, "collect_inventory", expire_operator_inventory)
+                    with pytest.raises(PreflightDeadlineExceeded):
+                        await resolve_review(
+                            sources, config, factory=factory, request=request, principal="os-euid:29001"
+                        )
+                with factory() as db:
+                    assert db.get(ManualReviewCase, request.case_id).case_state == "open"
+            else:
+                with monkeypatch.context() as expired:
+                    expired.setattr(purchase_recovery, "prove_one_time_settlement", expire_after_refund)
+                    with pytest.raises(PreflightDeadlineExceeded):
+                        await process(BillingWorkKind.ONE_TIME_PURCHASE)
+                with factory() as db:
+                    job = db.get(BillingWorkItem, op.id)
+                    job.lease_expires_at = datetime.now(UTC) - timedelta(seconds=1)
+                    job.next_attempt_at = datetime.now(UTC) - timedelta(seconds=1)
+                    db.commit()
+            assert not committed().document.allowances
+            with factory() as db:
+                observed = db.scalars(
+                    select(BillingStateObservation).where(
+                        BillingStateObservation.evidence_schema_version == "original-one-time-refund:v1"
+                    )
+                ).one()
+                assert observed.evidence_document["one_time_settlement"]["reversed"] is True
+                if scenario == "concurrent_first_binding_refund":
+                    assert observed.subscription_id == service.linked_subscription_id(factory, purchase)
+                else:
+                    assert observed.purchase_intent_id == purchase.id
+            transport.funding = "settled"  # Original posted ledger delivered after the full refund.
+            if scenario == "first_binding_operator_refund":
+                result = await resolve_review(
+                    sources, config, factory=factory, request=request, principal="os-euid:29001"
+                )
+                assert result["outcome"] == "resolved"
+            await process(BillingWorkKind.ONE_TIME_PURCHASE)
+            await reconcile_subscription(
+                sources.require_lbx(),
+                sources.billing,
+                config,
+                factory=factory,
+                subscription_id=service.linked_subscription_id(factory, purchase),
+            )
+            await process(BillingWorkKind.CUSTOMER_INVENTORY)
+            snapshot = read_access_snapshot(factory, config, purchase.user_id, owner)
+            assert not snapshot.document.allowances and not snapshot.document.grants
+            assert transport.creates("/subscriptions") == transport.assignment_count == 1
+            return
         await process(BillingWorkKind.ONE_TIME_PURCHASE)
         assert service.read_purchase(factory, purchase.user_id, purchase.id).state == "linked"
         assert (
@@ -361,7 +1141,9 @@ async def test_widget_purchase_recovers_once_and_refund_survives_stale_read(
             config,
             selection=link_selection(product_id="synthetic_summary", tariff_id=702, offer_kind="one_time"),
             principal="os-euid:29001",
-            technical_offer=summary_offer().model_copy(update={"quantity_mode": "fixed_per_purchase"}),
+            technical_offer=summary_offer().model_copy(
+                update={"quantity_mode": TechnicalQuantityMode.FIXED_PER_PURCHASE}
+            ),
             kernel_transport=kernel,
             lbx_transport=lbx,
         )
@@ -399,6 +1181,21 @@ async def test_widget_purchase_recovers_once_and_refund_survives_stale_read(
             purchase_id=second_purchase.id,
         )
         assert prepared_summary.one_time_payment_ready
+        if scenario == "widget_agreement_conflict":
+            assert read_access_snapshot(factory, config, purchase.user_id, owner).document.allowances == (allowance,)
+            customer_key = transport.customer.pop("outer_id")
+            with pytest.raises(BillingRefused, match="billing_source_invalid_response"):
+                await bootstrap_account(sources, config, factory=factory, token=TOKEN, purchase_id=second_purchase.id)
+            assert read_access_snapshot(factory, config, purchase.user_id, owner).document.allowances == (allowance,)
+            assert service.read_purchase(factory, second_purchase.user_id, second_purchase.id).one_time_payment_ready
+            transport.customer["outer_id"] = customer_key
+            summary.agreements[0]["organization_id"] = 999
+            with pytest.raises(BillingRefused, match="purchase_review_required"):
+                await bootstrap_account(sources, config, factory=factory, token=TOKEN, purchase_id=second_purchase.id)
+            assert read_access_snapshot(factory, config, purchase.user_id, owner).document.allowances == (allowance,)
+            conflict = service.read_purchase(factory, purchase.user_id, second_purchase.id)
+            assert conflict.state == "manual_review" and conflict.held
+            return
         await bootstrap_account(sources, config, factory=factory, token=TOKEN, purchase_id=second_purchase.id)
         summary.funding = "credited"
         for _ in range(3):
@@ -443,8 +1240,43 @@ async def test_widget_purchase_recovers_once_and_refund_survives_stale_read(
             with pytest.raises(BillingRefused, match="paid_usage_unavailable"):
                 await usage_api.read(config, TOKEN)
 
-        transport.funding = "reversed"
-        await process(BillingWorkKind.SUBSCRIPTION_RECONCILIATION)
+        settlement_proved = False
+        prove = lbx_reconciliation.prove_one_time_settlement
+        check = PreflightBudget.check
+
+        async def prove_settlement(*args, **kwargs):
+            nonlocal settlement_proved
+            proof = await prove(*args, **kwargs)
+            settlement_proved = proof.one_time_settlement is not None
+            return proof
+
+        def expire_after_settlement(budget: PreflightBudget) -> None:
+            nonlocal settlement_proved
+            if settlement_proved:
+                settlement_proved = False
+                raise PreflightDeadlineExceeded()
+            check(budget)
+
+        with monkeypatch.context() as deadline:
+            deadline.setattr(lbx_reconciliation, "prove_one_time_settlement", prove_settlement)
+            deadline.setattr(PreflightBudget, "check", expire_after_settlement)
+            subscription_id = service.linked_subscription_id(factory, purchase)
+            revision_before_expiry = committed().revision
+            paid = await reconcile_subscription(
+                sources.require_lbx(), sources.billing, config, factory=factory, subscription_id=subscription_id
+            )
+            assert not paid.proof.complete and paid.proof.one_time_settlement is None
+            assert "read_budget_exhausted" in paid.proof.reasons and committed().revision == revision_before_expiry
+            transport.funding = "reversed"
+            result = await reconcile_subscription(
+                sources.require_lbx(),
+                sources.billing,
+                config,
+                factory=factory,
+                subscription_id=subscription_id,
+            )
+        assert not result.proof.complete and "read_budget_exhausted" in result.proof.reasons
+        assert result.proof.one_time_settlement and result.proof.one_time_settlement.reversed
         revoked = committed()
         assert revoked.revision == first_snapshot.revision + 1 and revoked.document.allowances == (summary_allowance,)
         transport.funding = "settled"  # Old posted ledger delivered again after a proven full return.
@@ -455,6 +1287,45 @@ async def test_widget_purchase_recovers_once_and_refund_survives_stale_read(
         historical = next(item for item in usage.items if item.product_id == "proposal_ai")
         assert str(historical.allowance_id) == allowance.allowance_id
         assert historical.classification == UsageClassification.HISTORICAL
+        # The operator has a real commercial review to resolve on the other package.
+        summary_id = service.linked_subscription_id(factory, second_purchase)
+        line_item = summary.subscriptions[0]["services"][0]
+        line_item["price"] = 11
+        await reconcile_subscription(
+            sources.require_lbx(), sources.billing, config, factory=factory, subscription_id=summary_id
+        )
+        reviewed = service.read_purchase(factory, second_purchase.user_id, second_purchase.id)
+        assert reviewed.state == "manual_review"
+        evidence = inspect_evidence(factory, config, reviewed.user_id, reviewed.id)
+        request = resolution_request(reviewed, evidence)
+        line_item["price"] = 10
+        summary.funding = "reversed"
+        collect = purchase_inventory.collect_inventory
+
+        async def expire_before_inventory(*args, **kwargs):
+            proof = kwargs["reuse"].proof
+            assert proof.one_time_settlement and proof.one_time_settlement.reversed and proof.complete
+            kwargs["budget"].limit_deadline(monotonic(), max_cleanup_seconds=0)
+            return await collect(*args, **kwargs)
+
+        with monkeypatch.context() as operator_timeout:
+            operator_timeout.setattr(purchase_inventory, "collect_inventory", expire_before_inventory)
+            with pytest.raises(BillingRefused, match="billing_review_proof_incomplete"):
+                await resolve_review(sources, config, factory=factory, request=request, principal="os-euid:29001")
+        with factory() as db:
+            case = db.get(ManualReviewCase, request.case_id)
+            subscription = db.get(ExternalSubscription, summary_id)
+            observation = db.get(BillingStateObservation, subscription.latest_observation_id)
+            assert case.case_state == "open"
+            assert observation.evidence_document["one_time_settlement"]["reversed"] is True
+
+        summary.funding = "settled"
+        evidence = inspect_evidence(factory, config, reviewed.user_id, reviewed.id)
+        await resolve_review(
+            sources, config, factory=factory, request=resolution_request(reviewed, evidence), principal="os-euid:29001"
+        )
+        assert committed().document.allowances == ()
+
         with factory() as db:
             saved = db.scalars(select(PurchasedAllowance).where(PurchasedAllowance.product_id == "proposal_ai")).one()
             assert saved.source_payment_id == "106" and saved.purchase_intent_id == purchase.id

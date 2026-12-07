@@ -27,6 +27,10 @@ RESTORABLE = {
 BINDABLE = {"financial_binding_conflict", "accepted_terms_changed_after_preparation", "customer_inventory_conflict"}
 
 
+def unknown_outcome_reason(kind: Kind) -> str:
+    return f"external_create_outcome_unknown:{kind.value}"
+
+
 def digest(value: object) -> str:
     return commercial_digest(canonical_document(value))
 
@@ -143,6 +147,8 @@ def validate_case(
         if request.resolution == "restore-original"
         else BINDABLE
     )
+    if request.resolution == "bind-original" and purchase.accepted.offer.one_time_amount is not None:
+        supported = supported | {unknown_outcome_reason(Kind.SUBSCRIPTION)}
     if case.reason_code not in supported:
         raise PurchaseRefused("billing_review_resolution_unsupported", 409)
     if request.resolution == "bind-original" and (case.scope_kind, case.scope_reference) != (

@@ -86,12 +86,18 @@ def normalize_subscription(
         )
     if subscription is not None:
         relationship_pairs.append((subscription.agreement_id, int(subject.agreement_id)))
+    original_key_conflict = (
+        subscription is not None
+        and isinstance(subject, SubscriptionCandidateSubject)
+        and subject.subscription_key is not None
+        and subscription.outer_id not in {None, subject.subscription_key}
+    )
     pairs = customer_pairs + relationship_pairs
-    if any(value is not None and value != wanted for value, wanted in pairs):
+    if original_key_conflict or any(value is not None and value != wanted for value, wanted in pairs):
         identity = IdentityProof.CONFLICT
         if any(value is not None and value != wanted for value, wanted in customer_pairs):
             reasons.extend(("customer_identity_conflict", "customer_original_key_mismatch"))
-        if any(value is not None and value != wanted for value, wanted in relationship_pairs):
+        if original_key_conflict or any(value is not None and value != wanted for value, wanted in relationship_pairs):
             reasons.append("subscription_identity_conflict")
     elif all(value is not None for value, _ in pairs) and (
         len(pairs) == 5
@@ -334,6 +340,7 @@ async def read_subscription_proof(
     proof = normalize_subscription(
         subject, configuration, user=user, agreement=agreement, tariff=tariff, subscription=subscription
     )
+    lifecycle_before_ledger = proof.lifecycle
     if subject.purchase.accepted.offer.one_time_amount is not None:
         try:
             proof = await prove_one_time_settlement(
@@ -380,7 +387,18 @@ async def read_subscription_proof(
     except PreflightDeadlineExceeded:
         failures.append("read_budget_exhausted")
     if proof.one_time_settlement is not None and (failures or proof.identity != IdentityProof.MATCH):
-        proof = replace(proof, one_time_settlement=None, financial=None, complete=False)
+        if proof.identity == IdentityProof.MATCH and proof.one_time_settlement.reversed:
+            proof = replace(proof, complete=False)
+        else:
+            # A plain end discovered alongside positive ledger proof cannot
+            # become a denial just because that proof missed the read budget.
+            proof = replace(
+                proof,
+                one_time_settlement=None,
+                financial=None,
+                lifecycle=lifecycle_before_ledger if proof.identity == IdentityProof.MATCH else proof.lifecycle,
+                complete=False,
+            )
     return replace(
         proof,
         read_started_at=started,

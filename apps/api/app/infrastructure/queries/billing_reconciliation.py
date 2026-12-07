@@ -20,6 +20,34 @@ def database_now(db: Session) -> datetime:
     return db.scalar(select(clock))
 
 
+def retained_one_time_settlement(db: Session, subscription_id: UUID) -> object:
+    stored = BillingStateObservation.evidence_document["one_time_settlement"]
+    return db.scalar(
+        select(stored)
+        .where(
+            BillingStateObservation.subscription_id == subscription_id,
+            stored.as_string().is_not(None),
+        )
+        .order_by((stored["reversed"].as_string() == "true").desc().nulls_last(), BillingStateObservation.observed_at)
+        .limit(1)
+    )
+
+
+def original_refund(db: Session, purchase_id: UUID, *, schema: str) -> tuple[str | None, object] | None:
+    document = BillingStateObservation.evidence_document
+    row = db.execute(
+        select(document["provider_subscription_id"].as_string(), document["one_time_settlement"])
+        .where(
+            BillingStateObservation.purchase_intent_id == purchase_id,
+            BillingStateObservation.evidence_schema_version == schema,
+            BillingStateObservation.observation_kind == BillingStateObservationKind.TARGET_PRODUCT_DISCOVERY,
+        )
+        .order_by(BillingStateObservation.observed_at)
+        .limit(1)
+    ).first()
+    return (row[0], row[1]) if row is not None else None
+
+
 def subscription(db: Session, subscription_id: UUID, *, lock: bool = False) -> ExternalSubscription | None:
     statement = select(ExternalSubscription).where(ExternalSubscription.subscription_id == subscription_id)
     if lock:

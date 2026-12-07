@@ -3,16 +3,21 @@
 from uuid import UUID
 
 from sqlalchemy import Text, exists, func, or_, select
-from sqlalchemy.orm import Session
+from sqlalchemy.orm import Session, aliased
 
 from app.core.settings import Settings
 from app.models import (
+    BillingPurchaseScopeHold,
     BillingWorkItem,
+    BillingWorkKind,
+    BillingWorkState,
     ExternalBillingCustomer,
     ExternalCreateOperation,
     ExternalCreateOperationKind as Kind,
     ExternalCreateOperationState as State,
+    ManualReviewCase,
     PurchaseIntent,
+    PurchaseIntentState,
     User,
 )
 
@@ -84,13 +89,75 @@ def missing_inventory(db: Session, configuration: Settings, *, account: str) -> 
     )
 
 
+def completed_one_time_deadline_work(
+    db: Session, configuration: Settings, *, account: str, deadline_reason: str
+) -> list[BillingWorkItem]:
+    job = BillingWorkItem
+    operation = ExternalCreateOperation
+    purchase = PurchaseIntent
+    review = ManualReviewCase
+    purchase_operations = (
+        select(func.cast(operation.create_operation_id, Text))
+        .where(operation.purchase_intent_id == purchase.purchase_intent_id)
+        .correlate(purchase)
+    )
+    deadline_only = (
+        select(func.count())
+        .where(
+            review.scope_kind == "create_operation",
+            review.scope_reference.in_(purchase_operations),
+            review.case_state == "open",
+        )
+        .having(
+            func.count() == 1,
+            func.count().filter(review.scope_reference == job.scope_reference, review.reason_code == deadline_reason)
+            == 1,
+        )
+        .correlate(purchase, job)
+        .exists()
+    )
+    recovery = aliased(BillingWorkItem)
+    original_known = (
+        select(recovery.work_item_id)
+        .where(
+            recovery.work_kind == BillingWorkKind.EXTERNAL_CREATE_RECOVERY,
+            recovery.coalescing_key == job.scope_reference,
+            recovery.payload_document["candidate_id"].as_string().is_not(None),
+        )
+        .correlate(job)
+        .exists()
+    )
+    return list(
+        db.scalars(
+            select(job)
+            .join(operation, operation.create_operation_id == job.work_item_id)
+            .join(purchase, purchase.purchase_intent_id == operation.purchase_intent_id)
+            .join(BillingPurchaseScopeHold, BillingPurchaseScopeHold.purchase_intent_id == purchase.purchase_intent_id)
+            .join(User, User.id == purchase.user_id)
+            .where(
+                job.work_kind == BillingWorkKind.ONE_TIME_PURCHASE,
+                job.work_state == BillingWorkState.COMPLETED,
+                purchase.external_billing_account_id == account,
+                purchase.state == PurchaseIntentState.MANUAL_REVIEW,
+                operation.operation_state == State.MANUAL_REVIEW,
+                operation.bound_external_object_id.is_(None),
+                User.tenant_id == configuration.instance_tenant_id,
+                User.region == configuration.instance_region,
+                deadline_only,
+                original_known,
+            )
+            .order_by(job.work_item_id)
+            .limit(configuration.billing_worker_scan_batch_size)
+            .with_for_update(of=job, skip_locked=True)
+        )
+    )
+
+
 def customer(db: Session, identity: UUID) -> ExternalBillingCustomer | None:
     return db.get(ExternalBillingCustomer, identity)
 
 
 def customer_purchases(db: Session, identity: UUID) -> list[PurchaseIntent]:
-    from app.models import BillingPurchaseScopeHold
-
     return list(
         db.scalars(
             select(PurchaseIntent)

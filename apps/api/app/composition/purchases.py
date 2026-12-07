@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from functools import partial
 from uuid import UUID
 
 from starlette.concurrency import run_in_threadpool
@@ -11,6 +12,7 @@ from app.composition.catalog import catalog_preview
 from app.composition.purchase_offer import live_original, require_configured_seller
 from app.composition.purchase_terms import current_technical_terms
 from app.composition.purchase_recovery import (
+    claim_before_financial_send,
     recover_financial as recover_financial,
     find_financial as _find_financial,
     recover_one as _recover_one,
@@ -44,7 +46,7 @@ from app.composition.purchase_inventory import collect_inventory
 from app.infrastructure.preflight import PreflightBudget, PreflightDeadlineExceeded
 from app.integrations.lbx._transport import customer_diagnostics
 from app.integrations.lbx.current_offer import current_billing_date
-from app.integrations.lbx.errors import LbxCreateNotSent, LbxError, LbxScopeMismatch
+from app.integrations.lbx.errors import LbxCreateCancelledNotSent, LbxCreateNotSent, LbxError, LbxScopeMismatch
 from app.integrations.lbx.financial import (
     NewAgreement,
     NewSubscription,
@@ -118,12 +120,8 @@ async def _prepare(
     token: str,
 ) -> Purchase:
     client = sources.require_lbx()
-    kinds = (
-        (Kind.AGREEMENT,)
-        if purchase.accepted.offer.one_time_amount is not None
-        else (Kind.AGREEMENT, Kind.SUBSCRIPTION)
-    )
-    for kind in kinds:
+    one_time = purchase.accepted.offer.one_time_amount is not None
+    for kind in (Kind.AGREEMENT, Kind.SUBSCRIPTION):
         purchase = await run_in_threadpool(service.read_purchase, factory, purchase.user_id, purchase.id)
         # A concurrent first binder has already completed preparation. Do not
         # replay known-subscription reads through the financial binder.
@@ -135,12 +133,17 @@ async def _prepare(
             if operation.state != State.BOUND:
                 break
             continue
+        recover_original = _recover_one
+        if one_time and kind == Kind.SUBSCRIPTION:
+            if operation.state != State.MANUAL_REVIEW:
+                break  # Only the provisioning worker performs a one-time subscription CREATE.
+            recover_original = partial(_recover_one, allow_assignment_resume=True)
         if operation.state == State.MANUAL_REVIEW and operation.deadline is None:
             break  # A pre-send review has no original possible-send operation to recover.
         with customer_diagnostics(str(operation.id)):
             if operation.state not in {State.PENDING, State.PROVEN_NOT_SENT}:
                 try:
-                    recovered = await _recover_one(
+                    recovered = await recover_original(
                         sources, configuration, purchase, operation, customer, factory, budget=budget
                     )
                 except PurchaseRefused as error:
@@ -211,15 +214,19 @@ async def _prepare(
                     outer_id=operation.key,
                 )
             budget.check()
-            operation = await run_in_threadpool(
-                financial.claim_financial,
+            operation = await claim_before_financial_send(
+                run_in_threadpool(
+                    financial.claim_financial,
+                    factory,
+                    purchase,
+                    operation,
+                    command.request_document(),
+                    configuration=configuration,
+                    token=token,
+                    inventory=inventory,
+                ),
                 factory,
                 purchase,
-                operation,
-                command.request_document(),
-                configuration=configuration,
-                token=token,
-                inventory=inventory,
             )
             if not operation.may_send:
                 break
@@ -231,6 +238,9 @@ async def _prepare(
                 receipt_recorded = await run_in_threadpool(
                     financial.record_receipt, factory, purchase, operation, provider_id
                 )
+            except LbxCreateCancelledNotSent:
+                await run_in_threadpool(financial.proven_not_sent, factory, purchase, operation)
+                raise
             except LbxCreateNotSent:
                 await run_in_threadpool(financial.proven_not_sent, factory, purchase, operation)
                 break  # Resume only on another explicit advance; never retry this attempt.

@@ -11,6 +11,7 @@ from sqlalchemy.orm import Session
 from starlette.concurrency import run_in_threadpool
 
 from app.composition.sources import SourceResources
+from app.core.errors import AppError
 from app.core.settings import Settings
 from app.domains.billing.contracts import BillingRefused
 from app.domains.billing.paid_allowances import frozen_cycle_offset
@@ -35,7 +36,11 @@ from app.domains.billing.operator_contracts import ReviewResolution
 from app.integrations.lbx.calendar import retain_calendar
 from app.integrations.lbx.client import LbxServerClient
 from app.integrations.lbx.reconciliation import read_subscription_proof as read_lbx_subscription_proof
-from app.models import BillingStateObservation, ExternalSubscription
+from app.models import (
+    BillingStateObservation,
+    ExternalSubscription,
+    ExternalSubscriptionFinancialAccessStatus as Financial,
+)
 
 
 def _retain_lbx_calendar(
@@ -106,6 +111,16 @@ async def reconcile_subscription(
     # Claim is committed before admission/HTTP; each delegated unit owns its DB.
     # Failure/cancellation leaves a finite lease for safe subsequent reclaim.
     started = await delegate(read_source_time, factory)
+    apply = partial(
+        delegate,
+        apply_reconciliation,
+        factory,
+        subject,
+        work_claim=work_claim,
+        clock_skew_seconds=configuration.paid_access_clock_skew_seconds,
+        metering_policy=MeteringPolicy.for_environment(configuration.app_env),
+    )
+    proof: SubscriptionProof | None = None
     try:
         async with _budget(admission, budget) as active_budget:
             proof = await read_subscription_proof(
@@ -122,15 +137,7 @@ async def reconcile_subscription(
                     # Keep canonical owner/fence/time checks before any negative write.
                     # A timely customer negative survives later I/O budget exhaustion,
                     # but cannot authorize or audit a successful operator resolution.
-                    await delegate(
-                        apply_reconciliation,
-                        factory,
-                        subject,
-                        proof,
-                        work_claim=work_claim,
-                        clock_skew_seconds=configuration.paid_access_clock_skew_seconds,
-                        metering_policy=MeteringPolicy.for_environment(configuration.app_env),
-                    )
+                    await apply(proof)
                     raise InventoryStale()
                 from app.composition.purchase_inventory import collect_inventory
                 from app.domains.purchases.inventory_contracts import InventoryCandidateProof
@@ -150,10 +157,27 @@ async def reconcile_subscription(
                     subject.purchase, original=True, primary=resolution.request.resolution == "select-primary"
                 )
                 resolution = replace(resolution, inventory=inventory)
-    except PreflightDeadlineExceeded:
-        # Record a failed attempt, never apply facts returned after its budget.
-        # Preflight retains any unfinished HTTP/cleanup resource ownership.
-        proof = SubscriptionProof(
+        return await apply(proof, resolution=resolution, retain_calendar=_retain_lbx_calendar)
+    except AppError as error:
+        if (
+            resolution is not None
+            and proof is not None
+            and proof.identity == IdentityProof.MATCH
+            and proof.financial == Financial.BLOCKED
+            and proof.one_time_settlement is not None
+            and proof.one_time_settlement.reversed
+        ):
+            # A proven return is independently authoritative. Apply it under
+            # the same source fence while leaving the rejected operator case open.
+            await apply(proof)
+            if isinstance(error, PreflightDeadlineExceeded):
+                raise BillingRefused("billing_review_proof_incomplete", 409) from None
+            raise
+        if not isinstance(error, PreflightDeadlineExceeded):
+            raise
+    # Record the failed read when no usable proof survived its budget.
+    return await apply(
+        SubscriptionProof(
             started,
             await delegate(read_source_time, factory),
             IdentityProof.INCOMPLETE,
@@ -165,16 +189,8 @@ async def reconcile_subscription(
             False,
             ("read_budget_exhausted",),
             (),
-        )
-    return await delegate(
-        apply_reconciliation,
-        factory,
-        subject,
-        proof,
-        work_claim=work_claim,
+        ),
         resolution=resolution,
-        clock_skew_seconds=configuration.paid_access_clock_skew_seconds,
-        metering_policy=MeteringPolicy.for_environment(configuration.app_env),
         retain_calendar=_retain_lbx_calendar,
     )
 

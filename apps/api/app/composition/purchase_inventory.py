@@ -15,6 +15,9 @@ from app.domains.billing.paid_policy import CandidateConclusion as Conclusion, P
 from app.domains.billing.background_recovery import customer_snapshot
 from app.domains.billing.contracts import CustomerOpen
 from app.domains.billing.customer_conflicts import record_customer_conflict
+from app.domains.billing.one_time_settlement import confirmed_refund
+from app.domains.billing.operator_cases import digest
+from app.domains.billing.operator_contracts import OriginalOperationProof
 from app.domains.billing.reconciliation_contracts import (
     CommercialProof,
     IdentityProof,
@@ -26,6 +29,7 @@ from app.domains.purchases import financial, service
 from app.domains.purchases.contracts import Purchase, PurchaseInventoryIncomplete
 from app.domains.purchases.inventory import same_purchase
 from app.domains.purchases.inventory_contracts import InventoryCandidateProof, InventoryResult, InventoryStale
+from app.domains.purchases.preparation import preserve_original_refund
 from app.infrastructure.preflight import (
     PreflightAdmission,
     PreflightBudget,
@@ -227,23 +231,42 @@ async def collect_inventory(
             # UNKNOWN candidate, even when LBX now places it on this agreement.
             if candidate is not None and known is None and owner is not None:
                 operation = next(op for op in owner.operations if op.kind == Kind.SUBSCRIPTION)
+                one_time = owner.accepted.offer.one_time_amount is not None
+                reuses_original = (
+                    reuse is not None
+                    and owner.id == reuse.purchase.id
+                    and str(candidate.subscription_id) == reuse.provider_id
+                )
+                if (
+                    one_time
+                    and operation.bound_id is None
+                    and not reuses_original
+                    and (
+                        operation.state == State.MANUAL_REVIEW
+                        or (operation.deadline is not None and operation.deadline <= started)
+                    )
+                ):
+                    # Explicit recovery supplies its own proof through reuse.
+                    complete = False
+                    continue
                 if counts[candidate.agreement_id] == 1 and operation.bound_id is None:
-                    if (
-                        reuse is not None
-                        and owner.id == reuse.purchase.id
-                        and str(candidate.subscription_id) == reuse.provider_id
-                    ):
+                    if reuse is not None and reuses_original:
                         proof = reuse.proof
                     elif operation.state in {State.POSSIBLE_SEND, State.UNKNOWN, State.MANUAL_REVIEW}:
                         from app.composition.purchase_recovery import original_command
 
+                        if one_time and candidate.outer_id != operation.key:
+                            conflicts.add(owner.id)
+                            complete = False
+                            continue
                         try:
+                            command = original_command(owner, operation, current)
                             original_pending = await delegate(
                                 financial.original_request,
                                 factory,
                                 owner,
                                 operation,
-                                original_command(owner, operation, current),
+                                command,
                             )
                         except AppError:
                             complete = False
@@ -259,13 +282,31 @@ async def collect_inventory(
                         proof = await read_subscription_proof(
                             client,
                             SubscriptionCandidateSubject(
-                                owner, current, agreement.bound_id, agreement.key, str(candidate.subscription_id)
+                                owner,
+                                current,
+                                agreement.bound_id,
+                                agreement.key,
+                                str(candidate.subscription_id),
+                                subscription_key=operation.key if one_time else None,
                             ),
                             configuration,
                             factory=factory,
                             budget=budget,
                             delegate=delegate,
                         )
+                        if (
+                            confirmed_refund(proof) is not None
+                            and proof.identity == IdentityProof.MATCH
+                            and proof.commercial == CommercialProof.MATCH
+                        ):
+                            # A later inventory failure cannot undo an already
+                            # verified refund of this exact original purchase.
+                            original = OriginalOperationProof(
+                                proof.read_started_at, proof.read_finished_at, digest(command), current, proof, None
+                            )
+                            await delegate(
+                                preserve_original_refund, factory, owner, operation, candidate.subscription_id, original
+                            )
                     else:
                         proof = None
                     if proof is not None:

@@ -614,7 +614,8 @@ not that payment or positive source proof was established. Exit 1 returns only
 - `recover`: bounded GET-only recovery of the original possible-send operation.
   It may prove a binding or close deadline-only review, but cannot send CREATE,
   adopt PENDING/PROVEN_NOT_SENT or clear known conflicts. For a bound subscription,
-  use `reconcile`.
+  use `reconcile`. For a [one-time package](#one-time-package-checkout-on-lbx-043),
+  it can queue the first assignment of a proven original blank subscription.
 - `reconcile`: bounded authoritative recheck of the canonical subscription.
   It records waiting/active/blocked/ended/incomplete/conflicting evidence and
   schedules follow-up. Known conflicts remain open. The budget is
@@ -658,7 +659,9 @@ the saved result without source calls.
 `bind-original` also requires `--operation-id` and `--expected-operation-fence`, with
 no reconciliation expectations. Supported cases are financial_binding_conflict /
 accepted_terms_changed_after_preparation / customer_inventory_conflict on an
-unbound possible-send financial operation. Complete bounded discovery must prove exactly one original candidate,
+unbound possible-send financial operation. For a one-time subscription, the
+deadline review also accepts `bind-original` under the same evidence rules.
+Complete bounded discovery must prove exactly one original candidate,
 even with a saved receipt. Saved request/correlation/accepted terms, original
 agreement date and supported subscription lifecycle/policy must match. Binding
 enrolls reconciliation without itself renewing trust. This includes a proved
@@ -1110,22 +1113,65 @@ leave the purchase unverified. Ask the operator to inspect the original
 agreement, payment, prepayment, subscription instance, assigned service and
 charge. Keep the purchase and correlation keys when investigating delays.
 
-An ambiguous assignment is recovered through reads of the original
-subscription and scoped ledger. Use the recorded attempted instance and date
-when investigating it. Repeating the POST or charging the buyer again can
-duplicate the service. The provider's API history retention horizon remains
-unmeasured on this profile. If authoritative history becomes unavailable,
-source trust expires while the original allowance and historical usage remain
-durable.
+After funding, a changed offer fingerprint or an explicitly unsellable offer
+parks the purchase for manual review with the accepted terms and original
+payment intact. A proven identity or commercial scope conflict also parks
+the purchase. A later matching catalog or subscription read does not authorize
+renewed provisioning. Resolve the financial outcome using the original
+agreement and payment in LBX. An agreement or subscription conflict during
+Widget admission affects its purchase only. A proven customer identity conflict
+still follows the customer-wide path.
+
+At the original subscription CREATE deadline, automatic discovery pauses if
+Portal has no recorded candidate. The pause survives queue repair and customer
+inventory. If a blank subscription appears later, the buyer can use the product
+page's recovery action or the operator can run `billing-purchase recover`.
+Those actions use GET to prove the original blank and re-enroll its assignment
+while the deadline is the sole review and no possible assignment is recorded.
+The worker verifies funding, terms and the blank instance again before the
+first assignment. Its reservation records the deadline review for audit.
+
+If LBX temporarily returns an empty subscription list after the candidate is
+recorded, the active worker retries on its normal cadence and preserves any
+assignment reservation. The purchase page continues polling while recovery is
+active.
+
+`bind-original` requires a subscription with an established assignment and
+settlement. An ambiguous assignment is recovered through reads of the original
+subscription and scoped ledger. Use the recorded instance and date when
+investigating it. Repeating the POST or charging the buyer again can duplicate
+the service.
+
+A proven pre-dispatch cancellation releases the agreement CREATE, subscription
+CREATE or assignment for retry under its existing fence. The provider's API
+history retention horizon remains unmeasured on this profile. If authoritative
+history becomes unavailable, source trust expires while the original allowance
+and historical usage remain durable.
+
+A timely, identity-matched full refund remains a block if the reconciliation
+budget expires after the refund proof. Before the first subscription binding,
+Portal records the refund against the original purchase and provider
+subscription when either recovery or customer inventory proves it. The binding
+carries this block forward even if LBX next returns stale posted-payment
+evidence. If the operator's inventory check expires, the source writer retains
+the refund and the review stays open. A repeat inventory review can make
+`bind-original` return `billing_review_stale` after Portal has saved the refund.
+Use `inspect` to obtain the current case and operation fence before retrying the
+audited bind.
+
+With positive payment evidence and an ordinary subscription end, an incomplete
+read leaves the prior access bounded by its saved trust deadline.
 
 Apply migration `20261207_0015` before enabling one-time links on the sandbox.
 Use `--offer-kind one_time` in the ordinary operator dry-run and publication.
 The verified LBX 043 selection uses seller 21, tariff 38, period 4 and tariff
-service 1. The published allowance quantity is the technical package size
-and the commercial service quantity remains one.
+service 1. Set `--allowance-quantity` to the positive integer size of the
+technical package. The commercial service quantity remains one.
 See [product linking](ANY-709-billing-runbook.md#cli-execution-and-product-linking)
 for the operator command and the revision guard.
 
-Disable new one-time offers before rollback planning. After any one-time
-purchase has been prepared, retain the migration and use a compatible release
-that understands its queue, observations and allowance shape.
+Stop writers and disable new one-time offers before rollback planning.
+Migration `20261207_0015` refuses downgrade once a one-time mapping revision or
+accepted purchase snapshot has been saved, even before financial preparation.
+Retain the migration and use a release with ANY-937 one-time support for saved
+terms, the queue, observations and the allowance shape.

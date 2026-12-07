@@ -280,7 +280,9 @@ connection charges without proven quantity semantics remain unsupported.
 
 ANY-766 Step 3 requires all three technical flags for `dry-run` and `publish`.
 The operator supplies an owner-approved integer `APPROVED_ALLOWANCE_QUANTITY`;
-there is no launch default. Zero is a finite zero allowance. Booleans, floats,
+there is no launch default. Periodic offers accept zero as a finite allowance.
+The [one-time LBX 043 profile](billing-background-operations.md#one-time-package-checkout-on-lbx-043)
+requires a positive `--allowance-quantity`. Booleans, floats,
 negative values and values above 2^53−1 are rejected. `--quantity` still selects
 LBX commercial service quantity; it never determines the technical allowance.
 The exact product/metric/unit must be enabled in its freshly read configured
@@ -476,11 +478,11 @@ Use the session of the purchase owner with a verified email for these requests.
    that already has a purchase, including omitting its original digest, returns
    `409 purchase_idempotency_conflict`. The existing hold still applies to a new
    key. `terms_changed` requires fresh review and explicit consent.
-3. Explicit `POST /api/purchase-intents/<id>/advance` ensures the shared customer,
-   dedicated non-offer agreement for the configured seller, and selected
-   tariff/period/service/quantity. It requests balance-gated activation, omitting
-   manual/demo activation and subscription start dates. Original accepted terms
-   and customer-wide same-tariff inventory are checked before **each** new
+3. For periodic purchases, explicit `POST /api/purchase-intents/<id>/advance`
+   ensures the shared customer, dedicated non-offer agreement for the configured
+   seller, and selected tariff/period/service/quantity. It requests balance-gated
+   activation, omitting manual/demo activation and subscription start dates.
+   Original accepted terms and customer-wide same-tariff inventory are checked before **each** new
    financial send, including subscription continuation after proven no-send.
    Incomplete inventory stays pending. A competitor blocks unsent admission while
    preserving PENDING/PROVEN_NOT_SENT evidence and explicit continuation after
@@ -502,12 +504,19 @@ Use the session of the purchase owner with a verified email for these requests.
    its saved outcome after release. Authenticated `GET /api/purchase-intents`
    lists held purchases with UUID cursor pagination (default 50, maximum 100).
    All three routes read saved Portal records.
-5. `POST /api/billing/widget-bootstrap` with `{"purchase_intent_id":"<id>"}`
-   requires fresh original customer/agreement/seller and effective subscription
-   proof. The payment response identifies the proven agreement and seller and
-   enables only the payment action. To open the account view, send the JSON
-   body `{}`. The Widget covers the whole customer account. The buyer selects
-   the agreement identified by the Portal.
+5. For periodic purchases, `POST /api/billing/widget-bootstrap` with
+   `{"purchase_intent_id":"<id>"}` requires fresh original customer/agreement/seller
+   and effective subscription proof. The payment response identifies the proven
+   agreement and seller and enables only the payment action. To open the account
+   view, send the JSON body `{}`. The Widget covers the whole customer account.
+   The buyer selects the agreement identified by the Portal.
+
+For a [one-time package on LBX 043](billing-background-operations.md#one-time-package-checkout-on-lbx-043),
+`advance` prepares the dedicated agreement. Use the same `widget-bootstrap`
+request once the saved response has `one_time_payment_ready=true`. The Portal
+checks the current customer, offer, agreement and ledger. The worker creates
+the subscription and assigns the service after verifying funding on the
+original agreement.
 
 The backend owns Widget presentation, payment target and action flags. The
 frontend consumes that successful typed response without rechecking those
@@ -533,12 +542,14 @@ separately through shared authoritative reconciliation and complete inventory.
 
 `inspect` is local/read-only. `recover` reads LBX with GET requests and writes
 fenced, point-proven bindings and review state in Portal. It preserves the
-purchase hold.
-Financial CREATEs and Widget credentials require their respective explicit
-foreground actions. If another caller binds the subscription during recovery,
-the losing attempt uses ordinary subscription reconciliation. That path records
-observations and can update the paid-access projection under the standard
-source-proof and admission rules. Use request IDs and safe stored HTTP/LBX facts.
+purchase hold. For a
+[one-time package](billing-background-operations.md#one-time-package-checkout-on-lbx-043),
+it can queue the first assignment of a proven original blank subscription.
+Periodic financial CREATEs and Widget credential issuance require their
+respective explicit foreground actions. If another caller binds the subscription
+during recovery, the losing attempt uses ordinary subscription reconciliation.
+That path records observations and can update the paid-access projection under
+the standard source-proof and admission rules. Use request IDs and safe stored HTTP/LBX facts.
 Do not publish raw responses or credentials.
 
 Possible-send commits immutable request/key, fence, first `unknown_since + 2h`

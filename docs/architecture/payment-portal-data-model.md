@@ -1,14 +1,14 @@
 # Payment Portal Data Model and Backend Invariants
 
 Status: authoritative current-state schema reference
-Last updated: 2026-11-23 (ANY-897 Widget activation windows)
+Last updated: 2026-12-07 (ANY-937 one-time allowances)
 
 > **CURRENT AS-BUILT SCHEMA REFERENCE**
 
 This document describes the schema produced by the current Alembic chain:
 
 ```text
-20260924_0001 -> 20261001_0002 -> 20261029_0003 -> 20261028_0005 -> 20261031_0006 -> 20261110_0007 -> 20261110_0008 -> 20261111_0009 -> 20261111_0010 -> 20261111_0011 -> 20261113_0012 -> 20261113_0013 -> 20261123_0014 (head)
+20260924_0001 -> 20261001_0002 -> 20261029_0003 -> 20261028_0005 -> 20261031_0006 -> 20261110_0007 -> 20261110_0008 -> 20261111_0009 -> 20261111_0010 -> 20261111_0011 -> 20261113_0012 -> 20261113_0013 -> 20261123_0014 -> 20261207_0015 (head)
 ```
 
 `20260924_0001_clean_first_install` creates the 25-table first-install schema.
@@ -111,7 +111,7 @@ to a Portal-managed routing catalog.
 | `billing_product_access_scopes` | Reconciliation | One user/product access scope and its selected primary external subscription. |
 | `external_subscriptions` | Reconciliation | Normalized external-subscription projection with lifecycle and access statuses. |
 | `billing_state_observations` | Evidence | Normalized evidence with immutable core fields and a one-time resulting-access revision assignment. |
-| `purchased_allowances` | Reconciliation | Purchased metric quantities and their effective periods. |
+| `purchased_allowances` | Reconciliation | Purchased metric quantities with a periodic cycle or a one-time purchase identity. |
 | `external_billing_webhook_deliveries` | Operations | Redacted webhook receipt/correlation evidence; never raw payload or access authority. |
 | `billing_work_items` | Operations | Shared durable scheduling/lease substrate; not business authority. |
 | `manual_review_cases` | Operations | Durable conflict/uncertainty evidence and audited resolution slots. |
@@ -380,7 +380,13 @@ preserves existing UTC rows as `legacy-utc:v1` without inferring dates. New
 documents without UTC bounds; `timestamp:v1` rows retain explicitly zoned source
 and frozen UTC bounds. Technical unit and terms are required for both new
 shapes. Logical subscription/component/metric/cycle identity is unique.
-PostgreSQL triggers prevent updates/deletes, including all new fields.
+PostgreSQL triggers prevent updates and deletes.
+
+Migration `20261207_0015` adds the `one-time:v1` shape. It stores a positive
+quantity, unit and immutable terms with the original purchase and provider
+payment. Cycle keys, calendar evidence and period bounds are absent. Partial
+unique indexes enforce one allowance per purchase/component/metric and one
+allowance per provider payment within its billing account.
 
 `paid_access_states` has at most one row per `(tenant_id, region, user_id)` and
 stores a complete effective-state document with a non-null `access_revision`
