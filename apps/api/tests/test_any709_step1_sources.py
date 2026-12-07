@@ -90,6 +90,46 @@ async def test_any709_step1_price_change_is_live_without_changing_link_identity(
     assert offer.money.connection_amount == Decimal("7.03")
 
 
+@pytest.mark.parametrize(("kind", "seller", "taxed", "refusal"), [
+    ("one_time", "21", False, None),
+    ("one_time", "22", False, "one_time_profile_unsupported"),
+    ("one_time", "21", True, "one_time_profile_unsupported"),
+    ("periodic", "21", False, "fixed_periodic_profile_required"),
+])
+async def test_any937_current_offer_explicitly_selects_one_time_terms(
+    kind: str, seller: str, taxed: bool, refusal: str | None
+) -> None:
+    configuration = step1_settings(lbx_base_url="https://043.lbxbilling.ru", lbx_seller_organization_id=seller)
+    selection = link_selection(offer_kind=kind)
+    source = recording()
+    for name in ("services", "prices"):
+        source.replace(name, '"connection_price":7.03', '"connection_price":0')
+    source.replace("services", '"periodic_service":1', '"periodic_service":0')
+    source.replace("services", '"max_multiplicator":9', '"max_multiplicator":1')
+    source.replace("periods", '"period_type":3', '"period_type":1')
+    source.replace("prices", '"period_type":3', '"period_type":1')
+    source.replace("tariff", '"block_to_close_days":30', '"block_to_close_days":0')
+
+    def respond(request: httpx.Request) -> httpx.Response:
+        if request.url.path == "/api/rest/v1/tariffs/catalogs/1101/services":
+            return httpx.Response(200, json={"code": 200, "response": [
+                {"catalog_id": 1101, "catalog_service_id": 1201, "is_periodic": False, "is_taxed": taxed},
+            ]})
+        return source.respond(request)
+
+    async with source_resources(configuration, lbx_transport=httpx.MockTransport(respond)) as sources:
+        async with sources.preflight.operation() as budget:
+            if refusal is not None:
+                with pytest.raises(SelectedOfferRefused, match=refusal):
+                    await read_current_offer(sources.require_lbx(), selection=selection, configuration=configuration, budget=budget)
+                return
+            offer = await read_current_offer(
+                sources.require_lbx(), selection=selection, configuration=configuration, budget=budget
+            )
+    assert offer.one_time_amount == Decimal("100.01")
+    assert offer.money.recurring_amount == offer.money.connection_amount == 0
+
+
 @pytest.mark.parametrize("days", [30, 20, None])
 async def test_current_offer_block_to_close_is_optional_metadata(days: int | None) -> None:
     source = recording()

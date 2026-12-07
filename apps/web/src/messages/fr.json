@@ -313,6 +313,8 @@
       "instance_start": "À partir du début de l’instance",
       "first_instance_start": "À partir du premier début de l’instance"
     },
+    "oneTimePrice": "Prix unique",
+    "oneTimeTerms": "Paiement unique. Le forfait n’expire pas. Aucun paiement automatique.",
     "periodUnits": {
       "day": "{count, plural, one {# jour} other {# jours}}",
       "week": "{count, plural, one {# semaine} other {# semaines}}",
@@ -456,6 +458,8 @@
     "preparationRequired": "Terminez d’abord la préparation de l’achat sur la page du produit."
   },
   "Purchase": {
+    "oneTimePackage": "Forfait à paiement unique",
+    "oneTimeInAccount": "Consultez l’état et l’utilisation du forfait dans votre compte.",
     "title": "Facturation du produit",
     "loading": "Chargement de votre achat…",
     "guest": "Connectez-vous pour consulter les conditions et acheter ce produit. Les conditions publiques restent accessibles.",
@@ -485,6 +489,7 @@
     "awaitingVerification": "Le paiement attend une vérification auprès de la facturation. La consultation de l’état enregistré lit uniquement le Portail et n’actualise pas les données de facturation.",
     "statusPollingPaused": "La mise à jour automatique est terminée. Consultez le statut sur la page d’achat.",
     "technicalLimit": "Limite par cycle confirmé",
+    "packageQuantity": "Unités du forfait",
     "simulatedTerms": "SIMULATED · conditions de test",
     "technicalUnknown": "Limite technique non confirmée ; exécution avec quota indisponible.",
     "fullFunding": "Un financement intégral est requis.",

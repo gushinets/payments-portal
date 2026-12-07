@@ -17,7 +17,9 @@ reads precede tariff policy so an unavailable slow policy cannot erase an
 already timely negative. Every point result and scope error is checked against
 the same absolute budget; late responses are discarded. Current catalog prices,
 sale visibility and Kernel publication do not reprice accepted history. Balances,
-payments and charges are not a separate Portal settlement authority.
+payments and charges are not a separate Portal settlement authority. The
+[ANY-937 sandbox profile](#one-time-package-checkout-on-lbx-043) additionally
+requires scoped settlement evidence from the LBX ledger.
 
 LBX's `block_to_close_days` is informational lifecycle metadata under the
 [2026-11-09 decision](../architecture/decisions/0005-external-billing-boundary.md#accepted-unknown-recovery-and-lifecycle-metadata-decisions---2026-11-09).
@@ -1098,3 +1100,32 @@ from Steps 5/12. Pending paid-state/deadline refusals wait for the existing
 worker/reconciliation commit; reads never repair authority. Missing saved-owner
 configuration must be repaired without redirecting history. The contract above
 lists the inherited `paid_access_*` and usage-specific `503` codes and recovery.
+
+## One-time package checkout on LBX 043
+
+The `one_time_purchase` worker follows the dedicated agreement from Widget
+credit to one-time charge. A closed Widget with no payment leaves the same
+purchase available to resume. Multiple, mismatched or unreadable ledger entries
+leave the purchase unverified. Ask the operator to inspect the original
+agreement, payment, prepayment, subscription instance, assigned service and
+charge. Keep the purchase and correlation keys when investigating delays.
+
+An ambiguous assignment is recovered through reads of the original
+subscription and scoped ledger. Use the recorded attempted instance and date
+when investigating it. Repeating the POST or charging the buyer again can
+duplicate the service. The provider's API history retention horizon remains
+unmeasured on this profile. If authoritative history becomes unavailable,
+source trust expires while the original allowance and historical usage remain
+durable.
+
+Apply migration `20261207_0015` before enabling one-time links on the sandbox.
+Use `--offer-kind one_time` in the ordinary operator dry-run and publication.
+The verified LBX 043 selection uses seller 21, tariff 38, period 4 and tariff
+service 1. The published allowance quantity is the technical package size
+and the commercial service quantity remains one.
+See [product linking](ANY-709-billing-runbook.md#cli-execution-and-product-linking)
+for the operator command and the revision guard.
+
+Disable new one-time offers before rollback planning. After any one-time
+purchase has been prepared, retain the migration and use a compatible release
+that understands its queue, observations and allowance shape.

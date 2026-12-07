@@ -147,6 +147,10 @@ export type AccountPurchaseResponse = {
      */
     created_at: string;
     /**
+     * One Time Payment Ready
+     */
+    one_time_payment_ready?: boolean | null;
+    /**
      * Product Id
      */
     product_id: string;
@@ -495,6 +499,7 @@ export type CatalogOffer = {
      */
     full_funding_required: boolean;
     money: CatalogMoney;
+    one_time?: CatalogOneTimePackage | null;
     period: CatalogPeriod;
     /**
      * Prepaid
@@ -508,6 +513,24 @@ export type CatalogOffer = {
      * Revision Number
      */
     revision_number: number;
+};
+
+/**
+ * CatalogOneTimePackage
+ */
+export type CatalogOneTimePackage = {
+    /**
+     * Amount
+     */
+    amount: string;
+    /**
+     * Quantity
+     */
+    quantity: number;
+    /**
+     * Unit
+     */
+    unit: string;
 };
 
 /**
@@ -985,6 +1008,10 @@ export type PurchaseConfirmRequest = {
 export type PurchaseIntentResponse = {
     accepted: PurchaseReviewResponse;
     /**
+     * One Time Payment Ready
+     */
+    one_time_payment_ready?: boolean | null;
+    /**
      * Paid Access Granted
      */
     paid_access_granted?: false;
@@ -1102,6 +1129,10 @@ export type PurchaseTermsResponse = {
      * Full Funding Required
      */
     full_funding_required: boolean;
+    /**
+     * One Time Amount
+     */
+    one_time_amount?: string | null;
     /**
      * Period Anchor
      */
@@ -1346,7 +1377,7 @@ export type TechnicalOffer = {
     /**
      * Quantity Mode
      */
-    quantity_mode: 'fixed_per_cycle';
+    quantity_mode: 'fixed_per_cycle' | 'fixed_per_purchase';
     /**
      * Unit
      */

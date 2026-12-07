@@ -212,7 +212,7 @@ def claim_work(
             if lane == WorkLane.LOCAL
             else (BillingWorkKind.ACCESS_INVALIDATION,)
             if lane == WorkLane.DELIVERY
-            else (*SOURCE_WORK_KINDS, BillingWorkKind.WIDGET_ACTIVATION_CHECK)
+            else (*SOURCE_WORK_KINDS, BillingWorkKind.WIDGET_ACTIVATION_CHECK, BillingWorkKind.ONE_TIME_PURCHASE)
             if lane == WorkLane.NORMAL
             else SOURCE_WORK_KINDS,
             now,

@@ -270,7 +270,11 @@ async def bootstrap_account(
         from app.models import PurchaseIntentState
 
         owned_purchase = await run_in_threadpool(read_purchase, factory, owner_id, purchase_id)
-        if not owned_purchase.held or owned_purchase.state != PurchaseIntentState.LINKED:
+        if (
+            not owned_purchase.one_time_payment_ready
+            if owned_purchase.accepted.offer.one_time_amount is not None
+            else not owned_purchase.held or owned_purchase.state != PurchaseIntentState.LINKED
+        ):
             raise BillingRefused("purchase_not_prepared", 409)
     if configuration.lbx_widget_configuration_error is not None:
         raise BillingAccountFailure(configuration.lbx_widget_configuration_error)
@@ -299,18 +303,24 @@ async def bootstrap_account(
                     verification = None
                     if owned_purchase is not None:
                         customer_ready = True
-                        from app.composition.purchases import verify_payment_purchase
+                        if owned_purchase.one_time_payment_ready:
+                            from app.composition.one_time_purchase import verify_widget_purchase
 
-                        verification = await verify_payment_purchase(
-                            sources,
-                            configuration,
-                            factory=factory,
-                            purchase=owned_purchase,
-                            customer=current,
-                            budget=budget,
-                        )
-                        payment_purchase = verification.subject.purchase
-                        current = verification.subject.customer
+                            await verify_widget_purchase(client, configuration, owned_purchase, current, budget)
+                            payment_purchase = owned_purchase
+                        else:
+                            from app.composition.purchases import verify_payment_purchase
+
+                            verification = await verify_payment_purchase(
+                                sources,
+                                configuration,
+                                factory=factory,
+                                purchase=owned_purchase,
+                                customer=current,
+                                budget=budget,
+                            )
+                            payment_purchase = verification.subject.purchase
+                            current = verification.subject.customer
                     else:
                         current = await ensure_customer(
                             client, configuration, factory=factory, token=token, current=current, budget=budget
@@ -331,7 +341,13 @@ async def bootstrap_account(
                         raise BillingAccountFailure("billing_identity_conflict", 409)
                     budget.check()
                     activation_opening = None
-                    if payment_purchase is not None:
+                    if payment_purchase is not None and payment_purchase.one_time_payment_ready:
+                        from app.domains.purchases.widget_admission import recheck_one_time_widget
+
+                        await run_in_threadpool(
+                            recheck_one_time_widget, factory, configuration, token, payment_purchase, current
+                        )
+                    elif verification is not None:
                         from app.domains.purchases.widget_admission import recheck_payment_purchase
 
                         activation_opening = await run_in_threadpool(

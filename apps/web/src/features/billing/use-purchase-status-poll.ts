@@ -21,6 +21,10 @@ export function purchaseNeedsStatus(purchase: Pick<PurchaseIntentResponse, "stat
   return purchase.state === "created" || purchase.state === "preparing" || purchase.state === "awaiting_external_result";
 }
 
+export function purchaseCanPay(purchase?: Pick<PurchaseIntentResponse, "state" | "one_time_payment_ready"> | null): boolean {
+  return purchase?.one_time_payment_ready ?? purchase?.state === "linked";
+}
+
 export function usePurchaseStatusPoll(
   purchase: Pick<PurchaseIntentResponse, "purchase_intent_id" | "state"> | undefined,
   uncertainProductId: string | undefined,

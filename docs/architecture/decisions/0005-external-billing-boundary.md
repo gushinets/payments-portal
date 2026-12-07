@@ -177,6 +177,27 @@ Section 3.9 target and bounded migration inventory. Step 9 specifies it; runtime
 implementation is Steps 10–15. This is not evidence of a working generic API,
 third-party adoption or sales/deployment approval.
 
+### ANY-937 one-time package on LBX 043 — 2026-12-07
+
+The test seller's fixed prepaid one-time profile funds an isolated agreement
+through the official Widget, then creates the active subscription instance and
+assigns its separately priced service. Portal requires the original Widget
+prepayment and payment, the exact non-periodic charge, and both balance
+movements before granting access. This path may read the scoped LBX
+payment, prepayment, charge, movement and payment-method endpoints. Widget
+and LBX retain all monetary writes, including returns.
+
+An accepted purchase can issue one immutable package for its metered item.
+The package has no commercial end or periodic refill. Finite source trust
+still bounds each Portal access projection and V3 snapshot. A confirmed full
+return blocks new paid starts. Portal retains the package ID and historical
+membership, so the execution backend keeps its existing usage and results.
+Later stale posted-payment facts cannot restore access.
+
+This delta applies to the verified sandbox profile. Phase 0 production
+admission and end-to-end execution acceptance remain governed by their
+respective tickets.
+
 ## Implementation status
 
 The former direct-provider runtime has been physically removed. ANY-709 adds

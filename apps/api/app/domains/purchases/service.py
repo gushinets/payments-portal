@@ -121,11 +121,21 @@ def verify_original_consent(factory: SessionFactory, purchase: Purchase) -> None
 
 def _operation(db: Session, operation: ExternalCreateOperation, *, may_send: bool = False) -> FinancialOperation:
     agreement_date = None
+    one_time_start_date = None
     if operation.operation_kind == Kind.AGREEMENT and operation.recovery_hint_schema_version == "financial-create:v1":
         try:
             agreement_date = date.fromisoformat(operation.recovery_hint_document["request"]["create_date"])
         except (KeyError, TypeError, ValueError):
             raise PurchaseRefused("purchase_history_unproven", 409) from None
+    if operation.operation_kind == Kind.SUBSCRIPTION and operation.recovery_hint_schema_version == "financial-create:v1":
+        request = operation.recovery_hint_document.get("request")
+        if not isinstance(request, dict):
+            raise PurchaseRefused("purchase_history_unproven", 409)
+        if "subscription_start_date" in request:
+            try:
+                one_time_start_date = datetime.fromisoformat(request["subscription_start_date"]).date()
+            except (TypeError, ValueError):
+                raise PurchaseRefused("purchase_history_unproven", 409) from None
     work = recovery_work(db, operation.create_operation_id)
     candidate = work.payload_document.get("candidate_id") if work else None
     for value in (candidate, operation.bound_external_object_id):
@@ -193,6 +203,7 @@ def _operation(db: Session, operation: ExternalCreateOperation, *, may_send: boo
         operation.operation_kind == Kind.AGREEMENT
         and operation.bound_external_object_id is not None
         and queries.closed_original_agreement(db, operation.purchase_intent_id, operation.bound_external_object_id),
+        one_time_start_date,
     )
 
 

@@ -2,12 +2,8 @@
 
 from __future__ import annotations
 
-from typing import TYPE_CHECKING
-
-if TYPE_CHECKING:
-    from app.domains.purchases.inventory_contracts import InventoryResult
-
 from datetime import timedelta
+from typing import TYPE_CHECKING
 from uuid import uuid4
 
 from sqlalchemy.exc import IntegrityError
@@ -27,7 +23,7 @@ from app.domains.purchases.contracts import (
     Purchase,
     PurchaseRefused,
 )
-from app.domains.purchases.preparation import record_first_binding
+from app.domains.purchases.preparation import record_first_binding, require_one_time_claim
 from app.domains.purchases.service import _locked, _operation, _verify_original_consent
 from app.infrastructure.queries import purchases as queries
 from app.infrastructure.queries.billing_customers import (
@@ -49,6 +45,9 @@ from app.models import (
     PurchaseIntentState as IntentState,
 )
 
+if TYPE_CHECKING:
+    from app.domains.purchases.inventory_contracts import InventoryResult
+
 RECOVERY_WINDOW = timedelta(hours=2)
 FINANCIAL_HINT_SCHEMA = "financial-create:v1"
 
@@ -60,13 +59,16 @@ def claim_financial(
     request_document: FinancialRequestDocument,
     *,
     configuration: Settings,
-    token: str,
+    token: str | None = None,
     inventory: "InventoryResult | None" = None,
+    one_time_claim: WorkClaim | None = None,
 ) -> FinancialOperation:
     with factory() as db:
-        if authenticate(db, configuration, token).id != purchase.user_id:
+        if token is not None and authenticate(db, configuration, token).id != purchase.user_id:
             raise PurchaseRefused("purchase_not_found", 404)
         row = _locked(db, purchase)
+        if token is None:
+            require_one_time_claim(db, row, purchase, expected, one_time_claim)
         if inventory is not None:
             from app.domains.purchases.inventory import validate_inventory
 

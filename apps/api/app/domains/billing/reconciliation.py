@@ -5,6 +5,7 @@ from uuid import UUID, uuid4
 
 from app.core.settings import Settings
 from app.domains.billing.contracts import BillingRefused, CustomerOpen
+from app.domains.billing.one_time_settlement import retain_one_time_settlement
 from app.domains.billing.first_activation import (
     InventoryAttempt,
     ReconciliationAttempt,
@@ -57,7 +58,6 @@ from app.models import (
 
 SOURCE_TRUST = timedelta(hours=6)
 APPLY_SAFETY_SECONDS = 30
-
 
 def read_source_time(factory: SessionFactory) -> datetime:
     """Bracket source I/O with database time; close the session before HTTP."""
@@ -278,12 +278,12 @@ def apply_reconciliation(
                 raise BillingRefused("billing_work_stale", 409)
             else:
                 inventory_attempt = InventoryAttempt.from_claim(queue_row, work_claim, subject.fence)
-        latest = (
-            db.get(BillingStateObservation, current.latest_observation_id) if current.latest_observation_id else None
-        )
+        latest = db.get(BillingStateObservation, current.latest_observation_id) if current.latest_observation_id else None
         if latest is not None and as_utc(latest.observed_at) > proof.read_started_at:
             raise BillingRefused("subscription_reconciliation_stale", 409)
-        if retain_calendar is not None:
+        if purchase.accepted.offer.one_time_amount is not None:
+            proof = retain_one_time_settlement(db, current, proof)
+        elif retain_calendar is not None:
             proof = retain_calendar(db, current, purchase.accepted, proof, latest)
         service._verify_original_consent(db, row, purchase.accepted)
         due = effective_deadline(scope)

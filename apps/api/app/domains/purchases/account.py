@@ -9,7 +9,7 @@ from uuid import UUID
 from app.core.settings import Settings
 from app.domains.billing.customers import authenticate
 from app.domains.catalog.publication import SessionFactory
-from app.domains.purchases.service import accepted
+from app.domains.purchases.service import _snapshot, accepted
 from app.infrastructure.queries import purchases as queries
 from app.models import PurchaseIntentState
 
@@ -20,6 +20,7 @@ class AccountPurchase:
     product_id: str
     state: PurchaseIntentState
     created_at: datetime
+    one_time_payment_ready: bool | None
 
 
 def list_account_purchases(
@@ -28,8 +29,11 @@ def list_account_purchases(
     with factory() as db:
         user = authenticate(db, configuration, token)
         rows = queries.account_purchases(db, user.id, after=after, limit=limit + 1)
-        items = tuple(
-            AccountPurchase(row.purchase_intent_id, accepted(row).selection.product_id, row.state, row.created_at)
-            for row in rows[:limit]
-        )
-        return items, items[-1].id if len(rows) > limit else None
+        items: list[AccountPurchase] = []
+        for row in rows[:limit]:
+            evidence = accepted(row)
+            ready = None
+            if evidence.offer.one_time_amount is not None:
+                ready = row.state == PurchaseIntentState.PREPARING and _snapshot(db, row).one_time_payment_ready
+            items.append(AccountPurchase(row.purchase_intent_id, evidence.selection.product_id, row.state, row.created_at, ready))
+        return tuple(items), items[-1].id if len(rows) > limit else None

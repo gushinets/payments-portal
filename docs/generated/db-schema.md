@@ -749,20 +749,27 @@ Indexes and constraints:
 | `calendar_document` | `JSON` | yes |  |
 | `unit` | `TEXT` | yes |  |
 | `terms_document` | `JSON` | yes |  |
+| `purchase_intent_id` | `CHAR(32)` | yes | FK |
+| `source_billing_account_id` | `TEXT` | yes |  |
+| `source_payment_id` | `TEXT` | yes |  |
 | `created_at` | `DATETIME` | no |  |
 
 Indexes and constraints:
 
 - `ck_purchased_allowances_cycle_shape`
+- `ck_purchased_allowances_one_time_identity`
 - `ck_purchased_allowances_period_order`
 - `ck_purchased_allowances_provider_cycle_pair`
 - `ck_purchased_allowances_quantity_nonnegative`
+- `fk_purchased_allowances_one_time_purchase`
 - `fk_purchased_allowances_subscription_product`
 - `uq_purchased_allowances_logical_cycle`
 - `ix_purchased_allowances_product_metric`
 - `ix_purchased_allowances_provider_cycle_key`
 - `ix_purchased_allowances_subscription_component_cycle`
 - `ix_purchased_allowances_subscription_cycle`
+- `uq_purchased_allowances_one_time_item`
+- `uq_purchased_allowances_one_time_payment`
 
 ## `regions`
 

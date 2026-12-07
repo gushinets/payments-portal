@@ -32,7 +32,7 @@ from app.integrations.lbx.financial import (
     prove_agreement,
     prove_effective_terms,
 )
-from app.integrations.lbx.reconciliation import normalize_subscription, timely_point
+from app.integrations.lbx.reconciliation import normalize_subscription, prove_one_time_settlement, timely_point
 from app.models import ExternalCreateOperationKind as Kind, ExternalCreateOperationState as State
 
 
@@ -59,6 +59,7 @@ def original_command(
         tariff_service_id=selection.tariff_service_id,
         quantity=selection.quantity,
         outer_id=operation.key,
+        blank_starts_on=operation.one_time_start_date,
     ).request_document()
 
 
@@ -118,6 +119,8 @@ async def find_financial(
         budget,
     )
     ids = tuple(row.subscription_id for row in rows)
+    if purchase.accepted.offer.one_time_amount is not None and any(row.outer_id != operation.key for row in rows):
+        raise LbxScopeMismatch()
     if saved:
         if any(value != int(saved) for value in ids) or (require_discovery and ids != (int(saved),)):
             raise LbxScopeMismatch()
@@ -127,6 +130,8 @@ async def find_financial(
     if not ids:
         return None
     point = await timely_point(lambda: client.get_subscription(subscription_id=ids[0], budget=budget), budget)
+    if purchase.accepted.offer.one_time_amount is not None and (not rows or point.outer_id not in {None, operation.key}):
+        raise LbxScopeMismatch()
     if operation.state in {State.PENDING, State.PROVEN_NOT_SENT}:
         prove_effective_terms(
             point, agreement_id=agreement_id, selection=purchase.accepted.selection, offer=purchase.accepted.offer
@@ -191,15 +196,22 @@ async def recover_one(
             if (
                 proof.identity != IdentityProof.MATCH
                 or proof.commercial != CommercialProof.MATCH
-                or proof.lifecycle is None
             ):
+                raise LbxResponseInvalid()
+            reads = ("customer", "agreement", "subscription", "tariff_policy")
+            if purchase.accepted.offer.one_time_amount is not None:
+                proof = await prove_one_time_settlement(client, subject, configuration, proof, agreement, point, budget)
+                if proof.one_time_settlement is None:
+                    raise LbxResponseInvalid()
+                reads += ("one_time_ledger",)
+            if proof.lifecycle is None:
                 raise LbxResponseInvalid()
             finished = await delegate(read_source_time, factory)
             proof = replace(
                 proof,
                 read_started_at=started,
                 read_finished_at=finished,
-                reads=("customer", "agreement", "subscription", "tariff_policy"),
+                reads=reads,
             )
         if proof is None:
             finished = await delegate(read_source_time, factory)

@@ -2,8 +2,10 @@
 
 from __future__ import annotations
 
-from dataclasses import asdict, dataclass
+from dataclasses import asdict, dataclass, field
 from datetime import datetime
+from decimal import Decimal
+from enum import StrEnum
 from typing import Literal
 from urllib.parse import quote
 
@@ -30,6 +32,11 @@ OWNED_LINK_SCHEMA = "product-link-v4"
 LINK_SCHEMAS = (LINK_SCHEMA, QUANTITY_LINK_SCHEMA, OWNED_LINK_SCHEMA)
 
 
+class OfferKind(StrEnum):
+    PERIODIC = "periodic"
+    ONE_TIME = "one_time"
+
+
 class ProductLinkRequest(ImmutableInput):
     product_id: str = Field(min_length=1, max_length=MAX_PRODUCT_ID_LENGTH, pattern=r"\S")
     tariff_id: PositiveInteger
@@ -37,10 +44,14 @@ class ProductLinkRequest(ImmutableInput):
     period_id: PositiveInteger
     # One explicit commercial service; never a technical allowance.
     quantity: PositiveInteger = 1
+    offer_kind: OfferKind = Field(
+        default=OfferKind.PERIODIC, strict=False, exclude_if=lambda value: value == OfferKind.PERIODIC
+    )
 
     @property
     def billing_offer_id(self) -> str:
-        return "selected-offer:v1:" + ":".join(
+        prefix = "selected-one-time-offer:v1:" if self.offer_kind == OfferKind.ONE_TIME else "selected-offer:v1:"
+        return prefix + ":".join(
             quote(str(value), safe="") for value in (self.tariff_id, self.tariff_service_id, self.period_id)
         )
 
@@ -119,11 +130,13 @@ class ProductLinkDocument(ImmutableInput):
             if (
                 self.technical_offer is None
                 or self.technical_offer.product_id != self.selection.product_id
+                or self.technical_offer.is_one_time != (self.selection.offer_kind == OfferKind.ONE_TIME)
+                or (self.technical_offer.is_one_time and self.technical_offer.quantity <= 0)
                 or self.source_provenance != SourceProvenance.CONFIGURED_SOURCE
                 or self.lbx_evidence_mode != CommercialEvidenceMode.CONFIGURED_SOURCE
             ):
                 raise ValueError("invalid configured technical offer")
-        elif self.technical_offer is not None:
+        elif self.technical_offer is not None or self.selection.offer_kind == OfferKind.ONE_TIME:
             raise ValueError("legacy product link has no technical offer")
         if commercial_digest(self.identity_json()) != self.identity_digest or self.published_at < self.evaluated_at:
             raise ValueError("invalid product link identity/audit")
@@ -148,6 +161,7 @@ class CurrentOffer:
     evidence_mode: CommercialEvidenceMode
     observed_at: datetime
     fingerprint: str
+    one_time_amount: Decimal | None = field(default=None, metadata={"exclude_if": lambda value: value is None})
 
 
 def current_offer_fingerprint(account_id: str, selection: ProductLinkRequest, offer: CurrentOffer) -> str:
@@ -173,6 +187,7 @@ def current_offer_fingerprint(account_id: str, selection: ProductLinkRequest, of
                 "defaults": [offer.tariff_service_id],
                 "prepaid": offer.prepaid,
                 "full_funding_required": offer.full_funding_required,
+                **({"one_time_amount": offer.one_time_amount} if offer.one_time_amount is not None else {}),
             }
         )
     )

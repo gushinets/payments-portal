@@ -306,6 +306,7 @@ def backlog(
                     BillingWorkKind.ACCESS_INVALIDATION,
                     BillingWorkKind.ALLOWANCE_EXHAUSTION,
                     BillingWorkKind.WIDGET_ACTIVATION_CHECK,
+                    BillingWorkKind.ONE_TIME_PURCHASE,
                 )
             ),
             or_(

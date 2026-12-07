@@ -86,7 +86,9 @@ def select_paid_usage(factory: SessionFactory, configuration: Settings, token: s
                 continue
             # Only timestamp allowances can be issued before activation. Reuse
             # retained authoritative cycle evidence, never the current clock.
-            if classification == UsageClassification.HISTORICAL and row.period_start is not None:
+            if classification == UsageClassification.HISTORICAL and (
+                row.period_start is not None or row.cycle_schema_version == "one-time:v1"
+            ):
                 if not was_activated(db, row):
                     continue
             selected.append(

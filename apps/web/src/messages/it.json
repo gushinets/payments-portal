@@ -313,6 +313,8 @@
       "instance_start": "Dall’inizio dell’istanza",
       "first_instance_start": "Dal primo inizio dell’istanza"
     },
+    "oneTimePrice": "Prezzo una tantum",
+    "oneTimeTerms": "Pagamento unico. Il pacchetto non scade. Non ci sono pagamenti automatici.",
     "periodUnits": {
       "day": "{count, plural, one {# giorno} other {# giorni}}",
       "week": "{count, plural, one {# settimana} other {# settimane}}",
@@ -456,6 +458,8 @@
     "preparationRequired": "Completa prima la preparazione dell’acquisto sulla pagina del prodotto."
   },
   "Purchase": {
+    "oneTimePackage": "Pacchetto una tantum",
+    "oneTimeInAccount": "Consulta lo stato e l’utilizzo del pacchetto nel tuo account.",
     "title": "Fatturazione del prodotto",
     "loading": "Caricamento del tuo acquisto…",
     "guest": "Accedi per verificare le condizioni e acquistare il prodotto. Le condizioni pubbliche restano disponibili.",
@@ -485,6 +489,7 @@
     "awaitingVerification": "Il pagamento attende una verifica autorevole. Il controllo dello stato salvato legge solo i dati del Portale e non aggiorna i dati di fatturazione.",
     "statusPollingPaused": "L’aggiornamento automatico è terminato. Controlla lo stato nella pagina di acquisto.",
     "technicalLimit": "Limite per ciclo confermato",
+    "packageQuantity": "Unità nel pacchetto",
     "simulatedTerms": "SIMULATED · condizioni di test",
     "technicalUnknown": "Limite tecnico non confermato; esecuzione con quota non disponibile.",
     "fullFunding": "È richiesta la copertura completa.",

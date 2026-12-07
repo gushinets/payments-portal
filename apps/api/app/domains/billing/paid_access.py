@@ -64,7 +64,8 @@ def apply_paid_source(
     primary = scope.primary_subscription_id == subscription.subscription_id
     if not primary:
         return
-    if subscription.lifecycle_status == Lifecycle.ENDED:
+    one_time = purchase.accepted.offer.one_time_amount is not None
+    if not one_time and subscription.lifecycle_status == Lifecycle.ENDED:
         scope.primary_subscription_id = None
         scope.primary_retired_at = now
     if decision == PaidDecision.DENY:
@@ -91,10 +92,16 @@ def apply_paid_source(
                 proof.cycle,
                 skew_seconds=skew_seconds,
                 existing_allowance_only=proof.existing_allowance_only,
+                settlement=proof.one_time_settlement,
             )
             if terms is not None and metering_policy.permits(terms.provenance)
             else None
         )
+        if one_time and allowance is None:
+            scope.effective_access_document = None
+            scope.effective_access_until = None
+            scope.access_basis_observation_id = observation.observation_id
+            return
         if allowance is not None and allowance.period_start and datetime.fromisoformat(allowance.period_start) > now:
             # Issuance freezes history, not authority. Only another source apply
             # at/after the proven start may add this bucket to the committed set.
@@ -161,11 +168,15 @@ def commit_paid_state(
             continue
         sources = queries.subscriptions(db, user.id, scope.product_id)
         primary = next((row for row in sources if row.subscription_id == scope.primary_subscription_id), None)
+        one_time_end = False
+        if primary and primary.lifecycle_status == Lifecycle.ENDED and primary.purchase_intent_id:
+            ending_purchase = db.get(PurchaseIntent, primary.purchase_intent_id)
+            one_time_end = ending_purchase is not None and accepted(ending_purchase).offer.one_time_amount is not None
         if (
             primary is None
             or primary.financial_access_status != Financial.ALLOWED
             or primary.commercial_access_status != Commercial.ELIGIBLE
-            or primary.lifecycle_status != Lifecycle.ACTIVE
+            or (primary.lifecycle_status != Lifecycle.ACTIVE and not one_time_end)
             or _dependency_blocked(db, primary)
             or scope.effective_access_until is None
             or as_utc(scope.effective_access_until) <= now

@@ -9,7 +9,7 @@ import { newRequestId, purchaseReadRefusal, reportBillingSessionRefusal, safeReq
 import { claimPaymentOpening } from "./payment-opening";
 import { useAccountPurchases } from "./use-account-purchases";
 import { WidgetStatus, useBillingWidget } from "./use-billing-widget";
-import { purchaseNeedsStatus, usePurchaseStatusPoll } from "./use-purchase-status-poll";
+import { purchaseCanPay, purchaseNeedsStatus, usePurchaseStatusPoll } from "./use-purchase-status-poll";
 import { WidgetView } from "./WidgetView";
 import { usePaidAccess } from "./use-paid-access";
 import { PaidProductAccess } from "./PaidProductAccess";
@@ -95,8 +95,9 @@ function Cabinet({ userId, emailVerified, initialPurchaseId }: AccountBillingPro
           setSelectionState({ status: "error", requestId });
           return;
         }
-        if (result.state !== "linked") consumeOpening?.();
-        setSelectionState({ status: "ready", openPayment: result.state === "linked" ? consumeOpening : undefined });
+        const payable = purchaseCanPay(result);
+        if (!payable) consumeOpening?.();
+        setSelectionState({ status: "ready", openPayment: payable ? consumeOpening : undefined });
       }
     }
     void load(initialPurchaseId).catch((error: unknown) => {
@@ -131,13 +132,13 @@ function Cabinet({ userId, emailVerified, initialPurchaseId }: AccountBillingPro
   const selectionId = selection?.purchase_intent_id;
   const selectionBlocked = selectionState.status !== "ready" || (!!selectedId && !selection);
   const checking = selection?.checking === true;
-  const canPay = !selectionBlocked && selection?.state === "linked" && !checking;
+  const canPay = !selectionBlocked && purchaseCanPay(selection) && !checking;
   const widgetStatus = widget.state.status;
   const widgetOpen = widgetStatus === WidgetStatus.Open;
   const paymentTarget = "target" in widget.state ? widget.state.target : null;
   const paymentPurchaseId = "purchaseId" in widget.state ? widget.state.purchaseId : undefined;
   const paymentUnavailable = paymentPurchaseId !== undefined && (
-    selectionState.status === "error" || selectionId !== paymentPurchaseId || (!checking && selection?.state !== "linked")
+    selectionState.status === "error" || selectionId !== paymentPurchaseId || (!checking && !purchaseCanPay(selection))
   );
 
   useLayoutEffect(() => {
@@ -247,7 +248,8 @@ function Cabinet({ userId, emailVerified, initialPurchaseId }: AccountBillingPro
         {!sessionRefused && selection && <p className="billing-selected-product">{b("selectedProduct", { product: selection.product_id })}</p>}
         {!selectionBlocked && checking && !poll.paused && <p role="status">{p("loading")}</p>}
         {poll.paused && <p role="status">{p("statusPollingPaused")}</p>}
-        {!selectionBlocked && selection && !canPay && <p>{!checking && b("preparationRequired")} <Link ref={continueLinkRef} href={`/products/${encodeURIComponent(selection.product_id)}`}>{p("continue")}</Link></p>}
+        {!selectionBlocked && selection && !canPay && !(selection.state === "linked" && selection.one_time_payment_ready === false) &&
+          <p>{!checking && b("preparationRequired")} <Link ref={continueLinkRef} href={`/products/${encodeURIComponent(selection.product_id)}`}>{p("continue")}</Link></p>}
       </div>}
       <div aria-live="polite">
         {paymentTarget && <div ref={paymentNotice} className="notice">
@@ -285,14 +287,17 @@ function Cabinet({ userId, emailVerified, initialPurchaseId }: AccountBillingPro
       <div className="account-products-grid">
         {purchases.items.map((item) => <article className="account-product-card" key={item.purchase_intent_id}>
           <div className="account-product-heading"><h3><Link href={`/products/${encodeURIComponent(item.product_id)}`}>{item.product_id}</Link></h3></div>
-          {!item.checking && <p className="card-copy">{item.state === "linked" ? t("prepared") : t("pending")}</p>}
+          {!item.checking && <p className="card-copy">{item.state === "linked"
+            ? item.one_time_payment_ready === false ? p("oneTimePackage") : t("prepared")
+            : t("pending")}</p>}
           {emailVerified && <PaidProductAccess productId={item.product_id} paid={paid} />}
           {emailVerified && <PaidProductUsage productId={item.product_id} usage={usage} />}
           <div className="account-product-actions">
             <Link className="btn-secondary" href={`/products/${encodeURIComponent(item.product_id)}`}>{t("detailAction")}</Link>
-            {item.state === "linked" && !item.checking
+            {purchaseCanPay(item) && !item.checking
               ? <button className="btn-secondary" type="button" disabled={!emailVerified} onClick={() => manage(item.purchase_intent_id)}>{p("manage")}</button>
-              : <Link ref={item.purchase_intent_id === selectionId ? continueLinkRef : undefined} className="btn-secondary" href={`/products/${encodeURIComponent(item.product_id)}`}>{p("continue")}</Link>}
+              : !(item.state === "linked" && item.one_time_payment_ready === false) &&
+                <Link ref={item.purchase_intent_id === selectionId ? continueLinkRef : undefined} className="btn-secondary" href={`/products/${encodeURIComponent(item.product_id)}`}>{p("continue")}</Link>}
           </div>
         </article>)}
         {paidOnlyProducts.map((id) => <article className="account-product-card" key={id}>

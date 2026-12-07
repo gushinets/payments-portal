@@ -7,13 +7,24 @@ from sqlalchemy.orm import Session
 
 from app.domains.billing.operator_contracts import OriginalOperationProof
 from app.domains.billing.reconciliation_contracts import CommercialProof, IdentityProof
-from app.domains.billing.work import enroll_subscription
+from app.domains.billing.work import enroll_subscription, verify_claim
+from app.domains.billing.work_contracts import WorkClaim
 from app.infrastructure.queries.billing_reconciliation import scope as access_scope
-from app.domains.purchases.contracts import PreparedSubscriptionObservation, PurchaseRefused
+from app.domains.purchases.contracts import (
+    ONE_TIME_WORK_SCHEMA,
+    FinancialOperation,
+    PreparedSubscriptionObservation,
+    Purchase,
+    PurchaseRefused,
+)
+from app.domains.purchases.evidence import accepted
 from app.models import (
     BillingProductAccessScope,
     BillingStateObservation,
     BillingStateObservationKind,
+    BillingWorkItem,
+    BillingWorkKind,
+    BillingWorkScope,
     ExternalCreateOperation,
     ExternalCreateOperationKind as Kind,
     ExternalCreateOperationState as State,
@@ -23,6 +34,21 @@ from app.models import (
     PurchaseIntent,
     PurchaseIntentState as IntentState,
 )
+
+
+def require_one_time_claim(
+    db: Session, row: PurchaseIntent, purchase: Purchase, expected: FinancialOperation, claim: WorkClaim | None
+) -> None:
+    if (
+        claim is None or claim.kind != BillingWorkKind.ONE_TIME_PURCHASE
+        or claim.reference != str(expected.id) or expected.kind != Kind.SUBSCRIPTION
+        or purchase.accepted.offer.one_time_amount is None
+    ):
+        raise PurchaseRefused("purchase_not_prepared", 409)
+    from app.domains.purchases.service import _verify_original_consent
+
+    verify_claim(db, claim)
+    _verify_original_consent(db, row, purchase.accepted)
 
 
 def record_first_binding(
@@ -35,9 +61,37 @@ def record_first_binding(
     proof: OriginalOperationProof,
 ) -> ExternalSubscription | None:
     sub = None
+    if (
+        op.operation_kind == Kind.AGREEMENT
+        and proof.agreement_close_date is None
+        and accepted(row).offer.one_time_amount is not None
+    ):
+        subscription_op = next(item for item in operations if item.operation_kind == Kind.SUBSCRIPTION)
+        db.add(
+            BillingWorkItem(
+                work_item_id=subscription_op.create_operation_id,
+                work_kind=BillingWorkKind.ONE_TIME_PURCHASE,
+                scope_kind=BillingWorkScope.CREATE_OPERATION,
+                scope_reference=str(subscription_op.create_operation_id),
+                coalescing_key=f"{row.external_billing_account_id}:{row.purchase_intent_id}",
+                payload_schema_version=ONE_TIME_WORK_SCHEMA,
+                payload_document={},
+                next_attempt_at=proof.read_finished_at,
+                work_state="pending",
+            )
+        )
     if op.operation_kind == Kind.SUBSCRIPTION:
         agreement = next(item for item in operations if item.operation_kind == Kind.AGREEMENT)
         original = proof.subscription
+        if accepted(row).offer.one_time_amount is not None:
+            job = db.get(BillingWorkItem, op.create_operation_id)
+            if (
+                job is None or job.work_kind != BillingWorkKind.ONE_TIME_PURCHASE
+                or job.payload_schema_version != ONE_TIME_WORK_SCHEMA
+                or "assignment" not in job.payload_document
+                or original is None or original.one_time_settlement is None
+            ):
+                raise PurchaseRefused("purchase_history_unproven", 409)
         if (
             agreement.operation_state != State.BOUND
             or observation is None
@@ -87,6 +141,8 @@ def record_first_binding(
         row.state_updated_at = proof.read_finished_at
     if sub is not None or proof.agreement_close_date is not None:
         document = asdict(observation) if observation else {"agreement_id": str(provider_id)}
+        if proof.subscription is not None and proof.subscription.one_time_settlement is not None:
+            document["one_time_settlement"] = asdict(proof.subscription.one_time_settlement)
         document["original_proof"] = {
             "request_digest": proof.request_digest,
             "read_started_at": proof.read_started_at.isoformat(),

@@ -22,6 +22,8 @@ from app.integrations.lbx._transport import (
 )
 from app.integrations.lbx.customer import CreatedUserEnvelope, LbxUser, NewCustomer
 from app.integrations.lbx.financial import (
+    MAX_FINANCIAL_INVENTORY_ROWS as MAX_FINANCIAL_INVENTORY_ROWS,
+    require_provider_identity as _require_identity,
     Agreement,
     AgreementCreated,
     NewAgreement,
@@ -47,10 +49,10 @@ from app.integrations.lbx.errors import (
     LbxResponseInvalid,
     LbxScopeMismatch,
 )
+from app.integrations.lbx.one_time_requests import OneTimeLbxRequests
 from app.integrations.lbx.privacy import private_http_diagnostics
 
 
-MAX_FINANCIAL_INVENTORY_ROWS = 100
 T = TypeVar("T")
 
 
@@ -60,12 +62,7 @@ class _Session:
     expires_at: float
 
 
-def _require_identity(value: int) -> None:
-    if type(value) is not int or value <= 0:
-        raise LbxScopeMismatch()
-
-
-class LbxServerClient:
+class LbxServerClient(OneTimeLbxRequests):
     """One scoped async Server API client; GETs and durably fenced preparation POSTs.
 
     Construct explicitly for source work, never from a DB-only query/startup

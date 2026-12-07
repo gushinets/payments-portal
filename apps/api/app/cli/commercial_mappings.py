@@ -22,7 +22,7 @@ from app.domains.catalog.link_publication import (
     query_link_history,
     query_product_link,
 )
-from app.domains.catalog.product_link import ProductLinkRequest
+from app.domains.catalog.product_link import OfferKind, ProductLinkRequest
 from app.domains.catalog.technical_offer import TechnicalOffer
 from app.domains.catalog.publication import StoredMapping
 from app.infrastructure.operator_preflight import operator_preflight_lock
@@ -45,9 +45,10 @@ def parser() -> argparse.ArgumentParser:
         source.add_argument("--tariff-service-id", type=int, required=True)
         source.add_argument("--period-id", type=int, required=True)
         source.add_argument("--quantity", type=int, default=1, help="Commercial service quantity; not a quota")
+        source.add_argument("--offer-kind", type=OfferKind, choices=list(OfferKind), default=OfferKind.PERIODIC)
         source.add_argument("--metric-key", required=True, help="Enabled Kernel metric owned by this product")
         source.add_argument("--unit", required=True, help="Exact Kernel metric unit")
-        source.add_argument("--allowance-quantity", type=int, required=True, help="Fixed technical quantity per cycle")
+        source.add_argument("--allowance-quantity", type=int, required=True, help="Fixed technical package quantity")
         if action == "publish":
             source.add_argument(
                 "--expected-previous-revision",
@@ -124,13 +125,14 @@ def execute(arguments: argparse.Namespace, configuration: Settings) -> str:
         tariff_service_id=arguments.tariff_service_id,
         period_id=arguments.period_id,
         quantity=arguments.quantity,
+        offer_kind=arguments.offer_kind,
     )
     technical_offer = TechnicalOffer(
         product_id=selection.product_id,
         metric_key=arguments.metric_key,
         unit=arguments.unit,
         quantity=arguments.allowance_quantity,
-        quantity_mode="fixed_per_cycle",
+        quantity_mode="fixed_per_purchase" if selection.offer_kind == OfferKind.ONE_TIME else "fixed_per_cycle",
     )
     with operator_preflight_lock(configuration.mapping_operator_lock_file):
         with asyncio.Runner() as runner:
@@ -142,6 +144,10 @@ def execute(arguments: argparse.Namespace, configuration: Settings) -> str:
                     technical_offer=technical_offer,
                 )
             )
+        offer_document = asdict(evaluation.offer)
+        if evaluation.offer.one_time_amount is None:
+            del offer_document["one_time_amount"]
+        current_offer = json.loads(canonical_document(offer_document))
         if arguments.command == "dry-run":
             return json.dumps(
                 {
@@ -149,7 +155,7 @@ def execute(arguments: argparse.Namespace, configuration: Settings) -> str:
                     "persisted": False,
                     "billing_offer_id": selection.billing_offer_id,
                     "evaluation": evaluation.document.model_dump(mode="json"),
-                    "current_offer": json.loads(canonical_document(asdict(evaluation.offer))),
+                    "current_offer": current_offer,
                 }
             )
         from app.core.database import SessionLocal
@@ -167,7 +173,7 @@ def execute(arguments: argparse.Namespace, configuration: Settings) -> str:
             {
                 "operator_audit": audit,
                 **present_stored(result.stored),
-                "current_offer": json.loads(canonical_document(asdict(evaluation.offer))),
+                "current_offer": current_offer,
                 "inserted": result.inserted,
                 "recovered_commit": result.recovered_commit,
             }

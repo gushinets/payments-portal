@@ -232,6 +232,17 @@
             "title": "Created At",
             "type": "string"
           },
+          "one_time_payment_ready": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "One Time Payment Ready"
+          },
           "product_id": {
             "title": "Product Id",
             "type": "string"
@@ -838,6 +849,16 @@
           "money": {
             "$ref": "#/components/schemas/CatalogMoney"
           },
+          "one_time": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/CatalogOneTimePackage"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
           "period": {
             "$ref": "#/components/schemas/CatalogPeriod"
           },
@@ -867,6 +888,31 @@
           "full_funding_required"
         ],
         "title": "CatalogOffer",
+        "type": "object"
+      },
+      "CatalogOneTimePackage": {
+        "properties": {
+          "amount": {
+            "pattern": "^(0|[1-9][0-9]*)(\\.[0-9]+)?$",
+            "title": "Amount",
+            "type": "string"
+          },
+          "quantity": {
+            "exclusiveMinimum": 0.0,
+            "title": "Quantity",
+            "type": "integer"
+          },
+          "unit": {
+            "title": "Unit",
+            "type": "string"
+          }
+        },
+        "required": [
+          "amount",
+          "quantity",
+          "unit"
+        ],
+        "title": "CatalogOneTimePackage",
         "type": "object"
       },
       "CatalogPeriod": {
@@ -1679,6 +1725,17 @@
           "accepted": {
             "$ref": "#/components/schemas/PurchaseReviewResponse"
           },
+          "one_time_payment_ready": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "One Time Payment Ready"
+          },
           "paid_access_granted": {
             "const": false,
             "default": false,
@@ -1881,6 +1938,18 @@
           "full_funding_required": {
             "title": "Full Funding Required",
             "type": "boolean"
+          },
+          "one_time_amount": {
+            "anyOf": [
+              {
+                "pattern": "^(0|[1-9][0-9]*)(\\.[0-9]+)?$",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "One Time Amount"
           },
           "period_anchor": {
             "enum": [
@@ -2272,7 +2341,10 @@
             "type": "integer"
           },
           "quantity_mode": {
-            "const": "fixed_per_cycle",
+            "enum": [
+              "fixed_per_cycle",
+              "fixed_per_purchase"
+            ],
             "title": "Quantity Mode",
             "type": "string"
           },

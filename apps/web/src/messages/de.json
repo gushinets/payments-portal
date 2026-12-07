@@ -313,6 +313,8 @@
       "instance_start": "Ab Beginn der Instanz",
       "first_instance_start": "Ab dem ersten Beginn der Instanz"
     },
+    "oneTimePrice": "Einmaliger Preis",
+    "oneTimeTerms": "Einmalige Zahlung. Das Paket läuft nicht ab. Es gibt keine automatischen Zahlungen.",
     "periodUnits": {
       "day": "{count, plural, one {# Tag} other {# Tage}}",
       "week": "{count, plural, one {# Woche} other {# Wochen}}",
@@ -456,6 +458,8 @@
     "preparationRequired": "Schließe zuerst die Kaufvorbereitung auf der Produktseite ab."
   },
   "Purchase": {
+    "oneTimePackage": "Einmalpaket",
+    "oneTimeInAccount": "Status und Verbrauch des Pakets findest du in deinem Konto.",
     "title": "Produktabrechnung",
     "loading": "Ihr Kauf wird geladen…",
     "guest": "Melden Sie sich an, um die Bedingungen zu prüfen und das Produkt zu kaufen. Öffentliche Bedingungen bleiben zugänglich.",
@@ -485,6 +489,7 @@
     "awaitingVerification": "Der Zahlungsstatus wartet auf eine verbindliche Prüfung. Die Statusabfrage liest nur Portal-Daten und aktualisiert keine Abrechnungsdaten.",
     "statusPollingPaused": "Die automatische Aktualisierung ist beendet. Prüfen Sie den Status auf der Kaufseite.",
     "technicalLimit": "Limit je bestätigtem Zyklus",
+    "packageQuantity": "Einheiten im Paket",
     "simulatedTerms": "SIMULATED · Testbedingungen",
     "technicalUnknown": "Technisches Limit nicht bestätigt; Ausführung mit Kontingent nicht verfügbar.",
     "fullFunding": "Vollständige Deckung ist erforderlich.",

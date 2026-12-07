@@ -39,6 +39,15 @@ class IdentityProof(StrEnum):
     INCOMPLETE = "incomplete"
 
 
+@dataclass(frozen=True)
+class OneTimeSettlement:
+    payment_id: int
+    charge_id: int
+    service_id: int
+    paid_on: str
+    reversed: bool
+
+
 class SubscriptionLifecycleReason(StrEnum):
     WAITING = "waiting"
     INACTIVE = "inactive"
@@ -104,6 +113,7 @@ class SubscriptionProof:
     existing_allowance_only: bool = False
     preserved_close_day: date | None = None
     reencoded_close_restricted_cycle: CalendarEvidence | None = None
+    one_time_settlement: OneTimeSettlement | None = None
 
     def document(self) -> dict[str, object]:
         """Redacted JSON evidence shared by preparation and authoritative apply."""
@@ -113,6 +123,8 @@ class SubscriptionProof:
         if self.preserved_close_day is not None:
             fields["preserved_close_day"] = self.preserved_close_day.isoformat()
         fields.pop("reencoded_close_restricted_cycle")
+        if self.one_time_settlement is None:
+            fields.pop("one_time_settlement")
         if self.reencoded_close_restricted_cycle is not None:
             fields["reencoded_close_restricted_cycle"] = self.reencoded_close_restricted_cycle.model_dump(mode="json")
         return {

@@ -313,6 +313,8 @@
       "instance_start": "From the instance start",
       "first_instance_start": "From the first instance start"
     },
+    "oneTimePrice": "One-time price",
+    "oneTimeTerms": "Pay once. The package has no expiration date. There are no automatic payments.",
     "periodUnits": {
       "day": "{count, plural, one {# day} other {# days}}",
       "week": "{count, plural, one {# week} other {# weeks}}",
@@ -456,6 +458,8 @@
     "preparationRequired": "Complete purchase preparation on the product page first."
   },
   "Purchase": {
+    "oneTimePackage": "One-time package",
+    "oneTimeInAccount": "View the package status and usage in your account.",
     "title": "Product billing",
     "loading": "Loading your purchase…",
     "guest": "Sign in to review and buy this product. Public terms remain available.",
@@ -485,6 +489,7 @@
     "awaitingVerification": "Payment status is awaiting authoritative verification. Checking saved status reads Portal records only; it does not refresh billing facts.",
     "statusPollingPaused": "Automatic updates have stopped. Check the status on the purchase page.",
     "technicalLimit": "Limit per confirmed cycle",
+    "packageQuantity": "Package quantity",
     "simulatedTerms": "SIMULATED · test terms",
     "technicalUnknown": "Technical limit is unproven; metered execution is unavailable.",
     "fullFunding": "Full funding is required.",

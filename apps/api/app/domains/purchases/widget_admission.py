@@ -5,7 +5,7 @@ from app.domains.billing.contracts import CustomerOpen
 from app.domains.billing.customers import require_widget_session
 from app.domains.catalog.publication import SessionFactory
 from app.domains.identity.services.auth import as_utc
-from app.domains.purchases.contracts import PurchaseRefused
+from app.domains.purchases.contracts import Purchase, PurchaseRefused
 from app.domains.billing.reconciliation_contracts import ReconciliationResult, SubscriptionLifecycleReason
 from app.infrastructure.queries.billing_reconciliation import database_now, open_reviews
 from app.domains.purchases.service import _locked, _snapshot, _verify_original_consent
@@ -16,6 +16,24 @@ from app.models import (
     PurchaseIntentState,
     ExternalSubscriptionCommercialAccessStatus as Commercial,
 )
+
+
+def recheck_one_time_widget(
+    factory: SessionFactory, configuration: Settings, token: str, expected: Purchase, customer: CustomerOpen
+) -> None:
+    with factory() as db:
+        user = require_widget_session(db, configuration, token, customer)
+        if user.id != expected.user_id or customer.customer_id != expected.customer_id:
+            raise PurchaseRefused("purchase_not_found", 404)
+        row = _locked(db, expected)
+        _verify_original_consent(db, row, expected.accepted)
+        current = _snapshot(db, row)
+        if (
+            not current.one_time_payment_ready or current.accepted != expected.accepted
+            or tuple(op.admission_snapshot() for op in current.operations)
+            != tuple(op.admission_snapshot() for op in expected.operations)
+        ):
+            raise PurchaseRefused("purchase_not_prepared", 409)
 
 
 def recheck_payment_purchase(

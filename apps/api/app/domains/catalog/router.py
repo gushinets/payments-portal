@@ -54,6 +54,12 @@ class CatalogPeriod(BaseModel):
     anchor: Literal["calendar_month", "instance_start", "first_instance_start"]
 
 
+class CatalogOneTimePackage(BaseModel):
+    amount: ExactAmount
+    quantity: int = Field(strict=True, gt=0)
+    unit: str
+
+
 class CatalogOffer(BaseModel):
     revision_id: UUID
     revision_number: Annotated[int, Field(strict=True, gt=0)]
@@ -63,6 +69,7 @@ class CatalogOffer(BaseModel):
     commercial_quantity: Annotated[str, Field(pattern=r"^[1-9][0-9]*$")]
     prepaid: bool
     full_funding_required: bool
+    one_time: CatalogOneTimePackage | None = Field(default=None, exclude_if=lambda value: value is None)
 
 
 class CatalogProductResponse(BaseModel):
@@ -99,6 +106,9 @@ def present_product(product: ProductPreview) -> CatalogProductResponse:
         if product.link is None:
             raise CatalogUnavailable()
         money, period = offer.money, offer.period
+        technical = product.link.document.technical_offer
+        if offer.one_time_amount is not None and (technical is None or not technical.is_one_time):
+            raise CatalogUnavailable()
         # Normalization already proved exact divisibility at this currency scale.
         presented = CatalogOffer(
             revision_id=product.link.mapping_revision_id,
@@ -114,6 +124,11 @@ def present_product(product: ProductPreview) -> CatalogProductResponse:
             commercial_quantity=str(offer.quantity.selected),
             prepaid=offer.prepaid,
             full_funding_required=offer.full_funding_required,
+            one_time=CatalogOneTimePackage(
+                amount=format(offer.one_time_amount, f".{money.decimal_places}f"),
+                quantity=technical.quantity,
+                unit=technical.unit,
+            ) if offer.one_time_amount is not None and technical is not None else None,
         )
     return CatalogProductResponse(
         product_id=product.product_id,

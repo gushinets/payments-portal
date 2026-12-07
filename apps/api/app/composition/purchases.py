@@ -118,7 +118,8 @@ async def _prepare(
     token: str,
 ) -> Purchase:
     client = sources.require_lbx()
-    for kind in (Kind.AGREEMENT, Kind.SUBSCRIPTION):
+    kinds = (Kind.AGREEMENT,) if purchase.accepted.offer.one_time_amount is not None else (Kind.AGREEMENT, Kind.SUBSCRIPTION)
+    for kind in kinds:
         purchase = await run_in_threadpool(service.read_purchase, factory, purchase.user_id, purchase.id)
         # A concurrent first binder has already completed preparation. Do not
         # replay known-subscription reads through the financial binder.
