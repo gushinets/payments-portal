@@ -41,6 +41,41 @@ it("keeps simulated history labelled and legacy technical quantity unknown", () 
   expect(screen.queryByText("100 generation")).not.toBeInTheDocument();
 });
 
+it("shows the one-time price and retained package terms without a renewal period", () => {
+  const accepted = review(7);
+  renderWithIntl(<PurchaseTerms review={{
+    ...accepted,
+    terms: { ...accepted.terms, one_time_amount: "10.00", recurring_amount: "0.00", connection_amount: "0.00" },
+    technical_terms: {
+      ...accepted.technical_terms!,
+      offer: { ...accepted.technical_terms!.offer, quantity_mode: "fixed_per_purchase" },
+    },
+  }} />, { locale: "ru", messages: ru });
+  expect(screen.getByText(ru.CatalogPreview.oneTimePrice).parentElement).toHaveTextContent("10,00 RUB");
+  const paymentTerms = within(screen.getByText(ru.CatalogPreview.terms).parentElement!);
+  expect(paymentTerms.getByText(/Пакет действует бессрочно\./)).toBeVisible();
+  expect(paymentTerms.getByText(/Автоматических платежей нет\./)).toBeVisible();
+  const packageQuantity = within(screen.getByText("Количество в пакете").parentElement!);
+  expect(packageQuantity.getByText("7 generation")).toBeVisible();
+  expect(screen.queryByText(ru.Purchase.technicalLimit)).not.toBeInTheDocument();
+  expect(screen.queryByText(ru.CatalogPreview.recurring)).not.toBeInTheDocument();
+  expect(screen.queryByText(ru.CatalogPreview.period)).not.toBeInTheDocument();
+});
+
+it("opens checkout from an agreement prepared for an unpaid one-time purchase", async () => {
+  window.localStorage.setItem(sessionStorageKey, "synthetic-session");
+  const prepared = {
+    ...savedPurchase, state: "preparing", one_time_payment_ready: true,
+    accepted: { ...purchaseReview, terms: { ...purchaseReview.terms, one_time_amount: "10.00" } },
+  };
+  vi.stubGlobal("fetch", vi.fn<typeof fetch>(async () => Response.json({ purchase: prepared })));
+  renderWithIntl(<ProductBilling productId="proposal_ai" offerAvailable user={purchaseUser} />, { locale: "ru", messages: ru });
+  expect(await screen.findByRole("link", { name: ru.Billing.pay })).toHaveAttribute(
+    "href", `/ru/account?purchase=${prepared.purchase_intent_id}#billing`,
+  );
+  expect(screen.queryByRole("button", { name: ru.Purchase.continue })).not.toBeInTheDocument();
+});
+
 it("updates selected quantity before a new consent while retaining the original review object", () => {
   const original = review(7);
   const view = renderWithIntl(<PurchaseTerms review={original} />, { locale: "ru", messages: ru });

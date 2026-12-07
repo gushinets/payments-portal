@@ -82,6 +82,7 @@ class PurchaseTermsResponse(BaseModel):
     period_anchor: Literal["calendar_month", "instance_start", "first_instance_start"]
     prepaid: bool
     full_funding_required: bool
+    one_time_amount: PurchaseAmount | None = Field(default=None, exclude_if=lambda value: value is None)
 
 
 class PurchaseTechnicalTermsResponse(BaseModel):
@@ -111,6 +112,7 @@ class PurchaseIntentResponse(BaseModel):
     scope_held: bool
     accepted: PurchaseReviewResponse
     paid_access_granted: Literal[False] = False
+    one_time_payment_ready: bool | None = Field(default=None, exclude_if=lambda value: value is None)
 
 
 class CurrentPurchaseResponse(BaseModel):
@@ -122,6 +124,7 @@ class AccountPurchaseResponse(BaseModel):
     product_id: str
     state: PurchaseIntentState
     created_at: datetime
+    one_time_payment_ready: bool | None = Field(default=None, exclude_if=lambda value: value is None)
 
 
 class AccountPurchasesResponse(BaseModel):
@@ -164,6 +167,7 @@ def present_review(
             period_anchor=offer.period.anchor,
             prepaid=offer.prepaid,
             full_funding_required=offer.full_funding_required,
+            one_time_amount=canonical_decimal(offer.one_time_amount) if offer.one_time_amount is not None else None,
         ),
         documents=list(documents),
     )
@@ -176,6 +180,7 @@ def present_purchase(purchase: Purchase) -> PurchaseIntentResponse:
         state=purchase.state,
         reason=purchase.reason,
         scope_held=purchase.held,
+        one_time_payment_ready=purchase.one_time_payment_ready if purchase.accepted.offer.one_time_amount is not None else None,
         accepted=present_review(
             purchase.accepted.meaning.product_id,
             purchase.accepted.meaning.revision_id,
@@ -297,7 +302,8 @@ async def account_purchases(
     return AccountPurchasesResponse(
         purchases=[
             AccountPurchaseResponse(
-                purchase_intent_id=item.id, product_id=item.product_id, state=item.state, created_at=item.created_at
+                purchase_intent_id=item.id, product_id=item.product_id, state=item.state, created_at=item.created_at,
+                one_time_payment_ready=item.one_time_payment_ready,
             )
             for item in items
         ],

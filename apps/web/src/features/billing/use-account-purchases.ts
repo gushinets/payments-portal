@@ -8,7 +8,7 @@ import { newRequestId, reportBillingSessionRefusal, safeRequestId, type OnBillin
 import { purchaseReleased } from "./use-purchase-status-poll";
 
 type ReadState = { status: "loading" | "ready" } | { status: "error"; requestId: string };
-type PurchaseSummary = Pick<AccountPurchaseResponse, "purchase_intent_id" | "product_id" | "state">;
+type PurchaseSummary = Pick<AccountPurchaseResponse, "purchase_intent_id" | "product_id" | "state" | "one_time_payment_ready">;
 type CabinetPurchase = PurchaseSummary & { checking?: true };
 type ReadWindow = { startedAt: number; finishedAt: number };
 type ObservedStatus = PurchaseSummary & Pick<PurchaseIntentResponse, "scope_held"> & { read: ReadWindow };
@@ -79,11 +79,11 @@ export function useAccountPurchases(enabled: boolean, onSessionRefused: OnBillin
     void fetchPage(after);
   }
 
-  const applyStatus = useCallback(({ purchase_intent_id, product_id, state, scope_held }: PurchaseIntentResponse, readStartedAt: number) => {
+  const applyStatus = useCallback(({ purchase_intent_id, product_id, state, scope_held, one_time_payment_ready }: PurchaseIntentResponse, readStartedAt: number) => {
     const read = { startedAt: readStartedAt, finishedAt: performance.now() };
     setObserved((previous) => {
       const current = previous.get(purchase_intent_id);
-      const next = { purchase_intent_id, product_id, state, scope_held, read };
+      const next = { purchase_intent_id, product_id, state, scope_held, one_time_payment_ready, read };
       // A released intent cannot regain its hold. Keep proof of release even across in-flight reads.
       if (current && (
         (!current.scope_held && (purchaseReleased(current) || !purchaseReleased(next))) ||
@@ -99,7 +99,10 @@ export function useAccountPurchases(enabled: boolean, onSessionRefused: OnBillin
     const status = observed.get(purchase.purchase_intent_id);
     if (!status) return [purchase];
     if (!status.scope_held) return [];
-    if (purchase.state === status.state || readFollows(read, status.read)) return [purchase];
+    if (
+      (purchase.state === status.state && purchase.one_time_payment_ready === status.one_time_payment_ready)
+      || readFollows(read, status.read)
+    ) return [purchase];
     if (readFollows(status.read, read)) return [status];
     return [{ ...status, checking: true }];
   });

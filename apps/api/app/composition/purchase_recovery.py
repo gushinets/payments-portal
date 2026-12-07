@@ -49,7 +49,7 @@ from app.integrations.lbx.financial import (
     subscription_lifecycle,
 )
 from app.integrations.lbx.financial_points import is_non_ended_original_subscription
-from app.integrations.lbx.reconciliation import normalize_subscription, timely_point
+from app.integrations.lbx.reconciliation import normalize_subscription, prove_one_time_settlement, timely_point
 from app.models import (
     ExternalCreateOperationKind as Kind,
     ExternalCreateOperationState as State,
@@ -331,15 +331,22 @@ async def recover_one(
             if (
                 proof.identity != IdentityProof.MATCH
                 or proof.commercial != CommercialProof.MATCH
-                or proof.lifecycle is None
             ):
+                raise LbxResponseInvalid()
+            reads = ("customer", "agreement", "subscription", "tariff_policy")
+            if purchase.accepted.offer.one_time_amount is not None:
+                proof = await prove_one_time_settlement(client, subject, configuration, proof, agreement, point, budget)
+                if proof.one_time_settlement is None:
+                    raise LbxResponseInvalid()
+                reads += ("one_time_ledger",)
+            if proof.lifecycle is None:
                 raise LbxResponseInvalid()
             finished = await delegate(read_source_time, factory)
             proof = replace(
                 proof,
                 read_started_at=started,
                 read_finished_at=finished,
-                reads=("customer", "agreement", "subscription", "tariff_policy"),
+                reads=reads,
             )
         if proof is None:
             finished = await delegate(read_source_time, factory)

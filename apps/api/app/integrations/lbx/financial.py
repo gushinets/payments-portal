@@ -24,7 +24,13 @@ from app.models import (
 )
 
 Id = Annotated[int, Field(strict=True, gt=0)]
+MAX_FINANCIAL_INVENTORY_ROWS = 100
 EMPTY_CALENDAR = {None, "", "0000-00-00", "0000-00-00 00:00:00", "1970-01-01", "1970-01-01 00:00:00"}
+
+
+def require_provider_identity(value: int) -> None:
+    if type(value) is not int or value <= 0:
+        raise LbxScopeMismatch()
 
 
 class Agreement(PrivateDto):
@@ -36,10 +42,14 @@ class Agreement(PrivateDto):
     create_date: str | None = None
     close_date: str | None = None
     agreement_link: str | None = None
+    balance: ExactNumber | None = None
+    credit: ExactNumber | None = None
 
 
 class SubscriptionService(PrivateDto):
     tariff_service_id: Id
+    service_id: Id | None = None
+    is_taxed: bool | None = None
     multiplicator: ExactNumber | None = None
     price: ExactNumber | None = None
     connection_price: ExactNumber | None = None
@@ -51,6 +61,8 @@ class SubscriptionService(PrivateDto):
 
 class Subscription(PrivateDto):
     subscription_id: Id
+    subscription_instance_id: Id | None = None
+    outer_id: str | None = None
     agreement_id: Id
     tariff_id: Id
     period_id: Id | None = None
@@ -124,8 +136,16 @@ class NewSubscription(PrivateDto):
     tariff_service_id: Id
     quantity: Id
     outer_id: str
+    blank_starts_on: date | None = None
 
     def request_document(self) -> dict[str, Any]:
+        if self.blank_starts_on is not None:
+            return {
+                "agreement_id": self.agreement_id, "tariff_id": self.tariff_id, "period_id": self.period_id,
+                "outer_id": self.outer_id, "activate_by_balance": False, "activate_manually": False,
+                "demo_period_length": 0, "subscription_start_date": f"{self.blank_starts_on.isoformat()} 00:00:00",
+                "services": [],
+            }
         return {
             "agreement_id": self.agreement_id,
             "tariff_id": self.tariff_id,
@@ -240,13 +260,19 @@ def prove_effective_terms(
     if offer.money.currency != "RUB" or point.currency_symbol.casefold() not in {"rub", "руб", "₽"}:
         raise LbxScopeMismatch()
     if len(point.services) != 1:
+        if offer.one_time_amount is not None and not point.services:
+            raise LbxResponseInvalid()
         raise LbxScopeMismatch()
     service = point.services[0]
+    one_time = offer.one_time_amount is not None
+    if one_time and (service.service_id is None or service.is_taxed is None):
+        raise LbxResponseInvalid()
     expected_service = (
         (service.tariff_service_id, selection.tariff_service_id),
         (service.multiplicator, Decimal(selection.quantity)),
-        (service.price, offer.money.recurring_unit_amount),
-        (service.periodic_service, 1),
+        (service.price, offer.one_time_amount if one_time else offer.money.recurring_unit_amount),
+        (service.periodic_service, 0 if one_time else 1),
+        (service.is_taxed, False if one_time else service.is_taxed),
         (service.bulk_service, False),
         (service.connection_price, offer.money.connection_unit_amount),
     )
