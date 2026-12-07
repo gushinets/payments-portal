@@ -183,7 +183,7 @@ current migration chain and table inventory. Do not create a separate
 bootstrap CLI. Before starting normal runtime on a fresh database, verify:
 
 - Alembic reports one head and the database is at that head;
-- the current head is `20261130_0015` and exactly 30 application tables exist;
+- the current head is `20261218_0016` and exactly 30 application tables exist;
 - every removed legacy catalog/order/payment/provider/subscription/
   entitlement/trial table is absent;
 - all seventeen billing/link/purchase tables are empty before explicit flows;
@@ -341,7 +341,8 @@ Coordinate the API/worker and web upgrade. Close public ingress, disable
 scheduled and one-off billing operations, and stop and drain every old API and
 worker producer before migrating the retained PostgreSQL database. Verify the
 backup and the current application/database pairing. Upgrade to
-`20261130_0015` with producers stopped. Start the compatible API/worker and
+`20261218_0016` with producers stopped. This joins the ANY-821 and ANY-937
+revisions and applies the missing migration on either upgrade path. Start the compatible API/worker and
 web images together and verify their readiness and saved-purchase contract
 before resuming ingress. The web image consumes both terminal outcomes in the
 generated purchase contract. Follow the
