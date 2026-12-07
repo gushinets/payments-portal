@@ -16,4 +16,8 @@ class TechnicalOffer(BaseModel):
     metric_key: Nonempty
     unit: Nonempty
     quantity: TechnicalQuantity
-    quantity_mode: Literal["fixed_per_cycle"]
+    quantity_mode: Literal["fixed_per_cycle", "fixed_per_purchase"]
+
+    @property
+    def is_one_time(self) -> bool:
+        return self.quantity_mode == "fixed_per_purchase"

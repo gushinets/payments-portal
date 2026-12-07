@@ -61,6 +61,7 @@ def subscription_command(purchase: Purchase, operation: FinancialOperation) -> N
         tariff_service_id=selection.tariff_service_id,
         quantity=selection.quantity,
         outer_id=operation.key,
+        blank_starts_on=operation.one_time_start_date,
     )
 
 
@@ -147,6 +148,8 @@ async def find_financial(
         ),
         budget,
     )
+    if purchase.accepted.offer.one_time_amount is not None and any(row.outer_id != operation.key for row in rows):
+        raise LbxScopeMismatch()
     candidate_ids.update(row.subscription_id for row in rows)
     ids = tuple(candidate_ids)
     if saved:
@@ -170,6 +173,8 @@ async def find_financial(
         if read_subscription is not None
         else await timely_point(lambda: client.get_subscription(subscription_id=ids[0], budget=budget), budget)
     )
+    if purchase.accepted.offer.one_time_amount is not None and (not rows or point.outer_id not in {None, operation.key}):
+        raise LbxScopeMismatch()
     if operation.state in {State.PENDING, State.PROVEN_NOT_SENT}:
         prove_effective_terms(
             point, agreement_id=agreement_id, selection=purchase.accepted.selection, offer=purchase.accepted.offer

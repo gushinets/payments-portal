@@ -17,7 +17,7 @@ from app.domains.catalog.commercial_offer import (
     SelectedOfferRefused,
     SelectedOfferSourceFailed,
 )
-from app.domains.catalog.product_link import CurrentOffer, ProductLinkRequest, current_offer_fingerprint
+from app.domains.catalog.product_link import CurrentOffer, OfferKind, ProductLinkRequest, current_offer_fingerprint
 from app.infrastructure.preflight import PreflightBudget
 from app.integrations.lbx.client import LbxServerClient
 from app.integrations.lbx.errors import LbxError
@@ -41,6 +41,8 @@ from app.integrations.lbx.selected_offer import (
 
 # LBX support confirms that price start dates are inclusive in the Moscow calendar.
 BILLING_TIMEZONE = ZoneInfo("Europe/Moscow")
+ONE_TIME_TEST_ORIGIN = "https://043.lbxbilling.ru"
+ONE_TIME_TEST_SELLER = 21
 
 
 def utc_now() -> datetime:
@@ -59,6 +61,7 @@ def normalize_current_offer(
     budget: PreflightBudget,
     *,
     effective_on: date,
+    one_time_untaxed: bool = False,
 ) -> CurrentOffer:
     budget.check()
     tariff = reads.tariff.value
@@ -150,13 +153,29 @@ def normalize_current_offer(
     if quantity != 1 and connection != 0:
         _incomplete("connection_quantity_basis_unproven")
     minimum, maximum = _quantity_bounds(service)
+    one_time = selection.offer_kind == OfferKind.ONE_TIME
+    expected_periodic = 0 if one_time else 1
+    if one_time and (
+        configuration.lbx_provider_origin != ONE_TIME_TEST_ORIGIN
+        or configuration.lbx_seller_organization_id != str(ONE_TIME_TEST_SELLER)
+        or not one_time_untaxed
+        or len(reads.services.value) != 1
+        or (minimum, maximum, quantity) != (1, 1, 1)
+        or (period.period_type, period.period_length, tariff.float_period) != (1, 1, 1)
+        or tariff.block_to_close_days != 0
+        or connection != 0
+    ):
+        raise SelectedOfferRefused(OfferRefusalKind.NOT_SELLABLE, "one_time_profile_unsupported")
     unsupported = (
         (defaults != [selection.tariff_service_id], "additional_or_missing_default_components_unsupported"),
         (
             tariff.archive != 0 or tariff.assign_unavailable != 0 or service.archive != 0 or period.hidden,
             "offer_unavailable",
         ),
-        (service.periodic_service != 1 or service.bulk_service, "fixed_periodic_profile_required"),
+        (
+            service.periodic_service != expected_periodic or service.bulk_service,
+            "one_time_profile_unsupported" if one_time else "fixed_periodic_profile_required",
+        ),
         (tariff.payment_type != 0 or tariff.balance_blocks != 1, "prepaid_blocking_required"),
         (tariff.dynamic_rent != 0 or tariff.dynamic_rent_unblock_type != 0, "fixed_full_funding_required"),
         (tariff.demo_period_length != 0, "demo_unsupported"),
@@ -173,7 +192,10 @@ def normalize_current_offer(
     total = _multiply(recurring, quantity)
     for amount in (recurring, connection, total):
         _minor_units(amount, currency.scale)
-    money = CommercialMoney(currency.iso_currency, currency.scale, recurring, connection, total, connection)
+    money = CommercialMoney(
+        currency.iso_currency, currency.scale, Decimal(0) if one_time else recurring,
+        connection, Decimal(0) if one_time else total, connection,
+    )
     normalized_period = CommercialPeriod(
         PERIOD_UNITS[period.period_type],
         period.period_length,
@@ -197,6 +219,7 @@ def normalize_current_offer(
         CommercialEvidenceMode.CONFIGURED_SOURCE,
         max(read.observed_at for read in (reads.tariff, reads.periods, reads.services, reads.prices)),
         "",
+        one_time_amount=total if one_time else None,
     )
     return replace(
         offer, fingerprint=current_offer_fingerprint(configuration.lbx_external_billing_account_id, selection, offer)
@@ -211,13 +234,27 @@ async def read_current_offer(
     budget: PreflightBudget,
 ) -> CurrentOffer:
     effective_on = current_billing_date()
+
+    async def observe() -> CurrentOffer:
+        reads = await _read_selected(client, selection, budget)
+        one_time_untaxed = False
+        if selection.offer_kind == OfferKind.ONE_TIME:
+            service = next(
+                (row for row in reads.services.value if row.tariff_service_id == selection.tariff_service_id), None
+            )
+            if service is not None and service.catalog_id is not None and service.catalog_service_id is not None:
+                catalog = await client.list_catalog_services(service.catalog_id, budget=budget)
+                one_time_untaxed = any(
+                    row.catalog_service_id == service.catalog_service_id and not row.is_periodic and not row.is_taxed
+                    for row in catalog
+                )
+        return normalize_current_offer(
+            reads, selection, configuration, budget, effective_on=effective_on, one_time_untaxed=one_time_untaxed
+        )
+
     try:
-        first = normalize_current_offer(
-            await _read_selected(client, selection, budget), selection, configuration, budget, effective_on=effective_on
-        )
-        second = normalize_current_offer(
-            await _read_selected(client, selection, budget), selection, configuration, budget, effective_on=effective_on
-        )
+        first = await observe()
+        second = await observe()
     except LbxError as error:
         raise SelectedOfferSourceFailed(error.code) from None
     budget.check()

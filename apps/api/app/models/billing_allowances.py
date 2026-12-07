@@ -1,7 +1,7 @@
 from __future__ import annotations
 
 from datetime import date
-from sqlalchemy import Date
+from sqlalchemy import Date, text
 
 from app.models._shared import (
     Base,
@@ -61,8 +61,32 @@ class PurchasedAllowance(Base):
             "(cycle_schema_version = 'timestamp:v1' AND period_start IS NOT NULL AND period_end IS NOT NULL "
             "AND provider_cycle_start IS NOT NULL AND provider_cycle_end IS NOT NULL "
             "AND cycle_date_start IS NULL AND cycle_date_end IS NULL "
-            "AND calendar_document IS NOT NULL AND unit IS NOT NULL AND terms_document IS NOT NULL AND provider_cycle_key IS NOT NULL)",
+            "AND calendar_document IS NOT NULL AND unit IS NOT NULL AND terms_document IS NOT NULL AND provider_cycle_key IS NOT NULL) OR "
+            "(cycle_schema_version = 'one-time:v1' AND period_start IS NULL AND period_end IS NULL "
+            "AND cycle_date_start IS NULL AND cycle_date_end IS NULL AND provider_cycle_start IS NULL AND provider_cycle_end IS NULL "
+            "AND calendar_document IS NULL AND unit IS NOT NULL AND terms_document IS NOT NULL AND provider_cycle_key IS NULL)",
             name="ck_purchased_allowances_cycle_shape",
+        ),
+        CheckConstraint(
+            "(cycle_schema_version = 'one-time:v1' AND purchase_intent_id IS NOT NULL "
+            "AND source_billing_account_id IS NOT NULL AND source_payment_id IS NOT NULL AND quantity > 0) OR "
+            "(cycle_schema_version <> 'one-time:v1' AND purchase_intent_id IS NULL "
+            "AND source_billing_account_id IS NULL AND source_payment_id IS NULL)",
+            name="ck_purchased_allowances_one_time_identity",
+        ),
+        ForeignKeyConstraint(
+            ["purchase_intent_id"], ["purchase_intents.purchase_intent_id"],
+            name="fk_purchased_allowances_one_time_purchase", ondelete="RESTRICT",
+        ),
+        Index(
+            "uq_purchased_allowances_one_time_item", "purchase_intent_id", "source_component_id", "metric_key",
+            unique=True, postgresql_where=text("cycle_schema_version = 'one-time:v1'"),
+            sqlite_where=text("cycle_schema_version = 'one-time:v1'"),
+        ),
+        Index(
+            "uq_purchased_allowances_one_time_payment", "source_billing_account_id", "source_payment_id",
+            unique=True, postgresql_where=text("cycle_schema_version = 'one-time:v1'"),
+            sqlite_where=text("cycle_schema_version = 'one-time:v1'"),
         ),
         Index("ix_purchased_allowances_provider_cycle_key", "provider_cycle_key"),
         Index(
@@ -102,4 +126,7 @@ class PurchasedAllowance(Base):
     calendar_document: Mapped[dict | None] = mapped_column(json_type, nullable=True)
     unit: Mapped[str | None] = mapped_column(Text, nullable=True)
     terms_document: Mapped[dict | None] = mapped_column(json_type, nullable=True)
+    purchase_intent_id: Mapped[uuid.UUID | None] = mapped_column(uuid_type, nullable=True)
+    source_billing_account_id: Mapped[str | None] = mapped_column(Text, nullable=True)
+    source_payment_id: Mapped[str | None] = mapped_column(Text, nullable=True)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False, server_default=func.now())

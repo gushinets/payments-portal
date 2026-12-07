@@ -5,6 +5,7 @@ from datetime import date, datetime, timedelta, tzinfo
 from uuid import uuid4
 
 from sqlalchemy.orm import Session
+from sqlalchemy import select
 from pydantic import ValidationError
 from app.domains.billing.contracts import BillingRefused
 from app.domains.catalog.technical_source import TechnicalOwnership
@@ -12,6 +13,7 @@ from app.domains.purchases.technical_terms import AcceptedTechnicalTerms
 
 from app.domains.billing.paid_contracts import EffectiveAllowance
 from app.domains.billing.paid_cycles import CalendarEvidence, CycleKind, classify_cycle
+from app.domains.billing.reconciliation_contracts import OneTimeSettlement
 from app.domains.purchases.contracts import AcceptedPurchase
 from app.domains.identity.services.auth import as_utc
 from app.infrastructure.queries import paid_access as queries
@@ -66,6 +68,7 @@ def materialize_allowance(
     *,
     skew_seconds: int,
     existing_allowance_only: bool = False,
+    settlement: OneTimeSettlement | None = None,
 ) -> EffectiveAllowance | None:
     technical = accepted.technical_terms
     if technical is None:
@@ -73,6 +76,45 @@ def materialize_allowance(
     offer = technical.offer
     component = str(accepted.selection.tariff_service_id)
     rows = queries.allowances(db, subscription.subscription_id, component, offer.metric_key)
+    if offer.is_one_time:
+        if settlement is None or settlement.reversed or subscription.purchase_intent_id is None:
+            return None
+        terms = {
+            "technical_terms": technical.model_dump(mode="json"),
+            "charge_id": settlement.charge_id,
+            "service_id": settlement.service_id,
+        }
+        payment_id = str(settlement.payment_id)
+        same = db.scalar(
+            select(PurchasedAllowance).where(
+                PurchasedAllowance.cycle_schema_version == "one-time:v1",
+                PurchasedAllowance.source_billing_account_id == subscription.external_billing_account_id,
+                PurchasedAllowance.source_payment_id == payment_id,
+            )
+        )
+        if same is None and not rows:
+            same = PurchasedAllowance(
+                allowance_id=uuid4(), subscription_id=subscription.subscription_id,
+                purchase_intent_id=subscription.purchase_intent_id,
+                source_billing_account_id=subscription.external_billing_account_id, source_payment_id=payment_id,
+                source_component_id=component, product_id=offer.product_id, metric_key=offer.metric_key,
+                unit=offer.unit, quantity=offer.quantity, terms_document=terms, cycle_schema_version="one-time:v1",
+            )
+            db.add(same)
+            db.flush()
+        elif (
+            same is None or len(rows) != 1 or rows[0].allowance_id != same.allowance_id
+            or same.subscription_id != subscription.subscription_id
+            or same.purchase_intent_id != subscription.purchase_intent_id
+            or same.product_id != offer.product_id
+            or same.unit != offer.unit or same.quantity != offer.quantity or same.terms_document != terms
+        ):
+            diagnose_cycle(db, subscription, offer.metric_key)
+            return None
+        return EffectiveAllowance(
+            allowance_id=str(same.allowance_id), product_id=offer.product_id, metric_key=offer.metric_key,
+            unit=offer.unit, quantity=offer.quantity, cycle=None,
+        )
     # Legacy UTC evidence has no proven calendar anchor. Preserve it, never infer.
     if any(row.calendar_document is None for row in rows):
         diagnose_cycle(db, subscription, offer.metric_key)

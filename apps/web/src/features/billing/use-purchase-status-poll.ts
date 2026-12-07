@@ -29,6 +29,10 @@ export function purchaseReleased(purchase: Pick<PurchaseIntentResponse, "state" 
   );
 }
 
+export function purchaseCanPay(purchase?: Pick<PurchaseIntentResponse, "state" | "one_time_payment_ready"> | null): boolean {
+  return purchase?.one_time_payment_ready ?? purchase?.state === "linked";
+}
+
 export function usePurchaseStatusPoll(
   purchase: Pick<PurchaseIntentResponse, "purchase_intent_id" | "state"> | undefined,
   uncertainProductId: string | undefined,
