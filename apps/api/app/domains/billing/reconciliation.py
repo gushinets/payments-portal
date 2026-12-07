@@ -60,6 +60,7 @@ from app.models import (
 SOURCE_TRUST = timedelta(hours=6)
 APPLY_SAFETY_SECONDS = 30
 
+
 def read_source_time(factory: SessionFactory) -> datetime:
     """Bracket source I/O with database time; close the session before HTTP."""
     with factory() as db:

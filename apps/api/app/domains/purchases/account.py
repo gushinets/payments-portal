@@ -35,5 +35,7 @@ def list_account_purchases(
             ready = None
             if evidence.offer.one_time_amount is not None:
                 ready = row.state == PurchaseIntentState.PREPARING and _snapshot(db, row).one_time_payment_ready
-            items.append(AccountPurchase(row.purchase_intent_id, evidence.selection.product_id, row.state, row.created_at, ready))
+            items.append(
+                AccountPurchase(row.purchase_intent_id, evidence.selection.product_id, row.state, row.created_at, ready)
+            )
         return tuple(items), items[-1].id if len(rows) > limit else None

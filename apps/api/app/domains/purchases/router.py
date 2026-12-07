@@ -180,7 +180,9 @@ def present_purchase(purchase: Purchase) -> PurchaseIntentResponse:
         state=purchase.state,
         reason=purchase.reason,
         scope_held=purchase.held,
-        one_time_payment_ready=purchase.one_time_payment_ready if purchase.accepted.offer.one_time_amount is not None else None,
+        one_time_payment_ready=purchase.one_time_payment_ready
+        if purchase.accepted.offer.one_time_amount is not None
+        else None,
         accepted=present_review(
             purchase.accepted.meaning.product_id,
             purchase.accepted.meaning.revision_id,
@@ -302,7 +304,10 @@ async def account_purchases(
     return AccountPurchasesResponse(
         purchases=[
             AccountPurchaseResponse(
-                purchase_intent_id=item.id, product_id=item.product_id, state=item.state, created_at=item.created_at,
+                purchase_intent_id=item.id,
+                product_id=item.product_id,
+                state=item.state,
+                created_at=item.created_at,
                 one_time_payment_ready=item.one_time_payment_ready,
             )
             for item in items
