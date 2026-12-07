@@ -108,6 +108,7 @@ class Fixture:
         self.stage = "input"
         self.report: FixtureReport = {"schema_version": REPORT_SCHEMA, "checks": {}, "probes": []}
         self.started = False
+        self.pending_create: tuple[str, ...] | None = None
         self.probe = runpy.run_path(str(HERE / "verify-api-openssl.py"))
 
     def command(self, *args: str, timeout: float = 90) -> subprocess.CompletedProcess[bytes]:
@@ -128,6 +129,14 @@ class Fixture:
 
     def docker(self, *args: str, timeout: float = 90) -> subprocess.CompletedProcess[bytes]:
         return self.command("docker", *args, timeout=timeout)
+
+    def create(self, listing: tuple[str, ...], name: str, *args: str) -> subprocess.CompletedProcess[bytes]:
+        self.started = True
+        self.pending_create = (*listing, "--filter", "label=" + self.label, "--filter", f"name=^/?{name}$")
+        result = self.docker(*args)
+        if result.returncode >= 0 and result.returncode not in (125, 130, 143):
+            self.pending_create = None
+        return result
 
     def certificates(self) -> None:
         self.stage = "certificates"
@@ -218,12 +227,15 @@ class Fixture:
         *,
         detached: bool = False,
     ) -> subprocess.CompletedProcess[bytes]:
-        return self.docker(
+        name = self.name + "-" + role
+        return self.create(
+            ("ps", "-aq"),
+            name,
             "run",
             *(["--detach"] if detached else []),
             "--pull=never",
             "--name",
-            self.name + "-" + role,
+            name,
             "--label",
             self.label,
             "--network",
@@ -283,8 +295,18 @@ class Fixture:
 
     def services(self) -> None:
         self.stage = "network"
-        self.started = True
-        require(self.docker("network", "create", "--internal", "--label", self.label, self.name))
+        require(
+            self.create(
+                ("network", "ls", "-q"),
+                self.name,
+                "network",
+                "create",
+                "--internal",
+                "--label",
+                self.label,
+                self.name,
+            )
+        )
         self.stage = "postgres"
         args = [
             "--network-alias",
@@ -588,9 +610,9 @@ class Fixture:
         self.health("trusted-api", "ready", 200, "ready")
         self.passed()
 
-    def cleanup_command(self, args: tuple[str, ...], remaining_steps: int) -> bytes | None:
+    def cleanup_command(self, args: tuple[str, ...], remaining_steps: int, *, max_wait: float = 5.0) -> bytes | None:
         # Share the remaining deadline so every removal and both final inventories get a turn.
-        budget = min(5.0, (self.deadline - time.monotonic()) / remaining_steps)
+        budget = min(max_wait, (self.deadline - time.monotonic()) / remaining_steps)
         if budget <= 0:
             return None
         try:
@@ -608,7 +630,7 @@ class Fixture:
             (("ps", "-aq", "--filter", owned), ("rm", "--force", "--volumes")),
             (("network", "ls", "-q", "--filter", owned), ("network", "rm")),
         )
-        ok = True
+        ok = self.reconcile_create()
         removals: list[tuple[str, ...]] = []
         for listing, remove in inventories:
             ids = self.cleanup_command(listing, 4)
@@ -628,6 +650,22 @@ class Fixture:
             if self.cleanup_command(listing, len(inventories) - index) != b"":
                 ok = False
         return ok
+
+    def reconcile_create(self) -> bool:
+        if self.pending_create is None:
+            return True
+        # A disconnected Docker client can leave a creation in flight. Reserve
+        # cleanup time for owned resources and report uncertainty if it never appears.
+        end = self.deadline - 10
+        while time.monotonic() < end:
+            result = self.cleanup_command(self.pending_create, 4, max_wait=min(5, end - time.monotonic()))
+            if result is None:
+                break
+            if re.fullmatch(rb"[0-9a-f]{12,64}", result):
+                self.pending_create = None
+                return True
+            time.sleep(min(0.25, max(0, end - time.monotonic())))
+        return False
 
 
 def main(args: list[str], manifest_stream: BinaryIO) -> int:

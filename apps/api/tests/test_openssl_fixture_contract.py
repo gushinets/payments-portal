@@ -333,6 +333,52 @@ def test_cleanup_after_removal_timeout_visits_other_resources_and_verifies_inven
     assert all(0 < timeout < 45 for timeout in timeouts)
 
 
+@pytest.mark.parametrize("appears", [True, False])
+@pytest.mark.parametrize("resource", ["network", "container"])
+def test_cleanup_reconciles_interrupted_create(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, appears: bool, resource: str
+) -> None:
+    module = load_fixture()
+    fixture = module.Fixture("image", tmp_path)
+    now = 0.0
+    removed = False
+    resource_id = "a" * 12
+    listing = ("network", "ls") if resource == "network" else ("ps", "-aq")
+
+    def sleep(seconds: float) -> None:
+        nonlocal now
+        now += seconds
+
+    def docker(*args: str, timeout: float = 90) -> subprocess.CompletedProcess[bytes]:
+        nonlocal removed
+        if args[:2] == ("network", "create"):
+            raise module.Failure("interrupted", 143)
+        if args[0] == "run":
+            raise subprocess.TimeoutExpired("docker run", timeout)
+        output = b""
+        if args[:2] == listing and appears and now >= 1 and not removed:
+            assert "label=" + fixture.label in args
+            output = resource_id.encode()
+        if args[0] == "rm" or args[:2] == ("network", "rm"):
+            assert args[-1] == resource_id
+            removed = True
+        return subprocess.CompletedProcess([], 0, output)
+
+    monkeypatch.setattr(module.time, "monotonic", lambda: now)
+    monkeypatch.setattr(module.time, "sleep", sleep)
+    monkeypatch.setattr(fixture, "docker", docker)
+    if resource == "network":
+        with pytest.raises(module.Failure, match="interrupted") as error:
+            fixture.services()
+        assert error.value.code == 143
+    else:
+        with pytest.raises(subprocess.TimeoutExpired):
+            fixture.container("pg", [], "image", detached=True)
+    assert fixture.cleanup() is appears
+    assert removed is appears
+    assert 0 < now < 45
+
+
 def test_https_readiness_connects_to_fixture_even_with_proxy(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     fixture = load_fixture().Fixture("image", tmp_path)
     peers = []
