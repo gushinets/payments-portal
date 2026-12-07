@@ -334,7 +334,7 @@ def test_cleanup_after_removal_timeout_visits_other_resources_and_verifies_inven
 
 
 @pytest.mark.parametrize("appears", [True, False])
-@pytest.mark.parametrize("resource", ["network", "container"])
+@pytest.mark.parametrize("resource", ["network", "network_eof", "container"])
 def test_cleanup_reconciles_interrupted_create(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, appears: bool, resource: str
 ) -> None:
@@ -343,7 +343,7 @@ def test_cleanup_reconciles_interrupted_create(
     now = 0.0
     removed = False
     resource_id = "a" * 12
-    listing = ("network", "ls") if resource == "network" else ("ps", "-aq")
+    listing = ("ps", "-aq") if resource == "container" else ("network", "ls")
 
     def sleep(seconds: float) -> None:
         nonlocal now
@@ -352,6 +352,8 @@ def test_cleanup_reconciles_interrupted_create(
     def docker(*args: str, timeout: float = 90) -> subprocess.CompletedProcess[bytes]:
         nonlocal removed
         if args[:2] == ("network", "create"):
+            if resource == "network_eof":
+                return subprocess.CompletedProcess([], 1, b"EOF")
             raise module.Failure("interrupted", 143)
         if args[0] == "run":
             raise subprocess.TimeoutExpired("docker run", timeout)
@@ -371,12 +373,23 @@ def test_cleanup_reconciles_interrupted_create(
         with pytest.raises(module.Failure, match="interrupted") as error:
             fixture.services()
         assert error.value.code == 143
+    elif resource == "network_eof":
+        with pytest.raises(module.Failure, match="command_failed") as error:
+            fixture.services()
+        assert error.value.code == 1
     else:
         with pytest.raises(subprocess.TimeoutExpired):
             fixture.container("pg", [], "image", detached=True)
     assert fixture.cleanup() is appears
     assert removed is appears
     assert 0 < now < 45
+
+
+def test_attached_container_program_failure_finishes_create(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    fixture = load_fixture().Fixture("image", tmp_path)
+    monkeypatch.setattr(fixture, "docker", lambda *_args: subprocess.CompletedProcess([], 1, b""))
+    assert fixture.container("probe", [], "image").returncode == 1
+    assert fixture.pending_create is None
 
 
 def test_https_readiness_connects_to_fixture_even_with_proxy(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:

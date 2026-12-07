@@ -130,11 +130,16 @@ class Fixture:
     def docker(self, *args: str, timeout: float = 90) -> subprocess.CompletedProcess[bytes]:
         return self.command("docker", *args, timeout=timeout)
 
-    def create(self, listing: tuple[str, ...], name: str, *args: str) -> subprocess.CompletedProcess[bytes]:
+    def create(
+        self, listing: tuple[str, ...], name: str, *args: str, attached: bool = False
+    ) -> subprocess.CompletedProcess[bytes]:
         self.started = True
         self.pending_create = (*listing, "--filter", "label=" + self.label, "--filter", f"name=^/?{name}$")
         result = self.docker(*args)
-        if result.returncode >= 0 and result.returncode not in (125, 130, 143):
+        # A failed create response can leave the daemon working. An attached
+        # container can also return its program's exit status after creating it.
+        code = result.returncode
+        if code == 0 or (attached and code > 0 and code not in (125, 130, 143)):
             self.pending_create = None
         return result
 
@@ -243,6 +248,7 @@ class Fixture:
             *args,
             image,
             *command,
+            attached=not detached,
         )
 
     def app_args(self, host: str = PG, ca: str = "ca.pem") -> list[str]:
