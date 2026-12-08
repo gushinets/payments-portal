@@ -7,9 +7,13 @@ from enum import IntEnum
 from typing import Literal
 
 from app.domains.billing.reconciliation_contracts import OneTimeSettlement
+from app.domains.purchases.contracts import CheckoutPayment
 from app.integrations.lbx.customer import PrivateDto
 from app.integrations.lbx.dto import ExactNumber
 from app.integrations.lbx.financial import Agreement, Id, Subscription
+
+
+_RUB_SYMBOLS = {"rub", "руб", "₽"}
 
 
 class PaymentStatus(IntEnum):
@@ -35,6 +39,10 @@ class WidgetPayment(PrivateDto):
     currency_symbol: str
     pay_date: str
     cancel_date: str | None
+
+    def evidence(self) -> CheckoutPayment:
+        currency = "RUB" if self.currency_symbol.casefold() in _RUB_SYMBOLS else self.currency_symbol
+        return CheckoutPayment(payment_id=self.payment_id, amount=self.amount, currency=currency)
 
 
 class Prepayment(PrivateDto):
@@ -153,7 +161,7 @@ class OneTimeLedger:
         ]
         if (
             payment.amount != amount
-            or payment.currency_symbol.casefold() not in {"rub", "руб", "₽"}
+            or payment.currency_symbol.casefold() not in _RUB_SYMBOLS
             or accepted_day is None
             or not earliest <= accepted_day <= latest
             or len(matching) != 1
@@ -165,6 +173,54 @@ class OneTimeLedger:
         ):
             return None
         return payment
+
+    def conflicting_payments(self, agreement: Agreement, amount: Decimal) -> tuple[CheckoutPayment, ...]:
+        payments = self.payments
+        if all(row.agreement_id == agreement.agreement_id for row in payments) and any(
+            row.status == PaymentStatus.RETURNED_043
+            or (
+                row.status == PaymentStatus.POSTED
+                and (row.amount != amount or row.currency_symbol.casefold() not in _RUB_SYMBOLS or len(payments) > 1)
+            )
+            for row in payments
+        ):
+            return tuple(row.evidence() for row in payments)
+        return ()
+
+    def returned_payments(
+        self, agreement: Agreement, earliest: date, latest: date
+    ) -> tuple[CheckoutPayment, ...] | None:
+        """A closed checkout may be released only with zero outstanding money or payment attempts."""
+        if agreement.balance != 0 or agreement.credit != 0 or self.charges or self.movements or self.payment_methods:
+            return None
+        if len(self.payments) != len(self.prepayments) or len({row.pre_payment_id for row in self.prepayments}) != len(
+            self.prepayments
+        ):
+            return None
+        posted = {
+            (row.payment_id, row.amount)
+            for row in self.prepayments
+            if row.agreement_id == agreement.agreement_id and row.status == PrepaymentStatus.POSTED
+        }
+        ids = set()
+        for row in self.payments:
+            paid = _provider_time(row.pay_date)
+            returned = _provider_time(row.cancel_date) if row.cancel_date else None
+            if (
+                row.agreement_id != agreement.agreement_id
+                or row.payment_id in ids
+                or row.amount <= 0
+                or row.currency_symbol.casefold() not in _RUB_SYMBOLS
+                or row.status != PaymentStatus.RETURNED_043
+                or (row.payment_id, row.amount) not in posted
+                or paid is None
+                or returned is None
+                or paid > returned
+                or not earliest <= paid.date() <= returned.date() <= latest
+            ):
+                return None
+            ids.add(row.payment_id)
+        return tuple(row.evidence() for row in sorted(self.payments, key=lambda row: row.payment_id))
 
     def funded(self, agreement: Agreement, amount: Decimal, earliest: date, latest: date) -> bool:
         payment = self.payment(agreement, amount, earliest, latest)

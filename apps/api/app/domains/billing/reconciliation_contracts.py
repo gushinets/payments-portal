@@ -128,10 +128,14 @@ class SubscriptionProof:
     reencoded_close_restricted_cycle: CalendarEvidence | None = None
     point_fact: FinancialPoint | None = None
     one_time_settlement: OneTimeSettlement | None = None
+    # Retain a verified inventory lifecycle when the ledger cannot establish its paid meaning.
+    source_lifecycle: Lifecycle | None = None
 
     def document(self) -> dict[str, object]:
         """Redacted JSON evidence shared by preparation and authoritative apply."""
         fields = asdict(self)
+        if self.source_lifecycle is None:
+            fields.pop("source_lifecycle")
         fields.pop("existing_allowance_only")
         fields.pop("preserved_close_day")
         if self.preserved_close_day is not None:
