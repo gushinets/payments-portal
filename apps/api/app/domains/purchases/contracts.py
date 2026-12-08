@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 from dataclasses import dataclass, field, replace
-from datetime import date, datetime
+from datetime import date, datetime, timedelta
 from typing import Literal, NotRequired, TypedDict
 from uuid import UUID
 
@@ -19,6 +19,7 @@ from app.domains.catalog.technical_source import LEGACY_KERNEL_OWNERSHIP, Techni
 from app.models import ExternalCreateOperationKind, ExternalCreateOperationState, PurchaseIntentState
 
 type FinancialRequestDocument = dict[str, str | int | bool | list[dict[str, int]]]
+RECOVERY_WINDOW = timedelta(hours=2)
 MAX_PURCHASE_LEGAL_DOCUMENTS = 20
 ONE_TIME_WORK_SCHEMA = "one-time-purchase:v1"
 

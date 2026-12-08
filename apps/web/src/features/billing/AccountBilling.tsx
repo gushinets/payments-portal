@@ -194,6 +194,8 @@ function Cabinet({ userId, emailVerified, initialPurchaseId }: AccountBillingPro
   }, [canPay, checking, initialPurchaseId, openWidget, selectionId, selectionState]);
 
   const statusTarget = canRead && !selectionBlocked ? selection : undefined;
+  const needsReason = statusTarget?.state === "manual_review" && statusTarget.one_time_payment_ready === false && statusTarget.reason === undefined;
+  const paymentConflict = statusTarget?.one_time_payment_ready && widget.state.status === WidgetStatus.Error && widget.state.message === "purchaseConflict";
   const poll = usePurchaseStatusPoll(
     statusTarget,
     undefined,
@@ -204,8 +206,8 @@ function Cabinet({ userId, emailVerified, initialPurchaseId }: AccountBillingPro
     },
     handleRefusal,
     {
-      enabled: statusTarget !== undefined && (checking || purchaseNeedsStatus(statusTarget)),
-      initialDelayMs: checking ? 0 : undefined,
+      enabled: statusTarget !== undefined && (checking || needsReason || purchaseNeedsStatus(statusTarget)),
+      initialDelayMs: checking || needsReason || paymentConflict ? 0 : undefined,
       acceptLateSessionRefusal: true
     }
   );

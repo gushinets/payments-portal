@@ -340,7 +340,7 @@ async def read_subscription_proof(
     proof = normalize_subscription(
         subject, configuration, user=user, agreement=agreement, tariff=tariff, subscription=subscription
     )
-    lifecycle_before_ledger = proof.lifecycle
+    before_ledger = proof
     if subject.purchase.accepted.offer.one_time_amount is not None:
         try:
             proof = await prove_one_time_settlement(
@@ -395,8 +395,8 @@ async def read_subscription_proof(
             proof = replace(
                 proof,
                 one_time_settlement=None,
-                financial=None,
-                lifecycle=lifecycle_before_ledger if proof.identity == IdentityProof.MATCH else proof.lifecycle,
+                financial=before_ledger.financial if proof.identity == IdentityProof.MATCH else None,
+                lifecycle=before_ledger.lifecycle if proof.identity == IdentityProof.MATCH else proof.lifecycle,
                 complete=False,
             )
     return replace(
@@ -482,11 +482,12 @@ async def prove_one_time_settlement(
             one_time_settlement=settlement,
             reasons=proof.reasons + ("one_time_refunded",),
         )
+    if proof.financial == Financial.BLOCKED:
+        # A proven charge can bind the original history while source restrictions still deny access.
+        return replace(proof, one_time_settlement=settlement)
     ended_on = provider_payment_day(point.subscription_end_date) if point.subscription_end_date else None
-    if (
-        not agreement_is_closed(agreement)
-        and point.current_blocking == 0
-        and (proof.lifecycle == Lifecycle.ACTIVE or (point.state == 3 and ended_on and ended_on <= today))
+    if point.current_blocking == 0 and (
+        proof.lifecycle == Lifecycle.ACTIVE or (point.state == 3 and ended_on and ended_on <= today)
     ):
         return replace(
             proof,

@@ -41,6 +41,7 @@ from app.domains.purchases.financial_points import (
 from app.domains.purchases.preparation import preserve_original_refund, resume_original_assignment
 from app.infrastructure.preflight import PreflightBudget
 from app.integrations.lbx.client import LbxServerClient
+from app.integrations.lbx.customer import LbxUser
 from app.integrations.lbx.errors import LbxCreateCancelledNotSent, LbxCreateNotSent, LbxError, LbxScopeMismatch, LbxResponseInvalid
 from app.integrations.lbx.financial import (
     Agreement,
@@ -208,6 +209,28 @@ async def _repeat_subscription(
     )
 
 
+async def read_purchase_customer(
+    client: LbxServerClient,
+    customer: CustomerOpen,
+    budget: PreflightBudget,
+    *,
+    factory: SessionFactory,
+    work_claim: WorkClaim | None = None,
+    delegate: Callable[..., Awaitable[Any]] = run_in_threadpool,
+) -> LbxUser:
+    try:
+        user = await timely_point(lambda: client.get_user(user_id=int(customer.provider_id), budget=budget), budget)
+    except LbxScopeMismatch:
+        await delegate(record_customer_conflict, factory, customer, work_claim)
+        raise PurchaseRefused("billing_identity_conflict", 409) from None
+    if user.outer_id is None:
+        raise LbxResponseInvalid()
+    if user.outer_id != customer.outer_key:
+        await delegate(record_customer_conflict, factory, customer, work_claim, provider_id=customer.provider_id)
+        raise PurchaseRefused("billing_identity_conflict", 409)
+    return user
+
+
 async def recover_one(
     sources: SourceResources,
     configuration: Settings,
@@ -286,18 +309,9 @@ async def recover_one(
         return point
 
     try:
-        try:
-            user = await timely_point(lambda: client.get_user(user_id=int(customer.provider_id), budget=budget), budget)
-        except LbxScopeMismatch:
-            await delegate(record_customer_conflict, factory, customer, work_claim)
-            raise PurchaseRefused("billing_identity_conflict", 409) from None
-        if user.outer_id is None:
-            raise LbxResponseInvalid()
-        if user.outer_id != customer.outer_key:
-            await delegate(record_customer_conflict, factory, customer, work_claim, provider_id=customer.provider_id)
-            raise PurchaseRefused("billing_identity_conflict", 409)
-        if purchase.accepted.offer.one_time_amount is not None and user.user_id != int(customer.provider_id):
-            raise LbxScopeMismatch()
+        user = await read_purchase_customer(
+            client, customer, budget, factory=factory, work_claim=work_claim, delegate=delegate
+        )
         repeat = work_claim is not None and resolution is None and operation.repeat_candidate
         found = await find_financial(
             client,
