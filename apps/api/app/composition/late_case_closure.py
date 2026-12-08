@@ -87,12 +87,7 @@ def close_late_case(
                 raise PurchaseRefused("purchase_late_case_scope_mismatch", 409)
             evidence = read_case(case)
             scope = request.evidence.scope
-            if (
-                evidence.scope != owner.scope
-                or evidence.scope != scope
-                or (evidence.purchase_audit_id, evidence.agreement_id)
-                != (owner.audit_id, owner.agreement.provider_object_id)
-            ):
+            if evidence.scope != owner.scope or evidence.scope != scope or evidence.purchase_audit_id != owner.audit_id:
                 raise PurchaseRefused("purchase_late_case_scope_mismatch", 409)
             request_digest = digest((principal, request.model_dump(mode="json")))
             if case.case_state == CaseState.RESOLVED:
@@ -148,7 +143,14 @@ def close_late_case(
             case.resolution_schema_version = LATE_CLOSURE_SCHEMA
             case.resolution_document = audit.model_dump(mode="json")
             if kind == Kind.SUBSCRIPTION:
-                acknowledge_recheck(db, target.customer, owner, identifier, queries.maintenance_observation_order(db))
+                acknowledge_recheck(
+                    db,
+                    target.customer,
+                    owner,
+                    evidence.agreement_id,
+                    identifier,
+                    queries.maintenance_observation_order(db),
+                )
             db.commit()
             return result
     except BillingRowLockBusy:

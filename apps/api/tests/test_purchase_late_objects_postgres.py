@@ -24,11 +24,13 @@ from app.composition import late_case_closure, purchase_inventory_history, recon
 from app.composition.billing_operator import resolve_review
 from app.composition.late_case_closure import close_late_case
 from app.composition.purchase_inventory import collect_inventory
+from app.composition.purchase_late_objects import LateSubscriptionCheck, retain_late_subscription
 from app.composition.purchases import advance_purchase, confirm_purchase, review_purchase
 from app.core import database
 from app.core.settings import Settings
 from app.domains.billing.contracts import BillingRefused
 from app.domains.billing.discovery import DISCOVERY_SCHEMA, primary_review
+from app.domains.billing.late_inventory_rechecks import pending_rechecks
 from app.domains.billing.late_object_contracts import LATE_CASE_SCHEMA, LateCaseInspection, LateClosureRequest, LateRead
 from app.domains.billing.late_purchase_cases import start_late_read
 from app.domains.billing.operator_contracts import ResolutionRequest
@@ -1329,6 +1331,108 @@ async def test_canonical_agreement_conflict_revokes_access_when_late_lookup_is_d
     assert cases_for(factory, original) == []
 
 
+async def test_canonical_agreement_conflict_revokes_access_when_historical_point_id_differs(
+    background_scenario: tuple,
+    postgres_session_factory: sessionmaker[Session],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    factory = postgres_session_factory
+    original, sibling, scenario = terminal_with_active_sibling(background_scenario, factory)
+    await run_inventory(scenario)
+    assert {grant["product_id"] for grant in effective(factory)[1]["grants"]} == {"brief_decoder"}
+    agreement, subscription = sibling.operations
+    assert original.operations[0].bound_id is not None and subscription.bound_id is not None
+    retired_agreement_id = int(original.operations[0].bound_id)
+    bound_subscription_id = int(subscription.bound_id)
+    client = scenario.sources.require_lbx()
+    get_subscription = client.get_subscription
+
+    async def read_conflicting_point(*, subscription_id: int, budget: PreflightBudget) -> Subscription:
+        point = await get_subscription(subscription_id=subscription_id, budget=budget)
+        assert subscription_id == bound_subscription_id
+        return point.model_copy(
+            update={"subscription_id": subscription_id + 1000, "agreement_id": retired_agreement_id}
+        )
+
+    monkeypatch.setattr(client, "get_subscription", read_conflicting_point)
+    result = await reconciliation.reconcile_subscription(
+        client, scenario.sources.billing, scenario.config, factory=factory, subscription_id=scenario.subscription_id
+    )
+
+    assert result.proof.identity == IdentityProof.CONFLICT
+    assert "subscription_identity_conflict" in result.proof.reasons
+    assert result.purchase.state == Intent.MANUAL_REVIEW
+    assert tuple(op.bound_id for op in result.purchase.operations) == (agreement.bound_id, subscription.bound_id)
+    assert effective(factory)[1]["grants"] == []
+    assert cases_for(factory, original) == []
+
+
+@pytest.mark.parametrize("historical_result", ["original-number", "unrelated-number", "cleanup-pending"])
+async def test_canonical_conflict_checks_the_number_of_a_new_historical_agreement(
+    background_scenario: tuple,
+    postgres_session_factory: sessionmaker[Session],
+    monkeypatch: pytest.MonkeyPatch,
+    historical_result: str,
+) -> None:
+    factory = postgres_session_factory
+    original, sibling, scenario = terminal_with_active_sibling(background_scenario, factory)
+    await run_inventory(scenario)
+    assert {grant["product_id"] for grant in effective(factory)[1]["grants"]} == {"brief_decoder"}
+    transport = scenario.transport
+    agreement_id = 1456
+    observed_agreement = {**transport.agreements[0], "agreement_id": agreement_id, "close_date": None}
+    if historical_result == "unrelated-number":
+        observed_agreement["agreement_number"] = "unrelated"
+    transport.agreements.append(observed_agreement)
+    subscription_id = transport.subscriptions[1]["subscription_id"]
+    transport.subscriptions[1]["agreement_id"] = agreement_id
+    transport.hide.add("/subscriptions")
+    transport.requests.clear()
+
+    client = scenario.sources.require_lbx()
+    release_cleanup = anyio.Event()
+    if historical_result == "cleanup-pending":
+        get_agreement = client.get_agreement
+
+        async def stall_cleanup(*, agreement_id: int, budget: PreflightBudget) -> Agreement:
+            point = await get_agreement(agreement_id=agreement_id, budget=budget)
+            if agreement_id == observed_agreement["agreement_id"]:
+
+                async def finish() -> Agreement:
+                    with budget.protect_source_cleanup():
+                        await release_cleanup.wait()
+                    return point
+
+                return await budget.run(finish)
+            return point
+
+        monkeypatch.setattr(client, "get_agreement", stall_cleanup)
+    try:
+        result = await reconciliation.reconcile_subscription(
+            client, scenario.sources.billing, scenario.config, factory=factory, subscription_id=scenario.subscription_id
+        )
+    finally:
+        release_cleanup.set()
+
+    assert result.proof.identity == IdentityProof.CONFLICT
+    assert result.purchase.state == Intent.MANUAL_REVIEW
+    assert tuple(op.bound_id for op in result.purchase.operations) == tuple(op.bound_id for op in sibling.operations)
+    assert effective(factory)[1]["grants"] == []
+    cases = cases_for(factory, original)
+    if historical_result == "original-number":
+        assert {(case.evidence.point.kind, case.evidence.point.provider_object_id) for case in cases} == {
+            (Kind.AGREEMENT, str(agreement_id)),
+            (Kind.SUBSCRIPTION, str(subscription_id)),
+        }
+        assert {case.evidence.agreement_id for case in cases} == {str(agreement_id)}
+    else:
+        assert cases == []
+    if historical_result == "cleanup-pending":
+        assert "tariff:preflight_saturated" in result.proof.reasons
+    assert sum(request.url.path.endswith(f"/agreements/{agreement_id}") for request in transport.requests) == 1
+    assert all(not request.url.path.endswith("/subscriptions") for request in transport.requests)
+
+
 async def test_list_hint_of_held_agreement_does_not_hide_late_bound_point(
     background_scenario: tuple, postgres_session_factory: sessionmaker[Session], monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -1962,6 +2066,372 @@ async def test_late_history_survives_incomplete_inventory_and_blocks_replacement
         await advance_purchase(sources, config, factory=factory, token=TOKEN, purchase_id=replacement.id)
     assert list_reads > failed_scan_list_reads
     assert (transport.creates("/agreements"), transport.creates("/subscriptions")) == (0, 0)
+
+
+async def test_new_agreement_id_with_exact_original_number_blocks_replacement_after_omission(
+    background_scenario: tuple, postgres_session_factory: sessionmaker[Session]
+) -> None:
+    factory = postgres_session_factory
+    transport, sources, original = background_scenario
+    config = step1_settings()
+    original = synthetic_prepare(factory, transport, original, uncertain=False)
+    resolve_terminal_fixture(factory, config, original, transport)
+    replacement = await accept(sources, factory, key="late-agreement-number")
+    agreement_id, subscription_id = 1456, 1567
+    transport.agreements.append({**transport.agreements[0], "agreement_id": agreement_id, "close_date": None})
+    transport.subscriptions.append(
+        {**transport.subscriptions[0], "subscription_id": subscription_id, "agreement_id": agreement_id, "state": 2}
+    )
+    transport.requests.clear()
+
+    async def advance() -> Purchase:
+        return await advance_purchase(sources, config, factory=factory, token=TOKEN, purchase_id=replacement.id)
+
+    with pytest.raises(PurchaseRefused):
+        await advance()
+    transport.hide.add("/subscriptions")
+    with pytest.raises(PurchaseRefused, match="purchase_late_object_review_required"):
+        await advance()
+    assert (transport.creates("/agreements"), transport.creates("/subscriptions")) == (0, 0)
+
+    cases = cases_for(factory, original)
+    assert {case.evidence.agreement_id for case in cases} == {str(agreement_id)}
+    assert {(case.evidence.point.kind, case.evidence.point.provider_object_id) for case in cases} == {
+        (Kind.AGREEMENT, str(agreement_id)),
+        (Kind.SUBSCRIPTION, str(subscription_id)),
+    }
+    for case in cases:
+        request = closure_request(factory, original, case)
+        result = close_late_case(factory, config, request, PRINCIPAL)
+        assert result.point == case.evidence.point
+        assert close_late_case(factory, config, request, PRINCIPAL) == result
+    assert cases_for(factory, original) == []
+    original_after = service.read_purchase(factory, original.user_id, original.id)
+    assert original_after.operations[0].bound_id == original.operations[0].bound_id
+
+    # A new exact read can reopen the same historical relationship without relying on LIST.
+    await recover_financial(sources, config, factory=factory, user_id=original.user_id, purchase_id=original.id)
+    reopened = cases_for(factory, original)
+    assert {case.evidence.point.provider_object_id for case in reopened} == {str(agreement_id), str(subscription_id)}
+    assert {case.case_id for case in reopened}.isdisjoint(case.case_id for case in cases)
+
+
+@pytest.mark.parametrize("visible_only_on_repeat", [False, True], ids=["first-list", "repeat-list"])
+async def test_closed_number_matched_pair_requires_an_exact_recheck_after_a_live_list_hint(
+    background_scenario: tuple,
+    postgres_session_factory: sessionmaker[Session],
+    monkeypatch: pytest.MonkeyPatch,
+    visible_only_on_repeat: bool,
+) -> None:
+    factory = postgres_session_factory
+    transport, sources, original = background_scenario
+    config = step1_settings()
+    original = synthetic_prepare(factory, transport, original, uncertain=False)
+    resolve_terminal_fixture(factory, config, original, transport)
+    replacement = await accept(sources, factory, key="closed-number-matched-pair")
+    agreement_id, subscription_id = 1456, 1567
+    agreement = {**transport.agreements[0], "agreement_id": agreement_id, "close_date": None}
+    subscription = {
+        **transport.subscriptions[0],
+        "subscription_id": subscription_id,
+        "agreement_id": agreement_id,
+        "state": 2,
+    }
+    transport.agreements.append(agreement)
+    transport.subscriptions.append(subscription)
+
+    async def advance() -> Purchase:
+        return await advance_purchase(sources, config, factory=factory, token=TOKEN, purchase_id=replacement.id)
+
+    with pytest.raises(PurchaseRefused, match="purchase_late_object_review_required"):
+        await advance()
+    cases = cases_for(factory, original)
+    assert {case.evidence.point.kind for case in cases} == {Kind.AGREEMENT, Kind.SUBSCRIPTION}
+    agreement["close_date"] = read_source_time(factory).date().isoformat()
+    subscription["state"] = 3
+    for case in cases:
+        close_late_case(factory, config, closure_request(factory, original, case), PRINCIPAL)
+
+    client = sources.require_lbx()
+    discover, get_subscription = client.discover_subscriptions, client.get_subscription
+    list_reads = 0
+    exact_reads = 0
+
+    async def stale_list(**kwargs: object) -> tuple[Subscription, ...]:
+        nonlocal list_reads
+        list_reads += 1
+        rows = await discover(**kwargs)
+        if visible_only_on_repeat and list_reads == 1:
+            return tuple(row for row in rows if row.subscription_id != subscription_id)
+        return tuple(
+            row.model_copy(update={"state": 2}) if row.subscription_id == subscription_id else row for row in rows
+        )
+
+    async def unavailable(*, subscription_id: int, budget: PreflightBudget) -> Subscription:
+        nonlocal exact_reads
+        if subscription_id == subscription["subscription_id"]:
+            exact_reads += 1
+            raise LbxUnavailable()
+        return await get_subscription(subscription_id=subscription_id, budget=budget)
+
+    transport.requests.clear()
+    with monkeypatch.context() as patch:
+        patch.setattr(client, "discover_subscriptions", stale_list)
+        patch.setattr(client, "get_subscription", unavailable)
+        with pytest.raises(PurchaseInventoryIncomplete):
+            await advance()
+        transport.hide.add("/subscriptions")
+        with pytest.raises(PurchaseInventoryIncomplete):
+            await advance()
+
+    assert list_reads >= 2
+    assert exact_reads >= 1
+    customer = service.customer_for_purchase(factory, config, replacement)
+    assert [hint.pair for hint in pending_rechecks(factory, customer)] == [(subscription_id, agreement_id)]
+    assert (transport.creates("/agreements"), transport.creates("/subscriptions")) == (0, 0)
+    assert cases_for(factory, original) == []
+
+    ready = await advance()
+    assert ready.state == Intent.LINKED
+    assert pending_rechecks(factory, customer) == ()
+
+
+@pytest.mark.parametrize("alternate_agreement", [False, True], ids=["original-id", "new-id-from-number"])
+@pytest.mark.parametrize("visible_on_repeat", [False, True], ids=["first-list", "repeat-list"])
+async def test_closed_late_pair_with_bound_subscription_requires_exact_recheck(
+    background_scenario: tuple,
+    postgres_session_factory: sessionmaker[Session],
+    monkeypatch: pytest.MonkeyPatch,
+    alternate_agreement: bool,
+    visible_on_repeat: bool,
+) -> None:
+    factory = postgres_session_factory
+    original, sibling, scenario = terminal_with_active_sibling(background_scenario, factory)
+    transport, sources, config = scenario.transport, scenario.sources, scenario.config
+    serve_replacement_tariff(transport, monkeypatch)
+    await run_inventory(scenario)
+    assert {grant["product_id"] for grant in effective(factory)[1]["grants"]} == {"brief_decoder"}
+    replacement = await accept(sources, factory, key="closed-late-pair-with-bound-subscription")
+    agreement = transport.agreements[0]
+    if alternate_agreement:
+        agreement = {**agreement, "agreement_id": 1456}
+        transport.agreements.append(agreement)
+    agreement["close_date"] = None
+    historical_agreement_id = agreement["agreement_id"]
+    subscription = transport.subscriptions[1]
+    bound_subscription_id = subscription["subscription_id"]
+    canonical_agreement_id = subscription["agreement_id"]
+    subscription["agreement_id"] = historical_agreement_id
+    await run_inventory(scenario)
+    cases = cases_for(factory, original)
+    assert {(case.evidence.point.kind, case.evidence.point.provider_object_id) for case in cases} == {
+        (Kind.AGREEMENT, str(historical_agreement_id)),
+        (Kind.SUBSCRIPTION, str(bound_subscription_id)),
+    }
+    assert effective(factory)[1]["grants"] == []
+    agreement["close_date"] = read_source_time(factory).date().isoformat()
+    subscription["state"] = 3
+    for case in cases:
+        close_late_case(factory, config, closure_request(factory, original, case), PRINCIPAL)
+    assert cases_for(factory, original) == []
+
+    client = sources.require_lbx()
+    discover, get_subscription = client.discover_subscriptions, client.get_subscription
+    list_reads = 0
+
+    async def stale_list(**kwargs: object) -> tuple[Subscription, ...]:
+        nonlocal list_reads
+        list_reads += 1
+        rows = await discover(**kwargs)
+        if list_reads != (2 if visible_on_repeat else 1):
+            return tuple(row for row in rows if row.subscription_id != bound_subscription_id)
+        return tuple(
+            row.model_copy(update={"state": 2, "agreement_id": historical_agreement_id})
+            if row.subscription_id == bound_subscription_id
+            else row
+            for row in rows
+        )
+
+    async def unavailable(*, subscription_id: int, budget: PreflightBudget) -> Subscription:
+        if subscription_id == bound_subscription_id:
+            raise LbxUnavailable()
+        return await get_subscription(subscription_id=subscription_id, budget=budget)
+
+    async def advance() -> Purchase:
+        return await advance_purchase(sources, config, factory=factory, token=TOKEN, purchase_id=replacement.id)
+
+    transport.requests.clear()
+    with monkeypatch.context() as patch:
+        patch.setattr(client, "discover_subscriptions", stale_list)
+        patch.setattr(client, "get_subscription", unavailable)
+        with pytest.raises(PurchaseInventoryIncomplete):
+            await advance()
+    assert list_reads == 2
+    transport.hide.add("/subscriptions")
+    subscription["agreement_id"] = canonical_agreement_id
+    # ENDED on the canonical agreement cannot cover the LIST hint for the historical agreement.
+    with pytest.raises(PurchaseInventoryIncomplete):
+        await advance()
+    customer = service.customer_for_purchase(factory, config, replacement)
+    assert [hint.pair for hint in pending_rechecks(factory, customer)] == [
+        (bound_subscription_id, historical_agreement_id)
+    ]
+    assert (transport.creates("/agreements"), transport.creates("/subscriptions")) == (0, 0)
+
+    subscription["agreement_id"] = historical_agreement_id
+    await run_inventory(scenario, claim_inventory(scenario))
+    assert pending_rechecks(factory, customer) == ()
+    assert cases_for(factory, original) == []
+    saved_sibling = service.read_purchase(factory, sibling.user_id, sibling.id)
+    assert tuple(op.bound_id for op in saved_sibling.operations) == tuple(op.bound_id for op in sibling.operations)
+    assert effective(factory)[1]["grants"] == []
+
+    subscription["agreement_id"] = canonical_agreement_id
+    transport.hide.remove("/subscriptions")
+
+    async def archived_list(**kwargs: object) -> tuple[Subscription, ...]:
+        return tuple(
+            row.model_copy(update={"agreement_id": historical_agreement_id})
+            if row.subscription_id == bound_subscription_id
+            else row
+            for row in await discover(**kwargs)
+        )
+
+    monkeypatch.setattr(client, "discover_subscriptions", archived_list)
+    assert (await advance()).state == Intent.LINKED
+    assert (transport.creates("/agreements"), transport.creates("/subscriptions")) == (1, 1)
+
+
+@pytest.mark.parametrize(
+    ("alternate_agreement", "entry_point"),
+    [
+        pytest.param(False, "worker", id="original-id"),
+        pytest.param(True, "worker", id="new-id-from-number"),
+        pytest.param(True, "operator", id="operator-lease"),
+        pytest.param(False, "superseded", id="superseded-canonical-read"),
+    ],
+)
+async def test_deferred_bound_point_reconciles_conflict_and_reopens_late_cases(
+    background_scenario: tuple,
+    postgres_session_factory: sessionmaker[Session],
+    monkeypatch: pytest.MonkeyPatch,
+    alternate_agreement: bool,
+    entry_point: str,
+) -> None:
+    factory = postgres_session_factory
+    original, sibling, scenario = terminal_with_active_sibling(background_scenario, factory)
+    await run_inventory(scenario)
+    assert {grant["product_id"] for grant in effective(factory)[1]["grants"]} == {"brief_decoder"}
+    transport, sources, config = scenario.transport, scenario.sources, scenario.config
+    agreement = transport.agreements[0]
+    if alternate_agreement:
+        agreement = {**agreement, "agreement_id": 1456}
+        transport.agreements.append(agreement)
+    historical_id = agreement["agreement_id"]
+    agreement["close_date"] = None
+    subscription = transport.subscriptions[1]
+    bound_id, canonical_id = subscription["subscription_id"], subscription["agreement_id"]
+    client = sources.require_lbx()
+    discover, get_subscription = client.discover_subscriptions, client.get_subscription
+    customer = service.customer_for_purchase(factory, config, sibling)
+    witness = start_late_read(factory, original.account_id, Kind.SUBSCRIPTION, str(bound_id), customer.customer_id)
+    # Establish reviewed history through the independent historical writer.
+    subscription["agreement_id"] = historical_id
+    async with sources.billing.operation(bound_scope=False) as budget:
+        point = await get_subscription(subscription_id=bound_id, budget=budget)
+        assert (
+            await retain_late_subscription(
+                client,
+                factory,
+                customer,
+                point,
+                witness,
+                read_source_time(factory),
+                budget=budget,
+                delegate=run_in_threadpool,
+                lookup_account_id=original.account_id,
+            )
+            is LateSubscriptionCheck.PROVEN
+        )
+    subscription["agreement_id"] = canonical_id
+    cases = cases_for(factory, original)
+    assert {case.evidence.point.kind for case in cases} == {Kind.AGREEMENT, Kind.SUBSCRIPTION}
+    for case in cases:
+        close_late_case(factory, config, closure_request(factory, original, case), PRINCIPAL)
+    assert cases_for(factory, original) == []
+    assert {grant["product_id"] for grant in effective(factory)[1]["grants"]} == {"brief_decoder"}
+
+    list_reads = 0
+    observed_points = []
+    newer_observation_id = None
+
+    async def stable_listing(**kwargs: object) -> tuple[Subscription, ...]:
+        nonlocal list_reads
+        rows = await discover(**kwargs)
+        list_reads += 1
+        return tuple(
+            row.model_copy(update={"agreement_id": historical_id}) if row.subscription_id == bound_id else row
+            for row in rows
+        )
+
+    async def read_point(*, subscription_id: int, budget: PreflightBudget) -> Subscription:
+        nonlocal newer_observation_id
+        point = await get_subscription(subscription_id=subscription_id, budget=budget)
+        if subscription_id == bound_id:
+            # Only the deferred GET sees the conflict. A subsequent GET would see the original binding.
+            deferred = list_reads == 2 and len(observed_points) == 2
+            if deferred:
+                point = point.model_copy(update={"agreement_id": historical_id})
+            observed_points.append((list_reads, point.agreement_id))
+            if deferred and entry_point == "superseded":
+                newer = await reconciliation.reconcile_subscription(
+                    client, sources.billing, config, factory=factory, subscription_id=scenario.subscription_id
+                )
+                assert newer.proof.identity == IdentityProof.MATCH
+                newer_observation_id = newer.observation_id
+        return point
+
+    monkeypatch.setattr(client, "discover_subscriptions", stable_listing)
+    monkeypatch.setattr(client, "get_subscription", read_point)
+    if entry_point == "operator":
+        with factory() as db:
+            primary_review(db, db.get(ExternalSubscription, scenario.subscription_id))
+            db.commit()
+        request = resolution_request(
+            sibling, inspect_evidence(factory, config, sibling.user_id, sibling.id)
+        ).model_copy(update={"resolution": "select-primary"})
+        with pytest.raises(BillingRefused, match="billing_review_proof_incomplete"):
+            await resolve_review(sources, config, factory=factory, request=request, principal=PRINCIPAL)
+        with factory() as db:
+            assert db.get(ManualReviewCase, request.case_id).case_state == "open"
+    else:
+        await run_inventory(scenario)
+
+    expected_points = [(0, canonical_id), (1, canonical_id), (2, historical_id)]
+    if entry_point == "superseded":
+        expected_points.append((2, canonical_id))
+    assert observed_points == expected_points
+    assert {case.evidence.point.kind for case in cases_for(factory, original)} == {Kind.AGREEMENT, Kind.SUBSCRIPTION}
+    saved = service.read_purchase(factory, sibling.user_id, sibling.id)
+    assert tuple(op.bound_id for op in saved.operations) == tuple(op.bound_id for op in sibling.operations)
+    grants = effective(factory)[1]["grants"]
+    with factory() as db:
+        canonical = db.get(ExternalSubscription, scenario.subscription_id)
+        assert canonical is not None
+        assert (canonical.external_subscription_id, canonical.external_agreement_id) == (
+            str(bound_id),
+            str(canonical_id),
+        )
+        latest = db.get(BillingStateObservation, canonical.latest_observation_id)
+        assert latest is not None
+        if entry_point == "superseded":
+            assert latest.observation_id == newer_observation_id
+            assert saved.state == Intent.LINKED
+            assert {grant["product_id"] for grant in grants} == {"brief_decoder"}
+        else:
+            assert latest.result_classification == "subscription_identity_conflict"
+            assert saved.state == Intent.MANUAL_REVIEW
+            assert grants == []
 
 
 @pytest.mark.parametrize(

@@ -11,6 +11,7 @@ from uuid import UUID
 from sqlalchemy.orm import Session
 from starlette.concurrency import run_in_threadpool
 
+from app.composition.purchase_inventory_bindings import reconcile_bound_point_conflict
 from app.composition.purchase_late_objects import (
     CanonicalPointObserver,
     LateSubscriptionCheck,
@@ -20,8 +21,8 @@ from app.composition.sources import SourceResources
 from app.core.settings import Settings
 from app.domains.billing.contracts import BillingRefused, CustomerOpen
 from app.domains.billing.financial_point import FinancialPoint, FinancialPointFact
-from app.domains.billing.late_object_contracts import LateRead
-from app.domains.billing.late_purchase_cases import LateCaseClaimSuperseded, start_late_read
+from app.domains.billing.late_object_contracts import LateCaseClaimSuperseded, LateCaseScopeMismatch, LateRead
+from app.domains.billing.late_purchase_cases import start_late_read
 from app.domains.billing.paid_allowances import frozen_cycle_offset
 from app.domains.billing.paid_policy import MeteringPolicy
 from app.domains.billing.reconciliation import apply_reconciliation, claim_reconciliation, read_source_time
@@ -301,10 +302,22 @@ async def reconcile_subscription(
                                 delegate=delegate,
                                 source=subject,
                                 work_claim=work_claim,
+                                lookup_account_id=subject.purchase.account_id,
                             )
-                        except (LbxAuthenticationFailed, LbxScopeForbidden, LateCaseClaimSuperseded):
+                        except (
+                            LbxAuthenticationFailed,
+                            LbxScopeForbidden,
+                            LateCaseClaimSuperseded,
+                            LateCaseScopeMismatch,
+                        ):
                             # Preserve the canonical relationship for the conflict decision.
                             pass
+                        except PurchaseRefused as error:
+                            if error.code not in (
+                                "purchase_resolution_history_unproven",
+                                "purchase_late_case_history_unproven",
+                            ):
+                                raise
                         else:
                             historical = check is LateSubscriptionCheck.PROVEN
                     if observer is not None:
@@ -328,11 +341,30 @@ async def reconcile_subscription(
                 from app.composition.purchase_inventory import collect_inventory
                 from app.domains.purchases.inventory_contracts import InventoryCandidateProof
 
+                deferred_conflict = None
+
                 async def reread_under_lease(observer: CanonicalPointObserver) -> SubscriptionProof:
                     nonlocal proof
                     proof = await read_canonical_proof(await read_witness(), observer)
                     await refuse_customer_conflict(proof)
                     return proof
+
+                async def reconcile_under_lease(
+                    point: Subscription, started: datetime, finished: datetime
+                ) -> ReconciliationResult | None:
+                    nonlocal deferred_conflict
+                    if deferred_conflict is None:
+                        deferred_conflict = await reconcile_bound_point_conflict(
+                            factory,
+                            configuration,
+                            subject,
+                            point,
+                            started,
+                            finished,
+                            delegate=delegate,
+                            work_claim=work_claim,
+                        )
+                    return deferred_conflict
 
                 await refuse_customer_conflict(proof)
                 inventory = await collect_inventory(
@@ -350,8 +382,11 @@ async def reconcile_subscription(
                         customer_verified=proof.identity == IdentityProof.MATCH,
                     ),
                     reread_bound=reread_under_lease,
+                    reconcile_reused_point=reconcile_under_lease,
                     delegate=delegate,
                 )
+                if deferred_conflict is not None:
+                    raise BillingRefused("billing_review_proof_incomplete", 409)
                 inventory.require_clear(
                     subject.purchase, original=True, primary=resolution.request.resolution == "select-primary"
                 )

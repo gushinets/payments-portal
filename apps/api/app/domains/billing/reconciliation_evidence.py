@@ -12,6 +12,7 @@ from app.domains.billing.financial_point import FinancialPoint, FinancialPointFa
 from app.domains.billing.reconciliation_contracts import (
     RECONCILIATION_READ_SCHEMAS,
     IdentityProof,
+    ReconciliationResult,
     ReconciliationSubject,
 )
 from app.domains.billing.work import RECONCILIATION, verify_claim
@@ -127,6 +128,8 @@ def lock_reconciliation(
     read_started_at: datetime,
     read_finished_at: datetime,
     work_claim: WorkClaim | None,
+    *,
+    after: ReconciliationResult | None = None,
 ) -> LockedReconciliation:
     """Recheck shared provenance, ownership and leases for both writers."""
     purchase = subject.purchase
@@ -138,7 +141,20 @@ def lock_reconciliation(
     scope = queries.scope(db, purchase.user_id, purchase.accepted.selection.product_id)
     current = queries.subscription(db, subject.subscription_id, lock=True)
     now = as_utc(queries.database_now(db))
-    if current is None or scope is None or not subject.accepts_read(current, read_started_at, read_finished_at, now):
+    if current is None or scope is None:
+        raise BillingRefused("subscription_reconciliation_stale", 409)
+    if after is None:
+        current_read = subject.accepts_read(current, read_started_at, read_finished_at, now)
+    else:
+        # Inventory already applied the canonical read before its deferred point.
+        # A subsequent claim, even one that released its lease, owns the next decision.
+        current_read = (
+            current.reconciliation_fencing_token == subject.fence
+            and current.reconciliation_lease_owner is None
+            and current.reconciliation_lease_expires_at is None
+            and after.proof.read_finished_at <= read_started_at <= read_finished_at <= now < subject.lease_expires_at
+        )
+    if not current_read:
         raise BillingRefused("subscription_reconciliation_stale", 409)
     if (
         current.purchase_intent_id != purchase.id

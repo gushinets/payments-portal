@@ -17,6 +17,7 @@ from app.domains.billing.purchase_resolution_contracts import (
     StateDigest,
     TerminalConfirmation,
 )
+from app.domains.purchases.contracts import PurchaseRefused
 from app.models import ExternalCreateOperationKind as Kind, ExternalSubscriptionLifecycleStatus as Lifecycle
 
 LATE_CASE_SCOPE = "late_financial_object"
@@ -24,6 +25,20 @@ LATE_CASE_REASON = "purchase_late_external_object"
 LATE_CASE_SCHEMA = "any821-late-object:v1"
 LATE_CLOSURE_SCHEMA = "any821-late-object-closure:v1"
 LATE_EVIDENCE_SCHEMA = "any821-late-object-evidence:v1"
+
+
+class LateCaseClaimSuperseded(PurchaseRefused):
+    """The historical write requires the current generation of an otherwise valid claim."""
+
+    def __init__(self) -> None:
+        super().__init__("billing_work_stale", 409)
+
+
+class LateCaseScopeMismatch(PurchaseRefused):
+    """An exact point cannot be attributed to this historical object."""
+
+    def __init__(self) -> None:
+        super().__init__("purchase_late_case_scope_mismatch", 409)
 
 
 @dataclass(frozen=True)
@@ -37,6 +52,7 @@ class LateRead:
 class LateCaseEvidence(ResolutionModel):
     scope: ResolutionScope
     purchase_audit_id: UUID
+    # Observed relationship, which can have a different ID from the terminal audit.
     agreement_id: ProviderObjectId
     point: FinancialPoint
     latest_point_at: ExactTime

@@ -31,6 +31,7 @@ from app.domains.purchases.contracts import (
     PurchaseRefused,
 )
 from app.domains.purchases.financial_points import (
+    BOUND_FROM_SEND_FENCE,
     FINANCIAL_HINT_SCHEMA,
     lock_original_customer,
     pending_financial_request,
@@ -428,6 +429,9 @@ def _bind_financial(
             for case in open_customer_reviews(db, op.create_operation_id)
         ):
             raise PurchaseRefused("purchase_review_required", 409)
+        if work is not None:
+            # A verified different ID can finish after this exact first bind.
+            work.payload_document = {**work.payload_document, BOUND_FROM_SEND_FENCE: str(op.send_fence)}
         op.send_fence = uuid4()
         op.bound_external_object_id = str(provider_id)
         op.operation_state = State.BOUND

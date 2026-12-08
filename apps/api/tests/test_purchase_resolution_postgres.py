@@ -304,6 +304,53 @@ async def test_conflicting_receipt_after_get_preserves_point_and_blocks_binding_
     assert service.read_purchase(factory, purchase.user_id, purchase.id) == saved
 
 
+async def test_concurrent_binding_preserves_different_live_point_and_blocks_resolution(
+    background_scenario: tuple,
+    postgres_session_factory: sessionmaker[Session],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    transport, sources, purchase = background_scenario
+    factory, config = postgres_session_factory, step1_settings()
+    purchase = synthetic_prepare(factory, transport, purchase, uncertain=True)
+    operation = purchase.operations[1]
+    (live_point,) = transport.subscriptions
+    live_id = live_point["subscription_id"]
+    receipt_id = live_id + 1
+    receipt_point = {**live_point, "subscription_id": receipt_id}
+    client = sources.require_lbx()
+    get_subscription = client.get_subscription
+
+    async def recover_receipt_after_read(*, subscription_id: int, budget: PreflightBudget) -> Subscription:
+        point = await get_subscription(subscription_id=subscription_id, budget=budget)
+        if subscription_id == live_id:
+            transport.subscriptions.append(receipt_point)
+            transport.hide.add("/subscriptions")
+            assert financial.record_receipt(factory, purchase, replace(operation, may_send=True), receipt_id)
+            winner = await recover_financial(
+                sources, config, factory=factory, user_id=purchase.user_id, purchase_id=purchase.id
+            )
+            assert winner.operations[1].bound_id == str(receipt_id)
+        return point
+
+    monkeypatch.setattr(client, "get_subscription", recover_receipt_after_read)
+    transport.requests.clear()
+    saved = await recover_financial(sources, config, factory=factory, user_id=purchase.user_id, purchase_id=purchase.id)
+    assert saved.held and saved.operations[1].bound_id == str(receipt_id)
+    assert saved.operations[1].candidate_id == str(receipt_id)
+    assert all(request.method == "GET" for request in transport.requests)
+
+    terminal_transport = copy.copy(transport)
+    terminal_transport.subscriptions = [receipt_point]
+    request = request_for(factory, saved, terminal_transport, agreement=True, sub=True)
+    with pytest.raises(PurchaseRefused, match="purchase_resolution_identity_conflict"):
+        purchase_resolution.resolve_purchase(factory, config, request, PRINCIPAL)
+
+    history = saved.operations[1].point_history
+    assert history is not None and history.conflict is not None
+    assert {history.latest.provider_object_id, history.conflict.provider_object_id} == {str(live_id), str(receipt_id)}
+    assert service.read_purchase(factory, purchase.user_id, purchase.id).held
+
+
 @pytest.mark.parametrize(
     "scenario",
     [

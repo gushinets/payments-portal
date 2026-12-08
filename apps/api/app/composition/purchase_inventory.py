@@ -8,6 +8,7 @@ from typing import Any
 from starlette.concurrency import run_in_threadpool
 
 from app.composition import purchase_inventory_history as inventory_history
+from app.composition.purchase_inventory_bindings import BoundPointReconciler, InventoryBindings
 from app.composition.purchase_late_objects import (
     CanonicalPointObserver,
     InventorySubscriptionRead,
@@ -31,8 +32,6 @@ from app.core.settings import Settings
 from app.domains.billing.discovery import (
     DiscoveredCandidate,
     ProductDiscovery,
-    bound_inventory_proven,
-    canonical_candidate,
     scope_versions,
 )
 from app.domains.billing.paid_policy import CandidateConclusion as Conclusion
@@ -42,9 +41,7 @@ from app.domains.billing.customer_conflicts import record_customer_conflict
 from app.domains.billing.reconciliation_contracts import (
     CommercialProof,
     IdentityProof,
-    ReconciliationResult,
     SubscriptionCandidateSubject,
-    SubscriptionProof,
 )
 from app.domains.billing.work_contracts import WorkClaim
 from app.domains.catalog.publication import SessionFactory
@@ -76,6 +73,7 @@ async def collect_inventory(
     expected: Purchase | None = None,
     reuse: InventoryCandidateProof | None = None,
     reread_bound: CanonicalProofReader | None = None,
+    reconcile_reused_point: BoundPointReconciler | None = None,
     work_claim: WorkClaim | None = None,
     delegate: Callable[..., Awaitable[Any]] = run_in_threadpool,
 ) -> InventoryResult:
@@ -97,13 +95,9 @@ async def collect_inventory(
     scope_state = await delegate(scope_versions, factory, initial[0]) if initial else {}
     candidates = {purchase.accepted.selection.product_id: [] for purchase in initial}
     product_complete = dict.fromkeys(candidates, True)
-    sources: dict[str, ReconciliationResult] = {}
-    bound_candidates: dict[str, dict[str, DiscoveredCandidate]] = {product: {} for product in candidates}
-    unproven_bindings: set[str] = set()
     late = inventory_history.LateListing()
     conflicts, pending = set(), set()
     complete, localized_unknown_lifecycle = True, False
-    conflicting_bindings: set[str] = set()
     bindings = {
         operation.bound_id: purchase
         for purchase in initial
@@ -122,24 +116,16 @@ async def collect_inventory(
         retain_late_subscription, client, factory, current, budget=budget, delegate=delegate, work_claim=work_claim
     )
 
-    def record_bound(
-        provider_id: str,
-        purchase: Purchase,
-        proof: SubscriptionProof | None,
-        result: ReconciliationResult | None = None,
-    ) -> None:
-        product = purchase.accepted.selection.product_id
-        bound_candidates[product][provider_id] = canonical_candidate(provider_id, purchase, proof, result)
-        if (
-            proof is not None
-            and proof.identity == IdentityProof.CONFLICT
-            and "subscription_identity_conflict" in proof.reasons
-        ):
-            conflicting_bindings.add(provider_id)
-        if bound_inventory_proven(proof):
-            unproven_bindings.discard(provider_id)
-        else:
-            unproven_bindings.add(provider_id)
+    bound = InventoryBindings(bindings, versions)
+    reconcile_deferred_bound = partial(
+        bound.reconcile_deferred,
+        factory=factory,
+        configuration=configuration,
+        reuse_id=reuse.purchase.id if reuse is not None else None,
+        reconcile_reused_point=reconcile_reused_point,
+        delegate=delegate,
+        work_claim=work_claim,
+    )
 
     async def read_bound(provider_id: str, observe_point: CanonicalPointObserver | None = None) -> bool:
         purchase = versions[bindings[provider_id].id]
@@ -149,7 +135,7 @@ async def collect_inventory(
                 proof = reuse.proof if observe_point is None else None
                 if observe_point is not None and reread_bound is not None:
                     proof = await reread_bound(observe_point)
-                record_bound(provider_id, purchase, proof)
+                bound.record(provider_id, purchase, proof)
                 return proof is not None
             identity = await delegate(service.linked_subscription_id, factory, purchase)
             result = await reconcile_subscription(
@@ -164,13 +150,11 @@ async def collect_inventory(
                 expected=purchase,
                 observe_point=observe_point,
             )
-            versions[purchase.id] = result.purchase
-            sources[provider_id] = result
-            record_bound(provider_id, result.purchase, result.proof, result)
+            bound.record(provider_id, result.purchase, result.proof, result)
         except InventoryStale:
             raise
         except AppError:
-            record_bound(provider_id, purchase, None)
+            bound.record(provider_id, purchase, None)
             return False  # Try to retain scoped historical evidence independently.
         return True
 
@@ -219,7 +203,7 @@ async def collect_inventory(
             initial,
             bindings,
             agreements,
-            conflicting_bindings,
+            bound.conflicting,
             budget=budget,
             delegate=delegate,
             work_claim=work_claim,
@@ -428,6 +412,7 @@ async def collect_inventory(
                     delegate=delegate,
                     work_claim=work_claim,
                     target_product=target_product,
+                    reconcile_bound=reconcile_deferred_bound,
                 )
                 raise
             if ineligible is None:
@@ -459,6 +444,7 @@ async def collect_inventory(
             delegate=delegate,
             work_claim=work_claim,
             target_product=target_product,
+            reconcile_bound=reconcile_deferred_bound,
         )
         complete &= not ordinary_changed
         product_complete.update(dict.fromkeys(product_complete.keys() & changed_products, False))
@@ -467,13 +453,13 @@ async def collect_inventory(
     except (AppError, PreflightDeadlineExceeded, PreflightCleanupPending):
         complete = False
         product_complete = dict.fromkeys(product_complete, False)
-    if localized_unknown_lifecycle and (not complete or pending or unproven_bindings):
+    if localized_unknown_lifecycle and (not complete or pending or bound.unproven):
         product_complete = dict.fromkeys(product_complete, False)
     product_complete.update(dict.fromkeys(candidates.keys() & late.incomplete_products, False))
     for purchase in initial:
         if purchase.id in conflicts:
             product_complete[purchase.accepted.selection.product_id] = False
-    for product, observed in bound_candidates.items():
+    for product, observed in bound.candidates.items():
         candidates[product][:0] = observed.values()
     finished = await delegate(read_source_time, factory)
     products = tuple(
@@ -493,8 +479,8 @@ async def collect_inventory(
         tuple(versions.values()),
         tuple(sorted(conflicts)),
         tuple(sorted(pending)),
-        complete and not (unproven_bindings or localized_unknown_lifecycle),
+        complete and not (bound.unproven or localized_unknown_lifecycle),
         products=products,
-        sources=tuple(sources.values()),
+        sources=tuple(bound.sources.values()),
         late_incomplete_products=frozenset(late.incomplete_products),
     )

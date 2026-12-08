@@ -2,6 +2,7 @@
 
 from dataclasses import dataclass, replace
 from datetime import datetime
+from uuid import UUID
 
 from sqlalchemy.orm import Session
 
@@ -41,6 +42,7 @@ class FinancialPointBoundElsewhere(PurchaseInventoryIncomplete):
 
 
 FINANCIAL_HINT_SCHEMA = "financial-create:v1"
+BOUND_FROM_SEND_FENCE = "bound_from_send_fence"
 
 
 @dataclass(frozen=True)
@@ -158,7 +160,7 @@ def _check_unbound_subscription(
         if agreement.operation_state != State.BOUND or agreement.resolved_at is None:
             raise PurchaseRefused("purchase_history_unproven", 409)
         return agreement.resolved_at
-    if op.operation_state == expected.state == State.PROVEN_NOT_SENT:
+    if op.operation_state == State.BOUND or op.operation_state == expected.state == State.PROVEN_NOT_SENT:
         request = frozen_financial_request(op, purchase)
     else:
         request = pending_financial_request(op, purchase)
@@ -191,12 +193,15 @@ def retain_original_point(
             or point.kind != expected.kind
         ):
             raise PurchaseRefused("purchase_pending", 409)
-        if expected.bound_id is None and op.bound_external_object_id is not None:
-            return False  # The ordinary bind recheck delegates a concurrent winner to reconciliation.
+        bound_during_read = expected.bound_id is None and op.bound_external_object_id is not None
+        if bound_during_read and point.provider_object_id == op.bound_external_object_id:
+            return False  # A matching ID can use the ordinary bound reconciliation path.
         if (
             op.request_correlation_key != expected.key
-            or op.send_fence != expected.fence
-            or op.bound_external_object_id != expected.bound_id
+            or bound_during_read
+            and (op.operation_state != State.BOUND or expected.fence is None)
+            or not bound_during_read
+            and (op.send_fence != expected.fence or op.bound_external_object_id != expected.bound_id)
         ):
             raise PurchaseRefused("purchase_pending", 409)
         lock_original_customer(db, row, purchase, customer)
@@ -205,7 +210,7 @@ def retain_original_point(
             if point.kind == Kind.SUBSCRIPTION:
                 agreement = next(item for item in operations.values() if item.operation_kind == Kind.AGREEMENT)
                 bound_agreement_at = _check_unbound_subscription(purchase, expected, op, agreement)
-            elif op.operation_state == expected.state == State.PROVEN_NOT_SENT:
+            elif bound_during_read or op.operation_state == expected.state == State.PROVEN_NOT_SENT:
                 frozen_financial_request(op, purchase)
             else:
                 pending_financial_request(op, purchase)
@@ -226,7 +231,9 @@ def retain_original_point(
 
                 source = recovery_operation or expected
                 recovering = operations.get(source.id)
-                if recovering is None or recovering.send_fence != source.fence:
+                if recovering is None or (
+                    recovering.send_fence != source.fence and not (bound_during_read and source == expected)
+                ):
                     raise PurchaseRefused("billing_work_stale", 409)
                 verify_operation_claim(db, work_claim, source.id)
                 if pause_expired_recovery(db, recovering, purchase.account_id):
@@ -235,11 +242,18 @@ def retain_original_point(
 
         if expected.bound_id is None and queries.financial_object_bound_elsewhere(db, op, point.provider_object_id):
             raise FinancialPointBoundElsewhere()
-        points, receipt_conflict = retain_locked_point(db, op, point, now, bound_agreement_at=bound_agreement_at)
+        points, receipt_conflict = retain_locked_point(
+            db,
+            op,
+            point,
+            now,
+            bound_agreement_at=bound_agreement_at,
+            prior_send_fence=expected.fence if bound_during_read else None,
+        )
         db.commit()
-        if receipt_conflict:
+        if receipt_conflict and not bound_during_read:
             raise PurchaseRefused("purchase_pending", 409)
-        return points.conflict is not None
+        return bound_during_read or points.conflict is not None
 
 
 def retain_locked_point(
@@ -249,13 +263,18 @@ def retain_locked_point(
     now: datetime,
     *,
     bound_agreement_at: datetime | None = None,
+    prior_send_fence: UUID | None = None,
 ) -> tuple[FinancialPointHistory, bool]:
-    """Retain the point and report a conflicting receipt on an unbound operation."""
+    """Retain the point and report a conflicting receipt."""
     since = bound_agreement_at or op.unknown_since
     if since is None or not as_utc(since) <= point.point_read_at <= now:
         raise PurchaseRefused("purchase_history_unproven", 409)
     try:
         work = recovery_work(db, op.create_operation_id, lock=True)
+        if prior_send_fence is not None and (
+            work is None or work.payload_document.get(BOUND_FROM_SEND_FENCE) != str(prior_send_fence)
+        ):
+            raise PurchaseRefused("purchase_pending", 409)
         if work is None:
             if op.operation_state == State.PROVEN_NOT_SENT:
                 raise PurchaseRefused("purchase_history_unproven", 409)
@@ -271,7 +290,7 @@ def retain_locked_point(
         raise PurchaseRefused("billing_busy", 503) from None
     candidate = work.payload_document.get("candidate_id")
     receipt_conflict = candidate is not None and candidate != point.provider_object_id
-    if receipt_conflict and op.bound_external_object_id is not None:
+    if receipt_conflict and op.bound_external_object_id is not None and prior_send_fence is None:
         raise PurchaseRefused("purchase_pending", 409)
     points = service.read_point_history(work, point.kind)
     retained = points.retain(point) if points is not None else FinancialPointHistory(latest=point)

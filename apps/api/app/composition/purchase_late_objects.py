@@ -15,7 +15,7 @@ from app.domains.billing.late_purchase_cases import (
     late_owner_by_agreement_number,
     late_owners,
     record_late_point,
-    reviewed_subscription_ids,
+    reviewed_late_relationships,
     start_late_read,
 )
 from app.domains.billing.reconciliation import read_source_time
@@ -99,8 +99,8 @@ class LateAgreementRead(NamedTuple):
 
 def _original_agreement(agreement: Agreement, owner: LateOwner, customer: CustomerOpen) -> bool:
     expected = owner.agreement
-    if (str(agreement.agreement_id), customer.provider_id, agreement.create_date) != (
-        expected.provider_object_id,
+    # The caller proves the observed GET identity separately from the frozen request.
+    if (customer.provider_id, agreement.create_date) != (
         expected.provider_customer_id,
         expected.create_date.isoformat(),
     ):
@@ -167,6 +167,7 @@ async def retain_late_subscription(
     source: ReconciliationSubject | FinancialRecoverySubject | None = None,
     work_claim: WorkClaim | None = None,
     agreement_read: LateAgreementRead | None = None,
+    lookup_account_id: str | None = None,
 ) -> LateSubscriptionCheck:
     """Verify the historical relationship and retain any proven live point."""
     subscription_id, agreement_id = str(point.subscription_id), str(point.agreement_id)
@@ -176,26 +177,31 @@ async def retain_late_subscription(
     owner = owners.get((Kind.AGREEMENT, agreement_id))
     subscription_owner = owners.get((Kind.SUBSCRIPTION, subscription_id))
     agreement, agreement_witness, agreement_at = agreement_read or (None, None, None)
-    if owner is None and agreement is not None and agreement.agreement_number:
-        owner = await delegate(
-            late_owner_by_agreement_number, factory, customer.customer_id, agreement_id, agreement.agreement_number
-        )
-    if owner is None:
-        return LateSubscriptionCheck.UNPROVEN
     if agreement is None:
+        account_id = owner.scope.account_id if owner is not None else lookup_account_id
+        if account_id is None:
+            return LateSubscriptionCheck.UNPROVEN
         agreement_witness = await delegate(
-            start_late_read, factory, owner.scope.account_id, Kind.AGREEMENT, agreement_id, customer.customer_id
+            start_late_read, factory, account_id, Kind.AGREEMENT, agreement_id, customer.customer_id
         )
         try:
-            agreement = await timely_point(
-                lambda: client.get_agreement(agreement_id=point.agreement_id, budget=budget), budget
-            )
+            # Searching by number is optional once the canonical relationship is known.
+            with budget.share_remaining(2 if owner is None else 1):
+                agreement = await timely_point(
+                    lambda: client.get_agreement(agreement_id=point.agreement_id, budget=budget), budget
+                )
         except (*_TEMPORARY_POINT_FAILURES, PreflightDeadlineExceeded, PreflightCleanupPending):
             return LateSubscriptionCheck.AGREEMENT_UNAVAILABLE
         except (LbxResponseInvalid, LbxProviderRejected):
             return LateSubscriptionCheck.UNPROVEN
         agreement_at = await delegate(read_source_time, factory)
-    if str(agreement.agreement_id) != agreement_id or not _original_agreement(agreement, owner, customer):
+    if str(agreement.agreement_id) != agreement_id:
+        return LateSubscriptionCheck.UNPROVEN
+    if owner is None and agreement.agreement_number:
+        owner = await delegate(
+            late_owner_by_agreement_number, factory, customer.customer_id, agreement.agreement_number
+        )
+    if owner is None or not _original_agreement(agreement, owner, customer):
         return LateSubscriptionCheck.UNPROVEN
     lifecycle = None
     if subscription_owner is None or subscription_owner == owner:
@@ -235,7 +241,9 @@ async def retain_late_subscription(
                 work_claim=work_claim,
             )
     if lifecycle == Lifecycle.ENDED and read.recheck_order is not None:
-        await delegate(acknowledge_ended, factory, customer, owner, subscription_id, read, point_at, work_claim)
+        await delegate(
+            acknowledge_ended, factory, customer, owner, agreement_id, subscription_id, read, point_at, work_claim
+        )
     return LateSubscriptionCheck.PROVEN if lifecycle is not None else LateSubscriptionCheck.UNPROVEN
 
 
@@ -251,57 +259,76 @@ async def recover_late_original(
     user = await timely_point(lambda: client.get_user(user_id=int(customer.provider_id), budget=budget), budget)
     if user.outer_id != customer.outer_key:
         raise LbxScopeMismatch()
-    agreement_id = owner.agreement.provider_object_id
-    witness = await delegate(
-        start_late_read, factory, owner.scope.account_id, Kind.AGREEMENT, agreement_id, customer.customer_id
-    )
-    agreement = await timely_point(lambda: client.get_agreement(agreement_id=int(agreement_id), budget=budget), budget)
-    at = await delegate(read_source_time, factory)
-    if not _original_agreement(agreement, owner, customer):
-        raise LbxScopeMismatch()
-    await retain_open_late_agreement(
-        factory, customer, LateAgreementRead(agreement, witness, at), delegate=delegate, owner=owner
-    )
-    subscription_ids = dict.fromkeys((owner.subscription.provider_object_id,) if owner.subscription is not None else ())
-    reviewed = await delegate(reviewed_subscription_ids, factory, owner, limit=MAX_RELEVANT_SUBSCRIPTIONS + 1)
-    subscription_ids.update(dict.fromkeys(reviewed))
-    if len(subscription_ids) > MAX_RELEVANT_SUBSCRIPTIONS:
-        raise PurchaseInventoryIncomplete()
-    owners = {(Kind.AGREEMENT, agreement_id): owner}
-    incomplete_subscription_ids = []
-    for subscription_id in subscription_ids:
+
+    async def read_agreement(agreement_id: str) -> Agreement:
         witness = await delegate(
-            start_late_read,
-            factory,
-            owner.scope.account_id,
-            Kind.SUBSCRIPTION,
-            subscription_id,
-            customer.customer_id,
-            order_recheck=True,
+            start_late_read, factory, owner.scope.account_id, Kind.AGREEMENT, agreement_id, customer.customer_id
         )
-        subscription = await read_inventory_point(
-            lambda: client.get_subscription(subscription_id=int(subscription_id), budget=budget), budget
+        agreement = await timely_point(
+            lambda: client.get_agreement(agreement_id=int(agreement_id), budget=budget), budget
         )
-        if subscription is None:
-            incomplete_subscription_ids.append(subscription_id)
-            continue
-        if str(subscription.subscription_id) != subscription_id or str(subscription.agreement_id) != agreement_id:
-            raise LbxScopeMismatch()
         at = await delegate(read_source_time, factory)
-        check = await retain_late_subscription(
-            client,
-            factory,
-            customer,
-            subscription,
-            witness,
-            at,
-            budget=budget,
-            delegate=delegate,
-            owners=owners,
-            agreement_read=LateAgreementRead(agreement),  # The agreement was handled above.
-        )
-        if check is not LateSubscriptionCheck.PROVEN:
+        if str(agreement.agreement_id) != agreement_id or not _original_agreement(agreement, owner, customer):
             raise LbxScopeMismatch()
+        await retain_open_late_agreement(
+            factory, customer, LateAgreementRead(agreement, witness, at), delegate=delegate, owner=owner
+        )
+        return agreement
+
+    original_id = owner.agreement.provider_object_id
+    original = await read_agreement(original_id)
+    relationships: dict[str, dict[str, None]] = {original_id: {}}
+    if owner.subscription is not None:
+        relationships[original_id][owner.subscription.provider_object_id] = None
+    # A case for the original agreement adds no read beyond the one already completed.
+    review_limit = MAX_RELEVANT_SUBSCRIPTIONS + 2
+    reviewed = await delegate(reviewed_late_relationships, factory, owner, limit=review_limit)
+    if len(reviewed) == review_limit:
+        raise PurchaseInventoryIncomplete()
+    for agreement_id, subscription_id in reviewed:
+        subscriptions = relationships.setdefault(agreement_id, {})
+        if subscription_id is not None:
+            subscriptions[subscription_id] = None
+    additional_reads = len(relationships) - 1 + sum(len(subscriptions) for subscriptions in relationships.values())
+    if additional_reads > MAX_RELEVANT_SUBSCRIPTIONS:
+        raise PurchaseInventoryIncomplete()
+
+    incomplete_subscription_ids = []
+    for agreement_id, subscriptions in relationships.items():
+        agreement = original if agreement_id == original_id else await read_agreement(agreement_id)
+        owners = {(Kind.AGREEMENT, agreement_id): owner}
+        for subscription_id in subscriptions:
+            witness = await delegate(
+                start_late_read,
+                factory,
+                owner.scope.account_id,
+                Kind.SUBSCRIPTION,
+                subscription_id,
+                customer.customer_id,
+                order_recheck=True,
+            )
+            subscription = await read_inventory_point(
+                lambda: client.get_subscription(subscription_id=int(subscription_id), budget=budget), budget
+            )
+            if subscription is None:
+                incomplete_subscription_ids.append(subscription_id)
+                continue
+            if str(subscription.subscription_id) != subscription_id or str(subscription.agreement_id) != agreement_id:
+                raise LbxScopeMismatch()
+            check = await retain_late_subscription(
+                client,
+                factory,
+                customer,
+                subscription,
+                witness,
+                await delegate(read_source_time, factory),
+                budget=budget,
+                delegate=delegate,
+                owners=owners,
+                agreement_read=LateAgreementRead(agreement),
+            )
+            if check is not LateSubscriptionCheck.PROVEN:
+                raise LbxScopeMismatch()
     if incomplete_subscription_ids:
         raise HistoricalRecoveryIncomplete(tuple(incomplete_subscription_ids))
 

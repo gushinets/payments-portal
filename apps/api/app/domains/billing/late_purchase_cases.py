@@ -5,7 +5,7 @@ from datetime import datetime
 from uuid import UUID
 
 from pydantic import TypeAdapter, ValidationError
-from sqlalchemy import DateTime, Select, cast
+from sqlalchemy import DateTime, Select, cast, select
 from sqlalchemy.orm import Session
 
 from app.core.settings import Settings
@@ -18,11 +18,12 @@ from app.domains.billing.late_object_contracts import (
     LATE_CASE_SCHEMA,
     LATE_CASE_SCOPE,
     LATE_CLOSURE_SCHEMA,
+    LateCaseClaimSuperseded,
     LateCaseEvidence,
     LateCaseInspection,
+    LateCaseScopeMismatch,
     LateClosureAudit,
     LateRead,
-    LateTerminalSubscription,
 )
 from app.domains.billing.operator_cases import case_digest, digest
 from app.domains.billing.purchase_resolution_audit import object_reference, purchase_audit
@@ -60,13 +61,6 @@ from app.models.enums import ManualReviewCaseState as CaseState, RESOLVED_PURCHA
 
 LATE_OBJECT_BLOCKED = "purchase_late_object_review_required"
 PROVIDER_OBJECT_ID = TypeAdapter(ProviderObjectId)
-
-
-class LateCaseClaimSuperseded(PurchaseRefused):
-    """The historical write requires the current generation of an otherwise valid claim."""
-
-    def __init__(self) -> None:
-        super().__init__("billing_work_stale", 409)
 
 
 @dataclass(frozen=True)
@@ -123,15 +117,23 @@ def late_original(
         return late_owner(db, row)
 
 
-def reviewed_subscription_ids(factory: SessionFactory, owner: LateOwner, *, limit: int) -> tuple[str, ...]:
+def reviewed_late_relationships(
+    factory: SessionFactory, owner: LateOwner, *, limit: int
+) -> tuple[tuple[ProviderObjectId, ProviderObjectId | None], ...]:
     with factory() as db:
         scope = owner.scope
         query = queries.case_customer(
             queries.case_scope(LATE_CASE_SCOPE, LATE_CASE_SCHEMA), scope.account_id, scope.user_id, scope.customer_id
         )
-        ids = queries.reviewed_subscriptions(db, query, scope.purchase_id, owner.audit_id, limit)
+        relationships = queries.reviewed_late_relationships(db, query, scope.purchase_id, owner.audit_id, limit)
         try:
-            return tuple(PROVIDER_OBJECT_ID.validate_python(provider_id) for provider_id in ids)
+            return tuple(
+                (
+                    PROVIDER_OBJECT_ID.validate_python(agreement_id),
+                    PROVIDER_OBJECT_ID.validate_python(object_id) if kind == Kind.SUBSCRIPTION else None,
+                )
+                for kind, agreement_id, object_id in relationships
+            )
         except ValidationError:
             raise PurchaseRefused("purchase_late_case_history_unproven", 409) from None
 
@@ -160,10 +162,8 @@ def observed_late_owners(
         )
         owners = {}
         loaded: dict[UUID, LateOwner | None] = {}
-        order = None
-        for case, stamp in db.execute(query.add_columns(queries.observation_order(db, ordered)).limit(len(refs) + 1)):
-            if stamp is not None:
-                order = int(stamp)
+        stamp = db.scalar(select(queries.observation_order(db, ordered))) if ordered else None
+        for case in db.scalars(query.limit(len(refs) + 1)):
             try:
                 marker = RetiredObject.model_validate(case.evidence_document)
             except ValidationError:
@@ -185,12 +185,10 @@ def observed_late_owners(
             ):
                 raise PurchaseRefused("purchase_resolution_history_unproven", 409)
             owners[key] = owner
-        return owners, order
+        return owners, int(stamp) if stamp is not None else None
 
 
-def late_owner_by_agreement_number(
-    factory: SessionFactory, customer_id: UUID, agreement_id: str, number: str
-) -> LateOwner | None:
+def late_owner_by_agreement_number(factory: SessionFactory, customer_id: UUID, number: str) -> LateOwner | None:
     if len(number) > 100:
         return None
     with factory() as db:
@@ -202,10 +200,7 @@ def late_owner_by_agreement_number(
         )
         if len(rows) > 1:
             raise PurchaseRefused("purchase_resolution_history_unproven", 409)
-        owner = late_owner(db, rows[0]) if rows else None
-        if owner is not None and owner.agreement.provider_object_id == agreement_id:
-            return owner
-        return None
+        return late_owner(db, rows[0]) if rows else None
 
 
 def read_case(case: ManualReviewCase) -> LateCaseEvidence:
@@ -222,44 +217,6 @@ def read_case(case: ManualReviewCase) -> LateCaseEvidence:
     ):
         raise PurchaseRefused("purchase_late_case_history_unproven", 409)
     return evidence
-
-
-def known_late_subscription_pairs(
-    factory: SessionFactory, candidates: dict[tuple[str, str], LateOwner]
-) -> set[tuple[str, str]]:
-    """Match listed relationships to exact case history, including audited closures."""
-    if not candidates:
-        return set()
-    scope = next(iter(candidates.values())).scope
-    pairs = tuple(
-        (object_reference(scope.account_id, Kind.SUBSCRIPTION, provider_id), agreement_id)
-        for provider_id, agreement_id in candidates
-    )
-    scoped = queries.case_scope(LATE_CASE_SCOPE, LATE_CASE_SCHEMA, references=tuple(ref for ref, _ in pairs))
-    scoped = queries.case_customer(scoped, scope.account_id, scope.user_id, scope.customer_id)
-    confirmed: set[tuple[str, str]] = set()
-    opened: set[tuple[str, str]] = set()
-    with factory() as db:
-        for case in db.scalars(queries.exact_relationship_cases(scoped, pairs)):
-            evidence = read_case(case)
-            pair = (evidence.point.provider_object_id, evidence.agreement_id)
-            owner = candidates.get(pair)
-            if owner is None or (evidence.scope, evidence.purchase_audit_id) != (owner.scope, owner.audit_id):
-                raise PurchaseRefused("purchase_late_case_history_unproven", 409)
-            if case.case_state == CaseState.RESOLVED:
-                terminal = closure_audit(case, evidence).request.evidence.point
-                if not isinstance(terminal, LateTerminalSubscription) or (
-                    terminal.provider_object_id,
-                    terminal.agreement_id,
-                    terminal.provider_customer_id,
-                ) != (*pair, owner.agreement.provider_customer_id):
-                    raise PurchaseRefused("purchase_late_case_history_unproven", 409)
-            elif pair in opened:
-                raise PurchaseRefused("purchase_late_case_history_unproven", 409)
-            else:
-                opened.add(pair)
-            confirmed.add(pair)
-    return confirmed
 
 
 def closure_audit(case: ManualReviewCase, evidence: LateCaseEvidence) -> LateClosureAudit:
@@ -380,7 +337,7 @@ def lock_late_object(
     except BillingRowLockBusy:
         raise PurchaseRefused("billing_busy", 503) from None
     if queries.financial_object_owned_by_other_customer(db, scope.account_id, kind, provider_id, scope.customer_id):
-        raise PurchaseRefused("purchase_late_case_scope_mismatch", 409)
+        raise LateCaseScopeMismatch()
     return bound
 
 
@@ -391,7 +348,7 @@ def record_late_point(
     read: LateRead,
     point: FinancialPoint,
     *,
-    observed_agreement_id: str,
+    observed_agreement_id: ProviderObjectId,
     source: ReconciliationSubject | FinancialRecoverySubject | None = None,
     work_claim: WorkClaim | None = None,
 ) -> None:
@@ -400,13 +357,11 @@ def record_late_point(
     from app.domains.billing.work import verify_claim
 
     scope = owner.scope
-    if observed_agreement_id != owner.agreement.provider_object_id or (
-        point.kind == Kind.AGREEMENT and point.provider_object_id != observed_agreement_id
-    ):
-        raise PurchaseRefused("purchase_late_case_scope_mismatch", 409)
+    if point.kind == Kind.AGREEMENT and point.provider_object_id != observed_agreement_id:
+        raise LateCaseScopeMismatch()
     reference = object_reference(scope.account_id, point.kind, point.provider_object_id)
     if reference != read.object_reference:
-        raise PurchaseRefused("purchase_late_case_scope_mismatch", 409)
+        raise LateCaseScopeMismatch()
     try:
         with factory() as db:
             lock_user(db, scope.user_id)
@@ -449,7 +404,11 @@ def record_late_point(
             if closed is not None:
                 closed_evidence = read_case(closed)
                 audit = closure_audit(closed, closed_evidence)
-                if (closed_evidence.scope, closed_evidence.agreement_id) != (scope, owner.agreement.provider_object_id):
+                if (closed_evidence.scope, closed_evidence.purchase_audit_id, closed_evidence.agreement_id) != (
+                    scope,
+                    owner.audit_id,
+                    observed_agreement_id,
+                ):
                     raise PurchaseRefused("purchase_late_case_history_unproven", 409)
                 terminal = audit.request.evidence.point
                 if read.started_at <= max(terminal.point_read_at, terminal.confirmation.confirmed_at):
@@ -466,7 +425,7 @@ def record_late_point(
                 if len(cases) != 1 or (current.scope, current.purchase_audit_id, current.agreement_id) != (
                     scope,
                     owner.audit_id,
-                    owner.agreement.provider_object_id,
+                    observed_agreement_id,
                 ):
                     raise PurchaseRefused("purchase_late_case_history_unproven", 409)
                 if point.point_read_at > current.latest_point_at:
@@ -477,7 +436,7 @@ def record_late_point(
                 evidence = LateCaseEvidence(
                     scope=scope,
                     purchase_audit_id=owner.audit_id,
-                    agreement_id=owner.agreement.provider_object_id,
+                    agreement_id=observed_agreement_id,
                     point=point,
                     latest_point_at=point.point_read_at,
                 )
@@ -492,7 +451,9 @@ def record_late_point(
                     )
                 )
             if point.kind == Kind.SUBSCRIPTION and read.recheck_order is not None:
-                acknowledge_recheck(db, bound, owner, point.provider_object_id, read.recheck_order)
+                acknowledge_recheck(
+                    db, bound, owner, observed_agreement_id, point.provider_object_id, read.recheck_order
+                )
             db.commit()
     except BillingRowLockBusy:
         raise PurchaseRefused("billing_busy", 503) from None

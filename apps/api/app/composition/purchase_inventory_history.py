@@ -2,6 +2,7 @@
 
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass, field, replace
+from datetime import datetime
 from time import monotonic
 from typing import Any, NamedTuple
 
@@ -42,6 +43,7 @@ from app.integrations.lbx.reconciliation import MAX_RELEVANT_SUBSCRIPTIONS, time
 from app.models import ExternalCreateOperationKind as Kind, ExternalSubscriptionLifecycleStatus as Lifecycle
 
 _MAX_UNRELATED_HISTORY_SECONDS = 1.0
+type ObserveBoundPoint = Callable[[Subscription, datetime, datetime], Awaitable[None]]
 
 
 @dataclass
@@ -67,7 +69,7 @@ class LateListing:
         product = candidate.owner.scope.product_id
         self.incomplete_products.add(product)
         if candidate.confirmed_pair:
-            if candidate.row is not None:
+            if candidate.row is not None and not candidate.bound:
                 self.handled_ids.add(str(candidate.pair[0]))
             self.historical_products[candidate.pair] = product
 
@@ -152,7 +154,7 @@ async def read_inventory_listing(
     for candidate in attributed.candidates:
         provider_id = str(candidate.pair[0])
         if candidate.confirmed_pair or provider_id not in relevant:
-            if candidate.row is not None:
+            if candidate.row is not None and not candidate.bound:
                 relevant.pop(provider_id, None)
             if candidate.confirmed_pair or candidate.row is None or _listed_ended(candidate.row):
                 late.historical_reads[candidate.pair] = candidate
@@ -198,6 +200,7 @@ async def verify_inventory_listing(
     delegate: Callable[..., Awaitable[Any]],
     work_claim: WorkClaim | None,
     target_product: str | None,
+    reconcile_bound: ObserveBoundPoint,
 ) -> tuple[bool, set[str]]:
     try:
         again = await timely_point(
@@ -241,6 +244,7 @@ async def verify_inventory_listing(
         delegate=delegate,
         work_claim=work_claim,
         target_product=target_product,
+        reconcile_bound=reconcile_bound,
     )
     if again is None:
         raise PurchaseInventoryIncomplete()
@@ -265,6 +269,7 @@ async def _retain_listed_late_subscription(
     budget: PreflightBudget,
     delegate: Callable[..., Awaitable[Any]],
     work_claim: WorkClaim | None,
+    reconcile_bound: ObserveBoundPoint | None = None,
 ) -> Subscription | None:
     owner = candidate.owner
     subscription_id, agreement_id = candidate.pair
@@ -283,9 +288,19 @@ async def _retain_listed_late_subscription(
     )
     check = LateSubscriptionCheck.UNPROVEN
     exact_pair = point is not None and point.agreement_id == agreement_id
-    point_at = None
     if point is not None and point.subscription_id == subscription_id:
         point_at = await delegate(read_source_time, factory)
+        if candidate.bound:
+            assert reconcile_bound is not None
+            # The same authenticated point can contradict the canonical binding
+            # independently of whether it answers this historical LIST hint.
+            await reconcile_bound(point, witness.started_at, point_at)
+            if not exact_pair:
+                result.mark_historical_unavailable(candidate)
+                return None
+        owners = result.owners if exact_pair else None
+        if exact_pair and candidate.confirmed_pair:
+            owners = {(Kind.AGREEMENT, str(agreement_id)): owner}
         check = await retain_late_subscription(
             client,
             factory,
@@ -296,13 +311,14 @@ async def _retain_listed_late_subscription(
             budget=budget,
             delegate=delegate,
             work_claim=work_claim,
-            owners=result.owners if exact_pair else None,
+            owners=owners,
         )
     if check is LateSubscriptionCheck.PROVEN:
-        result.handled_ids.add(provider_id)
+        if not candidate.bound:
+            result.handled_ids.add(provider_id)
         if exact_pair:
             result.historical_products[candidate.pair] = owner.scope.product_id
-    elif point is None or (exact_pair and check is LateSubscriptionCheck.AGREEMENT_UNAVAILABLE):
+    elif candidate.bound or point is None or (exact_pair and check is LateSubscriptionCheck.AGREEMENT_UNAVAILABLE):
         result.mark_historical_unavailable(candidate)
     else:
         result.incomplete_products.add(owner.scope.product_id)
@@ -327,6 +343,7 @@ async def retain_historical_inventory(
     delegate: Callable[..., Awaitable[Any]],
     work_claim: WorkClaim | None,
     target_product: str | None,
+    reconcile_bound: ObserveBoundPoint,
 ) -> tuple[Subscription, ...]:
     """Service bounded point checks after mandatory discovery and its repeat."""
     groups: dict[str, list[ListedLateSubscription]] = {}
@@ -366,7 +383,15 @@ async def retain_historical_inventory(
     for index, group in enumerate(groups.values()):
         with budget.share_remaining(len(groups) - index):
             unproven += await _retain_historical_reads(
-                client, factory, customer, result, group, budget=budget, delegate=delegate, work_claim=work_claim
+                client,
+                factory,
+                customer,
+                result,
+                group,
+                budget=budget,
+                delegate=delegate,
+                work_claim=work_claim,
+                reconcile_bound=reconcile_bound,
             )
     if unrelated:
         try:
@@ -383,6 +408,7 @@ async def retain_historical_inventory(
                     budget=history_budget,
                     delegate=delegate,
                     work_claim=work_claim,
+                    reconcile_bound=reconcile_bound,
                 )
         except (PreflightDeadlineExceeded, PreflightSaturated):
             for candidate in unrelated:
@@ -400,18 +426,27 @@ async def _retain_historical_reads(
     budget: PreflightBudget,
     delegate: Callable[..., Awaitable[Any]],
     work_claim: WorkClaim | None,
+    reconcile_bound: ObserveBoundPoint,
 ) -> tuple[Subscription, ...]:
     unproven = []
     for candidate in candidates:
         try:
             budget.check()
             point = await _retain_listed_late_subscription(
-                client, factory, customer, result, candidate, budget=budget, delegate=delegate, work_claim=work_claim
+                client,
+                factory,
+                customer,
+                result,
+                candidate,
+                budget=budget,
+                delegate=delegate,
+                work_claim=work_claim,
+                reconcile_bound=reconcile_bound,
             )
         except (PreflightDeadlineExceeded, PreflightCleanupPending, PreflightSaturated):
             result.mark_historical_unavailable(candidate)
             continue
-        if str(candidate.pair[0]) in result.handled_ids:
+        if candidate.bound or str(candidate.pair[0]) in result.handled_ids:
             continue
         if candidate.row is not None:
             unproven.append(candidate.row)

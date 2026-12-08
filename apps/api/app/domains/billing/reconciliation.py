@@ -206,11 +206,23 @@ def apply_reconciliation(
     clock_skew_seconds: int | None = None,
     metering_policy: MeteringPolicy = MeteringPolicy.NONPRODUCTION,
     retain_calendar: RetainCalendar | None = None,
+    after: ReconciliationResult | None = None,
 ) -> ReconciliationResult:
     """Recheck permanent provenance and current fences before any fact changes."""
     with factory() as db:
         purchase = subject.purchase
-        target = lock_reconciliation(db, subject, proof.read_started_at, proof.read_finished_at, work_claim)
+        started, finished = proof.read_started_at, proof.read_finished_at
+        if after is None:
+            target = lock_reconciliation(db, subject, started, finished, work_claim)
+        else:
+            if (
+                after.subject != subject
+                or resolution is not None
+                or proof.identity != IdentityProof.CONFLICT
+                or proof.reasons != ("subscription_identity_conflict",)
+            ):
+                raise ValueError("a deferred relationship conflict must follow its canonical read")
+            target = lock_reconciliation(db, subject, started, finished, work_claim, after=after)
         user, customer, customer_op = target.user, target.customer, target.customer_op
         row, operations, scope = target.row, target.operations, target.scope
         current, now, queue_row = target.subscription, target.now, target.queue_row

@@ -13,7 +13,7 @@ from app.domains.billing.reconciliation_contracts import (
     SubscriptionCandidateSubject,
     SubscriptionProof,
 )
-from app.infrastructure.preflight import PreflightBudget, PreflightDeadlineExceeded
+from app.infrastructure.preflight import PreflightBudget, PreflightDeadlineExceeded, PreflightSaturated
 from app.integrations.lbx.client import LbxServerClient
 from app.integrations.lbx.calendar import (
     CalendarUse,
@@ -316,6 +316,15 @@ async def read_subscription_proof(
         )
         reads.append("tariff_policy")
     except (LbxError, PreflightDeadlineExceeded) as error:
+        failures.append("tariff:" + error.code)
+    except PreflightSaturated as error:
+        # The optional historical read may still own the slot while cleaning up.
+        if (
+            not isinstance(subject, ReconciliationSubject)
+            or subscription is None
+            or str(subscription.agreement_id) == subject.agreement_id
+        ):
+            raise
         failures.append("tariff:" + error.code)
     proof = normalize_subscription(
         subject, configuration, user=user, agreement=agreement, tariff=tariff, subscription=subscription

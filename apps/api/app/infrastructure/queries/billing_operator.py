@@ -161,24 +161,25 @@ def closure_order() -> ColumnElement[datetime]:
     return cast(first_point, DateTime(timezone=True)).desc()
 
 
-def reviewed_subscriptions(
+def reviewed_late_relationships(
     db: Session, query: Select[tuple[ManualReviewCase]], purchase_id: UUID, audit_id: UUID, limit: int
-) -> tuple[str, ...]:
+) -> tuple[tuple[str, str, str], ...]:
     doc = ManualReviewCase.evidence_document
-    identity = doc["point"]["provider_object_id"].as_string()
-    return tuple(
-        db.scalars(
-            query.where(
-                doc["scope"]["purchase_id"].as_string() == str(purchase_id),
-                doc["purchase_audit_id"].as_string() == str(audit_id),
-                doc["point"]["kind"].as_string() == Kind.SUBSCRIPTION,
-            )
-            .with_only_columns(identity)
-            .distinct()
-            .order_by(identity)
-            .limit(limit)
+    agreement_id = doc["agreement_id"].as_string()
+    kind = doc["point"]["kind"].as_string()
+    object_id = doc["point"]["provider_object_id"].as_string()
+    rows = db.execute(
+        query.where(
+            doc["scope"]["purchase_id"].as_string() == str(purchase_id),
+            doc["purchase_audit_id"].as_string() == str(audit_id),
+            kind.in_((Kind.AGREEMENT, Kind.SUBSCRIPTION)),
         )
+        .with_only_columns(kind, agreement_id, object_id)
+        .distinct()
+        .order_by(agreement_id, object_id)
+        .limit(limit)
     )
+    return tuple((kind, agreement_id, object_id) for kind, agreement_id, object_id in rows)
 
 
 def observation_order(db: Session, ordered: bool) -> ColumnElement[str | None]:
