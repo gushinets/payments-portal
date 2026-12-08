@@ -1,0 +1,56 @@
+# syntax=docker/dockerfile:1@sha256:572cebbc2b15e6f84c077742952674889cb63cd5e9b80abdffcbe587b6f19183
+# Local experiment. Supply the reviewed control and verified release artifacts
+# as api_runtime and openssl_sources build contexts.
+FROM python:3.12-slim-trixie@sha256:5e2bdb1b0d542d5039cffb8181c65930093949194a65c365dfb1b0fe13a4fa5b AS builder
+
+ARG TARGETARCH
+RUN test "$TARGETARCH" = amd64 \
+    && rm -f /etc/apt/sources.list.d/debian.sources \
+    && printf '%s\n' \
+        'deb [check-valid-until=no signed-by=/usr/share/keyrings/debian-archive-keyring.gpg] https://snapshot.debian.org/archive/debian/20261203T000000Z/ trixie main' \
+        'deb [check-valid-until=no signed-by=/usr/share/keyrings/debian-archive-keyring.gpg] https://snapshot.debian.org/archive/debian-security/20261203T000000Z/ trixie-security main' \
+        > /etc/apt/sources.list.d/openssl-experiment.list \
+    && apt-get --error-on=any update \
+    && apt-get install -y --no-install-recommends build-essential debhelper dpkg-dev libzstd-dev zlib1g-dev \
+    && rm -rf /var/lib/apt/lists/*
+
+WORKDIR /inputs
+COPY --from=openssl_sources /openssl-3.5.10.tar.gz /debian.tar.xz ./
+SHELL ["/bin/bash", "-o", "pipefail", "-c"]
+# Keep compilation scratch in RAM; only package artifacts leave the builder.
+# Preserve Debian's patches, configuration, package splits and dependency
+# generation. Only the local changelog and upstream source version differ.
+RUN --network=none --mount=type=tmpfs,target=/build,size=5368709120 \
+    printf '%s\n' \
+        '809c73022dfbda5dc7c6c6908cb838d59cbbace61c02f4e6b5cbf0b3c456ca03  openssl-3.5.10.tar.gz' \
+        '7d5158a87cd24641316b050de419be4ebddb1f180afd7ebaa3bc990036c38ec6  debian.tar.xz' \
+        | sha256sum -c - \
+    && tar -xzf openssl-3.5.10.tar.gz -C /build \
+    && tar -xJf debian.tar.xz -C /build/openssl-3.5.10 \
+    && cd /build/openssl-3.5.10 \
+    && printf '%s\n' \
+        'openssl (3.5.10-0+any972.1) UNRELEASED; urgency=medium' '' \
+        '  * Local ANY-972 experiment using the official OpenSSL 3.5.10 release.' '' \
+        ' -- Payment Portal local build <local-build@example.invalid>  Tue, 01 Dec 2026 14:29:00 +0000' '' \
+        | cat - debian/changelog > /build/changelog \
+    && mv /build/changelog debian/changelog \
+    && DEB_BUILD_OPTIONS='parallel=6 terse' dpkg-buildpackage -B -Pnoudeb -us -uc 2>&1 | tee /build/dpkg-build.log \
+    && mkdir /artifacts \
+    && cp /build/openssl_3.5.10-0+any972.1_amd64.deb \
+          /build/libssl3t64_3.5.10-0+any972.1_amd64.deb \
+          /build/openssl-provider-legacy_3.5.10-0+any972.1_amd64.deb \
+          /build/openssl_3.5.10-0+any972.1_amd64.buildinfo /build/dpkg-build.log /artifacts/ \
+    && dpkg-query -W -f='${binary:Package}\t${Version}\n' > /artifacts/toolchain.tsv \
+    && (cd /artifacts && sha256sum -- *.deb *.buildinfo dpkg-build.log toolchain.tsv > SHA256SUMS)
+
+FROM scratch AS openssl-artifacts
+COPY --from=builder /artifacts/ /
+
+FROM api_runtime AS candidate
+USER root
+RUN --network=none --mount=from=openssl-artifacts,target=/tmp/openssl-artifacts \
+    test "$(dpkg-query -W -f='${Version}' libssl3t64)" = '3.5.9-1~deb13u1' \
+    && dpkg --force-confold -i /tmp/openssl-artifacts/*_amd64.deb \
+    && audit="$(dpkg --audit)" && test -z "$audit" \
+    && openssl version | grep -F 'OpenSSL 3.5.10'
+USER app

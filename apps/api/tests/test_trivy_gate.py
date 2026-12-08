@@ -147,6 +147,17 @@ def test_report_redaction_removes_secret_match_and_code(tmp_path: Path, name: st
     assert '"RuleID": "test-secret"' in redacted
 
 
+@pytest.mark.parametrize("section", ["Packages", "Vulnerabilities", "Misconfigurations", "Secrets", "CustomResources"])
+def test_redaction_removes_result_layer_history_but_preserves_identity(tmp_path: Path, section: str) -> None:
+    layer = {"Digest": _FIXTURE_IMAGE_ID, "DiffID": _FIXTURE_IMAGE_ID, "Size": 10}
+    path = tmp_path / "api-image.json"
+    write_report(path, {section: [{"Severity": "HIGH", "Layer": {**layer, "CreatedBy": "benign-marker"}}]})
+
+    cmd_trivy(Namespace(action="redact", report_dir=str(tmp_path)))
+
+    assert json.loads(path.read_bytes())["Results"][0][section][0]["Layer"] == layer
+
+
 def test_trivy_ignore_entries_are_scoped_explained_and_unexpired() -> None:
     policy = yaml.safe_load((ROOT / ".trivyignore.yaml").read_text(encoding="utf-8"))
 
@@ -631,3 +642,201 @@ def test_explicit_platform_matches_normalized_manifest(
         {"schemaVersion": 2, "manifests": descriptors},
         target,
     ) == (ProductionImageManifest(selected, "/".join(platform.values())),)
+
+
+@pytest.mark.parametrize(
+    "problem",
+    [
+        "none",
+        "docker_image_id",
+        "missing",
+        "malformed",
+        "identity",
+        "coverage",
+        "partial",
+        "nested_layer",
+        "interrupted",
+        "stale",
+        "db_drift",
+        "libssl3t64",
+        "openssl",
+        "openssl-provider-legacy",
+        "psycopg-binary",
+        "wrong_config",
+        "artifact",
+    ],
+)
+def test_api_comparison_publishes_only_complete_sanitized_pair(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    problem: str,
+) -> None:
+    import hashlib
+    import runpy
+    from datetime import UTC, datetime, timedelta
+
+    import io
+    import tarfile
+
+    comparator = runpy.run_path(str(ROOT / "security/trivy/compare-api-openssl.py"))
+    compare = comparator["compare"]
+    ids = {"baseline": _FIXTURE_IMAGE_ID, "candidate": "sha256:" + "b" * 64}
+    marker = "sensitive-synthetic-marker"
+    configs = {
+        image: json.dumps({"os": "linux", "architecture": "amd64", "history": [{"created_by": image}]}).encode()
+        for image in ids.values()
+    }
+    digests = {image: "sha256:" + hashlib.sha256(config).hexdigest() for image, config in configs.items()}
+    platform_ids = {image: "sha256:" + hashlib.sha256(image.encode()).hexdigest() for image in ids.values()}
+    scanned = []
+    redactions = []
+    exports = {}
+
+    def fixture_command(command: list[str]) -> str:
+        if command[:3] == ["docker", "image", "save"]:
+            image = command[-1]
+            assert command[command.index("--platform") + 1] == "linux/amd64"
+            config_path = "blobs/sha256/" + digests[image].split(":")[1]
+            export = Path(command[command.index("--output") + 1])
+            exports[export] = image
+            with tarfile.open(export, "w") as archive:
+                for name, data in {
+                    "manifest.json": json.dumps([{"Config": config_path}]).encode(),
+                    config_path: configs[image],
+                }.items():
+                    member = tarfile.TarInfo(name)
+                    member.size = len(data)
+                    archive.addfile(member, io.BytesIO(data))
+            return ""
+        if command[0] == "docker":
+            return f"{platform_ids[command[-1]]} linux/amd64" if "--platform" in command else command[-1]
+        if "--version" in command:
+            return "Version: 0.72.0"
+        if "--download-db-only" in command:
+            db = Path(command[command.index("--cache-dir") + 1]) / "db"
+            db.mkdir(parents=True)
+            now = datetime.now(UTC) - timedelta(days=int(problem == "stale"))
+            (db / "trivy.db").write_bytes(b"fixture database")
+            (db / "metadata.json").write_text(
+                json.dumps(
+                    {
+                        "Version": 2,
+                        "UpdatedAt": now.isoformat(),
+                        "NextUpdate": (now + timedelta(hours=6)).isoformat(),
+                    }
+                )
+            )
+            return ""
+        if "redact" in command:
+            redactions.append(command)
+            assert command[-4:-1] == ["scripts/repo.py", "trivy", "redact"]
+            if problem != "partial":
+                cmd_trivy(Namespace(action="redact", report_dir=command[-1]))
+                if problem == "nested_layer":
+                    # Simulate a redactor that succeeds but leaves a secret's Docker history.
+                    path = Path(command[-1]) / "candidate-image.json"
+                    report = json.loads(path.read_bytes())
+                    report["Results"][-1]["Secrets"][0]["Layer"] = {"CreatedBy": marker}
+                    path.write_text(json.dumps(report))
+            else:
+                redact_trivy_report(Path(command[-1]) / "baseline-image.json")
+            return ""
+        assert command[command.index("--scanners") + 1] == "vuln,secret"
+        assert {"--offline-scan", "--skip-java-db-update", "--skip-db-update", "--list-all-pkgs"} <= set(command)
+        assert "--image-src" not in command
+        export = Path(command[command.index("--input") + 1])
+        assert export.is_file()
+        image = exports[export]
+        scanned.append(image)
+        path = Path(command[command.index("--output") + 1])
+        candidate = image == ids["candidate"]
+        if candidate and problem == "db_drift":
+            (Path(command[command.index("--cache-dir") + 1]) / "db/trivy.db").write_bytes(b"changed")
+        if candidate and problem == "missing":
+            return ""
+        if candidate and problem == "interrupted":
+            raise KeyboardInterrupt
+        report = report_payload(path, None)
+        report["ArtifactName"] = ids["baseline"] if candidate and problem == "artifact" else str(export)
+        report["Metadata"] = {
+            "ImageID": digests[image],
+            "ImageConfig": {"config": {"Env": [marker]}},
+            "Layers": [{"CreatedBy": marker}],
+        }
+        if problem == "docker_image_id":
+            report["Metadata"]["ImageID"] = image
+        elif candidate and problem == "identity":
+            report["Metadata"]["ImageID"] = ids["baseline"]
+        elif candidate and problem == "wrong_config":
+            report["Metadata"]["ImageID"] = platform_ids[image]
+        report["Results"] = [
+            {
+                "Target": "Debian",
+                "Class": "os-pkgs",
+                "Type": "debian",
+                "Packages": [
+                    {"Name": name, "Version": "3.5.1"}
+                    for name in ("libssl3t64", "openssl", "openssl-provider-legacy")
+                    if not candidate or name != problem
+                ],
+            },
+            {
+                "Target": "Python",
+                "Class": "lang-pkgs",
+                "Type": "python-pkg",
+                "Packages": [
+                    {"Name": name, "Version": "1.0"}
+                    for name in ("fastapi", "psycopg-binary")
+                    if not candidate or name != problem
+                ],
+            },
+            {
+                "Target": "test",
+                "Class": "config",
+                "Misconfigurations": [{"Severity": "LOW", "CauseMetadata": {"Code": {"Lines": [marker]}}}],
+            },
+        ]
+        if not candidate or problem in ("partial", "nested_layer"):
+            report["Results"].append(
+                {
+                    "Target": "fixture",
+                    "Class": "secret",
+                    "Secrets": [
+                        {"RuleID": "fixture", "Severity": "HIGH", "Match": marker, "Code": {"Lines": [marker]}}
+                    ],
+                }
+            )
+        if candidate and problem == "coverage":
+            report["Results"] = []
+        path.write_text("{" if candidate and problem == "malformed" else json.dumps(report))
+        return ""
+
+    fake_binary = tmp_path / "trivy"
+    fake_binary.write_bytes(b"fixture")
+    work = tmp_path / "run"
+    monkeypatch.setitem(compare.__globals__, "run", fixture_command)
+    inputs = {
+        side: {"image_id": image, "base_digest": _FIXTURE_IMAGE_ID, "source_commit": "c" * 40}
+        for side, image in ids.items()
+    }
+    if problem != "none":
+        with pytest.raises((ValueError, RuntimeError, OSError, HarnessError, KeyboardInterrupt)):
+            compare(work, fake_binary, inputs)
+        assert not list(work.iterdir())
+        return
+
+    result = compare(work, fake_binary, inputs)
+    assert scanned == list(ids.values())
+    assert len(redactions) == 1
+    assert list(work.iterdir()) == [result]
+    assert {p.name for p in result.iterdir()} == {"baseline-image.json", "candidate-image.json", "provenance.json"}
+    provenance = json.loads((result / "provenance.json").read_text())
+    for side in ids:
+        path = result / f"{side}-image.json"
+        evidence = provenance["images"][side]
+        assert evidence["config_digest"] == digests[ids[side]]
+        assert evidence["platform_inspect_id"] == platform_ids[ids[side]]
+        assert evidence["unverified_build_inputs"] == {"source_commit": "c" * 40, "base_digest": _FIXTURE_IMAGE_ID}
+        assert marker not in path.read_text()
+        assert provenance["images"][side]["report_sha256"] == hashlib.sha256(path.read_bytes()).hexdigest()
+    assert provenance["images"]["candidate"]["secrets"] == 0
