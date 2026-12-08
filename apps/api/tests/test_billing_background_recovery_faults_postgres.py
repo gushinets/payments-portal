@@ -22,6 +22,7 @@ from app.models import (
     BillingPurchaseScopeHold,
     BillingStateObservation,
     BillingWorkItem,
+    BillingWorkState,
     ExternalCreateOperation,
     ExternalCreateOperationKind as Kind,
     ExternalCreateOperationState as State,
@@ -269,8 +270,11 @@ async def test_billing_background_recovery_expired_claim_late_io_cannot_apply(
     assert first.admissions[WorkLane.URGENT].active_count == 1
     assert await second.tick(WorkLane.URGENT)
     saved = service.read_purchase(factory, purchase.user_id, purchase.id)
+    assert job(factory, recovery.RECOVERY, op.id).work_state == BillingWorkState.COMPLETED
+    requests_after_reclaim = len(transport.requests)
     release.set()
     assert await asyncio.wait_for(task, 5)
+    assert len(transport.requests) == requests_after_reclaim
     assert service.read_purchase(factory, purchase.user_id, purchase.id) == saved
     assert next(item for item in saved.operations if item.id == op.id).state == State.BOUND
     with factory() as db:

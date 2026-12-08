@@ -34,6 +34,7 @@ from app.models import (
     ExternalBillingCustomerBindingState as Binding,
     ExternalBillingCustomer,
     BillingWorkKind,
+    BillingWorkState,
 )
 
 RECOVERY = "external_create_recovery"
@@ -340,8 +341,8 @@ def finish_recovery(factory: SessionFactory, claim: WorkClaim) -> None:
         db.commit()
 
 
-def recovery_paused(factory: SessionFactory, claim: WorkClaim) -> bool:
-    """Distinguish an intentional durable pause from a lost/stale acknowledgement."""
+def recovery_is_settled(factory: SessionFactory, claim: WorkClaim) -> bool:
+    """Check whether the exact recovery job was durably paused or completed."""
     with factory() as db:
         row = work_queries.item(db, claim.id)
         return bool(
@@ -349,7 +350,8 @@ def recovery_paused(factory: SessionFactory, claim: WorkClaim) -> bool:
             and claim.kind == RECOVERY
             and row.work_kind == RECOVERY
             and row.scope_reference == claim.reference
-            and row.work_state == "paused"
+            and row.lease_owner is None
+            and row.work_state in {BillingWorkState.PAUSED, BillingWorkState.COMPLETED}
         )
 
 
