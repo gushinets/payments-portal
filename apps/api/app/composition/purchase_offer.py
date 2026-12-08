@@ -12,12 +12,63 @@ from app.domains.catalog.publication import SessionFactory
 from app.domains.purchases import financial
 from app.domains.purchases.contracts import Purchase, PurchaseRefused
 from app.infrastructure.preflight import PreflightBudget
+from app.integrations.lbx.client import LbxServerClient
 from app.integrations.lbx.current_offer import read_current_offer
+
+
+TERMS_CHANGED = "purchase_terms_changed_after_preparation"
+
+
+async def _matches_live_offer(
+    client: LbxServerClient, configuration: Settings, purchase: Purchase, budget: PreflightBudget
+) -> bool:
+    accepted = purchase.accepted
+    offer = await read_current_offer(client, selection=accepted.selection, configuration=configuration, budget=budget)
+    # A credential rotation can retain the historical account ID. Compare both
+    # offers in the current connection scope without changing the accepted digest.
+    return offer.fingerprint == current_offer_fingerprint(
+        configuration.lbx_external_billing_account_id, accepted.selection, accepted.offer
+    )
+
+
+async def verify_live_price(
+    client: LbxServerClient,
+    configuration: Settings,
+    purchase: Purchase,
+    budget: PreflightBudget,
+) -> None:
+    if purchase.accepted.provider_origin != configuration.lbx_provider_origin:
+        raise PurchaseRefused("billing_connection_conflict", 409)
+    try:
+        matches = await _matches_live_offer(client, configuration, purchase, budget)
+    except SelectedOfferRefused as error:
+        if error.kind == OfferRefusalKind.NOT_SELLABLE:
+            raise PurchaseRefused(TERMS_CHANGED, 409) from None
+        raise PurchaseRefused("purchase_offer_unavailable", 409) from None
+    if not matches:
+        raise PurchaseRefused(TERMS_CHANGED, 409)
 
 
 def require_configured_seller(configuration: Settings) -> None:
     if error := configuration.lbx_purchase_configuration_error:
         raise PurchaseRefused(error, 503)
+
+
+async def verify_original_capability(sources: SourceResources, purchase: Purchase, budget: PreflightBudget) -> None:
+    accepted = purchase.accepted
+    source = sources.technical_source(accepted.selection.product_id, expected=accepted.ownership)
+    manifest = await source.client.fetch_manifest(budget=budget)
+    require_enabled_product(manifest, accepted.selection.product_id)
+    if technical := accepted.technical_terms:
+        try:
+            require_selected_capability(
+                manifest,
+                product_id=technical.offer.product_id,
+                metric_units={technical.offer.metric_key: technical.offer.unit},
+            )
+        except SelectedCapabilityUnavailable:
+            # Keep consent and any possible-send history for recovery of this capability.
+            raise PurchaseRefused("purchase_technical_terms_unavailable", 503) from None
 
 
 async def live_original(
@@ -33,25 +84,9 @@ async def live_original(
     if purchase.accepted.seller_id != int(configuration.lbx_seller_organization_id):
         await run_in_threadpool(financial.changed_unsent_terms, factory, purchase)
         return False
-    source = sources.technical_source(purchase.accepted.selection.product_id, expected=purchase.accepted.ownership)
-    manifest = await source.client.fetch_manifest(budget=budget)
     try:
-        require_enabled_product(manifest, purchase.accepted.selection.product_id)
-        if technical := purchase.accepted.technical_terms:
-            try:
-                require_selected_capability(
-                    manifest,
-                    product_id=technical.offer.product_id,
-                    metric_units={technical.offer.metric_key: technical.offer.unit},
-                )
-            except SelectedCapabilityUnavailable:
-                # Keep consent and any possible-send history intact. The same
-                # purchase may resume when its accepted capability is available;
-                # current test-offer quantities never reprice this acceptance.
-                raise PurchaseRefused("purchase_technical_terms_unavailable", 503) from None
-        offer = await read_current_offer(
-            sources.require_lbx(), selection=purchase.accepted.selection, configuration=configuration, budget=budget
-        )
+        await verify_original_capability(sources, purchase, budget)
+        matches = await _matches_live_offer(sources.require_lbx(), configuration, purchase, budget)
     except CatalogProductNotFound:
         await run_in_threadpool(financial.changed_unsent_terms, factory, purchase)
         return False
@@ -60,11 +95,7 @@ async def live_original(
             raise
         await run_in_threadpool(financial.changed_unsent_terms, factory, purchase)
         return False
-    # Recompute immutable historical fields under the current comparison and
-    # connection scope. Historical account FKs and accepted digests stay unchanged.
-    if offer.fingerprint != current_offer_fingerprint(
-        configuration.lbx_external_billing_account_id, purchase.accepted.selection, purchase.accepted.offer
-    ):
+    if not matches:
         await run_in_threadpool(financial.changed_unsent_terms, factory, purchase)
         return False
     return True

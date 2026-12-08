@@ -6,6 +6,7 @@ from typing import Any
 
 from starlette.concurrency import run_in_threadpool
 
+from app.composition.purchase_recovery import read_purchase_customer
 from app.composition.reconciliation import read_subscription_proof, reconcile_subscription
 from app.domains.billing.reconciliation import read_source_time
 from app.core.errors import AppError
@@ -39,7 +40,6 @@ from app.infrastructure.preflight import (
 from app.integrations.lbx.client import LbxServerClient
 from app.integrations.lbx.errors import (
     LbxResponseInvalid,
-    LbxScopeMismatch,
     LbxUnavailable,
     LbxTimeout,
     LbxRateLimited,
@@ -171,18 +171,9 @@ async def collect_inventory(
             complete = False
     try:
         if reuse is None:
-            try:
-                user = await timely_point(
-                    lambda: client.get_user(user_id=int(current.provider_id), budget=budget), budget
-                )
-            except LbxScopeMismatch:
-                await delegate(record_customer_conflict, factory, current, work_claim)
-                raise
-            if user.outer_id is None:
-                raise LbxResponseInvalid()
-            if user.outer_id != current.outer_key:
-                await delegate(record_customer_conflict, factory, current, work_claim, provider_id=current.provider_id)
-                raise LbxScopeMismatch()
+            await read_purchase_customer(
+                client, current, budget, factory=factory, work_claim=work_claim, delegate=delegate
+            )
         rows = await timely_point(
             lambda: client.discover_subscriptions(user_id=int(current.provider_id), budget=budget), budget
         )
@@ -229,6 +220,7 @@ async def collect_inventory(
                 )
             # A permanently bound sibling can never be this purchase's original
             # UNKNOWN candidate, even when LBX now places it on this agreement.
+            paused_original = False
             if candidate is not None and known is None and owner is not None:
                 operation = next(op for op in owner.operations if op.kind == Kind.SUBSCRIPTION)
                 one_time = owner.accepted.offer.one_time_amount is not None
@@ -237,7 +229,7 @@ async def collect_inventory(
                     and owner.id == reuse.purchase.id
                     and str(candidate.subscription_id) == reuse.provider_id
                 )
-                if (
+                paused_original = (
                     one_time
                     and operation.bound_id is None
                     and not reuses_original
@@ -245,11 +237,8 @@ async def collect_inventory(
                         operation.state == State.MANUAL_REVIEW
                         or (operation.deadline is not None and operation.deadline <= started)
                     )
-                ):
-                    # Explicit recovery supplies its own proof through reuse.
-                    complete = False
-                    continue
-                if counts[candidate.agreement_id] == 1 and operation.bound_id is None:
+                )
+                if counts[candidate.agreement_id] == 1 and operation.bound_id is None and not paused_original:
                     if reuse is not None and reuses_original:
                         proof = reuse.proof
                     elif operation.state in {State.POSSIBLE_SEND, State.UNKNOWN, State.MANUAL_REVIEW}:
@@ -370,6 +359,9 @@ async def collect_inventory(
                 try:
                     ended = subscription_lifecycle(point)[0] == Lifecycle.ENDED
                 except LbxResponseInvalid:
+                    if paused_original:
+                        complete = False
+                        continue
                     # An unbound candidate already passed the list/point pair check.
                     # A unique tariff identifies the product and must agree with any local agreement binding.
                     tariff_products = {
@@ -390,6 +382,11 @@ async def collect_inventory(
                     candidates[product][-1] = candidates[product][-1].model_copy(
                         update={"conclusion": Conclusion.INELIGIBLE}
                     )
+                continue
+            if paused_original:
+                # Only explicit recovery may identify or resume the original. A
+                # live candidate stays unresolved, whereas terminal history is safe.
+                complete = False
                 continue
             if owner is not None:
                 conflicts.add(owner.id)

@@ -20,7 +20,7 @@ from app.composition.billing_background import (
     check_widget_activation,
 )
 from app.composition.one_time_purchase import provision_one_time_purchase
-from app.composition.sources import SourceResources
+from app.composition.sources import SourceResources, TechnicalSource
 from app.domains.billing import background_recovery
 from app.domains.billing import access_invalidation
 from app.domains.billing import allowance_exhaustion
@@ -55,6 +55,8 @@ class BillingWorker:
         factory: SessionFactory,
         client: LbxServerClient | None,
         *,
+        kernel: PlatformKernelClient | None = None,
+        technical_sources: tuple[TechnicalSource, ...] = (),
         delivery_clients: Mapping[str, PlatformKernelClient] | None = None,
     ) -> None:
         self.configuration = configuration
@@ -80,6 +82,10 @@ class BillingWorker:
                 *delivery_slots,
             )
         }
+        normal = self.admissions[WorkLane.NORMAL]
+        self.purchase_sources = SourceResources(
+            normal, kernel, client, billing=normal, technical_sources=technical_sources
+        )
         # Independent bounded DB delegation; no request-scoped Session crosses
         # threads, and local deadlines cannot queue behind source DB work.
         self.db_limiters = {
@@ -270,7 +276,7 @@ class BillingWorker:
                     elif claim.kind == BillingWorkKind.ONE_TIME_PURCHASE:
                         try:
                             attempt_outcome = await provision_one_time_purchase(
-                                SourceResources(admission, None, self.client, billing=admission),
+                                self.purchase_sources,
                                 self.configuration,
                                 factory=self.factory,
                                 claim=claim,

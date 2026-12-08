@@ -472,8 +472,9 @@ changing affected contracts.
   Handle a delayed read through the ordinary worker. Apply the agreed reversal
   behavior and stale-read handling under the same write fence.
   Follow the [one-time operations guide](../../engineering/billing-background-operations.md#one-time-package-checkout-on-lbx-043)
-  for funded price changes, deadline recovery of the original subscription and
-  retention of confirmed refunds across binding.
+  for price changes at Widget opening and after funding, capability checks before
+  financial sends, deadline recovery and binding settled history under a block.
+  Retain confirmed refunds across binding.
 - Keep the external binding for provenance if proven. In
   [PurchasedAllowance](../../../apps/api/app/models/billing_allowances.py) and
   [allowance issuance](../../../apps/api/app/domains/billing/paid_allowances.py),
@@ -541,6 +542,14 @@ changing affected contracts.
   for agreement CREATE, subscription CREATE and assignment, including
   cancellation during the subscription claim. Retry assignment after a
   connection failure proving no send. Recover uncertain writes through readback.
+- The [one-time checkout PostgreSQL tests](../../../apps/api/tests/test_any937_one_time_purchase_postgres.py)
+  cover checkout on a retained provider account, original customer-key
+  conflicts and competing subscriptions on another agreement before CREATE.
+  They exercise late cancellation after lease turnover, delayed assignment
+  visibility, explicit recovery after the readback deadline, terminal inventory
+  candidates and blocked history on a settled, closed agreement.
+  The [cabinet component tests](../../../apps/web/tests/components/any709-cabinet.test.tsx)
+  check polling across recovery, operator review and completed provisioning.
 - Prove that recovery and customer inventory retain a confirmed refund before
   first binding, including budget expiry during binding or the operator's
   inventory check and a concurrent review or binding. Deliver stale paid

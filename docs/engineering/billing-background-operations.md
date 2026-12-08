@@ -1113,9 +1113,23 @@ leave the purchase unverified. Ask the operator to inspect the original
 agreement, payment, prepayment, subscription instance, assigned service and
 charge. Keep the purchase and correlation keys when investigating delays.
 
-After funding, a changed offer fingerprint or an explicitly unsellable offer
-parks the purchase for manual review with the accepted terms and original
-payment intact. A proven identity or commercial scope conflict also parks
+Widget admission and funded provisioning resolve the original customer on the
+configured provider origin. An existing account retained across credential
+rotation can complete its accepted purchase. Before creating the subscription,
+the worker checks the customer's current subscriptions across agreements and
+rechecks the local inventory under the purchase lock. Incomplete inventory
+defers creation. A proven competing subscription on the same tariff opens review.
+
+Once the dedicated agreement exists, a changed offer fingerprint or an explicitly
+unsellable offer at Widget opening or funded provisioning parks the purchase for
+manual review. The buyer sees that payment is unavailable. The accepted terms,
+agreement and any funding stay with the original purchase. An incomplete offer
+read leaves the purchase available for retry. Before creating the subscription
+and again before the first service assignment, the worker reads the accepted
+technical owner's manifest. It defers the send while the selected product,
+metric or unit is unavailable. Recovery of an already sent assignment reads
+the original settlement independently of current sale admission.
+A proven identity or commercial scope conflict also parks
 the purchase. A later matching catalog or subscription read does not authorize
 renewed provisioning. Resolve the financial outcome using the original
 agreement and payment in LBX. An agreement or subscription conflict during
@@ -1129,21 +1143,33 @@ page's recovery action or the operator can run `billing-purchase recover`.
 Those actions use GET to prove the original blank and re-enroll its assignment
 while the deadline is the sole review and no possible assignment is recorded.
 The worker verifies funding, terms and the blank instance again before the
-first assignment. Its reservation records the deadline review for audit.
+first assignment. Its reservation records the deadline review and the worker
+attempt that owns it. Customer inventory can classify terminal subscriptions
+on a paused purchase as ineligible. Live or unproven candidates still defer
+admission. The provisioning job stays paused throughout the inventory check.
 
-If LBX temporarily returns an empty subscription list after the candidate is
-recorded, the active worker retries on its normal cadence and preserves any
-assignment reservation. The purchase page continues polling while recovery is
-active.
+After the first assignment under a deadline review, the worker retries reads
+of the original candidate and ledger for up to two hours. An empty list or a
+point still showing no services preserves the reservation. At expiry the worker
+pauses. Explicit recovery can bind a settled original or reopen readback after
+proving the same blank. The purchase page and cabinet poll while recovery is
+active and stop when the purchase links or requires operator action.
 
 `bind-original` requires a subscription with an established assignment and
-settlement. An ambiguous assignment is recovered through reads of the original
-subscription and scoped ledger. Use the recorded instance and date when
+settlement. A proven settlement permits binding the original history on a closed
+agreement or an administratively blocked subscription. Its blocked status denies
+paid access and allowance issuance. An ambiguous
+assignment is recovered through reads of the original subscription and scoped
+ledger. Use the recorded instance and date when
 investigating it. Repeating the POST or charging the buyer again can duplicate
 the service.
 
-A proven pre-dispatch cancellation releases the agreement CREATE, subscription
-CREATE or assignment for retry under its existing fence. The provider's API
+A proven pre-dispatch cancellation of an agreement or subscription CREATE checks
+the attempt's fence, records no send and rotates the fence. The next claim uses
+a fresh fence. For an assignment, proof of no dispatch releases only the
+reservation owned by that attempt, including after lease turnover. A later
+reservation and its lease survive a delayed cleanup. A negative provider read
+alone cannot authorize another POST. The provider's API
 history retention horizon remains unmeasured on this profile. If authoritative
 history becomes unavailable, source trust expires while the original allowance
 and historical usage remain durable.

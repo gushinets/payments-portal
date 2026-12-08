@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-from datetime import timedelta
 from typing import TYPE_CHECKING
 from uuid import uuid4
 
@@ -16,12 +15,14 @@ from app.domains.billing.customers import authenticate, lock_customer
 from app.domains.catalog.publication import SessionFactory
 from app.domains.identity.services.auth import as_utc
 from app.domains.purchases.contracts import (
+    RECOVERY_WINDOW,
     FinancialOperation,
     FinancialRequestDocument,
     FinancialFailureFacts,
     PreparedSubscriptionObservation,
     Purchase,
     PurchaseRefused,
+    PurchaseInventoryIncomplete,
 )
 from app.domains.purchases.preparation import (
     FINANCIAL_HINT_SCHEMA,
@@ -51,8 +52,6 @@ from app.models import (
 if TYPE_CHECKING:
     from app.domains.purchases.inventory_contracts import InventoryResult
 
-RECOVERY_WINDOW = timedelta(hours=2)
-
 
 def claim_financial(
     factory: SessionFactory,
@@ -71,6 +70,8 @@ def claim_financial(
         row = _locked(db, purchase)
         if token is None:
             require_one_time_claim(db, row, purchase, expected, one_time_claim)
+            if inventory is None:
+                raise PurchaseInventoryIncomplete()
         if inventory is not None:
             from app.domains.purchases.inventory import validate_inventory
 

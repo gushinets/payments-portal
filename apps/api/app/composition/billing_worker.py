@@ -7,6 +7,7 @@ import httpx
 from sqlalchemy import create_engine
 from sqlalchemy.orm import sessionmaker
 
+from app.composition.sources import build_manifest_clients
 from app.core.backend_consumers import BackendPermission
 from app.core.settings import Settings
 from app.domains.catalog.publication import SessionFactory
@@ -24,6 +25,7 @@ async def billing_worker_resources(
     *,
     factory: SessionFactory | None = None,
     transport: httpx.AsyncBaseTransport | None = None,
+    kernel_transport: httpx.AsyncBaseTransport | None = None,
     invalidation_transport: httpx.AsyncBaseTransport | None = None,
 ) -> AsyncIterator[BillingWorker | None]:
     if not configuration.billing_worker_enabled:
@@ -67,7 +69,21 @@ async def billing_worker_resources(
         )
         for consumer in recipients
     }
-    worker = BillingWorker(configuration, factory, client, delivery_clients=delivery_clients)
+    kernel, technical_sources = (
+        build_manifest_clients(
+            configuration, transport=kernel_transport, max_connections=configuration.billing_worker_normal_concurrency
+        )
+        if client is not None
+        else (None, ())
+    )
+    worker = BillingWorker(
+        configuration,
+        factory,
+        client,
+        kernel=kernel,
+        technical_sources=technical_sources,
+        delivery_clients=delivery_clients,
+    )
     try:
         await worker.start()
         yield worker
@@ -75,17 +91,12 @@ async def billing_worker_resources(
         # Do not close a client's pool underneath retained source cleanup.
         # A failed drain propagates and remains visible as degraded shutdown.
         await worker.aclose()
-        if client is not None:
+        for owned in (client, kernel, *(source.client for source in technical_sources), *delivery_clients.values()):
+            if owned is None:
+                continue
             try:
                 async with asyncio.timeout(configuration.preflight_cleanup_timeout_seconds):
-                    await client.aclose()
-            except TimeoutError:
-                worker.failed = True
-                raise PreflightCleanupPending() from None
-        for delivery_client in delivery_clients.values():
-            try:
-                async with asyncio.timeout(configuration.preflight_cleanup_timeout_seconds):
-                    await delivery_client.aclose()
+                    await owned.aclose()
             except TimeoutError:
                 worker.failed = True
                 raise PreflightCleanupPending() from None

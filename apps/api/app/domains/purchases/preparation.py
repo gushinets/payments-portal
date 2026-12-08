@@ -18,6 +18,7 @@ from app.domains.catalog.publication import SessionFactory
 from app.domains.identity.services.auth import as_utc
 from app.domains.purchases.contracts import (
     ONE_TIME_WORK_SCHEMA,
+    RECOVERY_WINDOW,
     FinancialOperation,
     FinancialRequestDocument,
     PreparedSubscriptionObservation,
@@ -242,6 +243,7 @@ def resume_original_assignment(
         op = next(item for item in operations if item.create_operation_id == expected.id)
         if op.operation_state == State.BOUND:
             return
+        case = one_time_deadline_review(db, expected.id, tuple(item.create_operation_id for item in operations))
         if (
             expected.kind != Kind.SUBSCRIPTION
             or purchase.accepted.offer.one_time_amount is None
@@ -249,7 +251,7 @@ def resume_original_assignment(
             or op.operation_state != State.MANUAL_REVIEW
             or op.send_fence != expected.fence
             or op.bound_external_object_id is not None
-            or one_time_deadline_review(db, expected.id, tuple(item.create_operation_id for item in operations)) is None
+            or case is None
         ):
             raise PurchaseRefused("purchase_review_required", 409)
         _verify_original_consent(db, row, purchase.accepted)
@@ -263,14 +265,25 @@ def resume_original_assignment(
         ):
             raise PurchaseRefused("purchase_history_unproven", 409)
         if "assignment" in job.payload_document:
-            return  # A previous send can only be recovered by readback.
-        known = remember_subscription_candidate(db, op.create_operation_id, provider_id)
-        if not known or job.work_state not in {BillingWorkState.PENDING, BillingWorkState.RUNNING}:
-            job.work_state = BillingWorkState.PENDING
-            job.next_attempt_at = now
-            job.lease_owner = None
-            job.lease_expires_at = None
-            job.last_error_classification = None
+            reservation = job.payload_document["assignment"]
+            if (
+                job.work_state != BillingWorkState.PAUSED
+                or not isinstance(reservation, dict)
+                or reservation.get("deadline_review_case_id") != str(case)
+            ):
+                return
+            # Explicit recovery of this case reopens only reads of the reserved assignment.
+            job.active_recovery_deadline_at = now + RECOVERY_WINDOW
+        elif remember_subscription_candidate(db, op.create_operation_id, provider_id) and job.work_state in {
+            BillingWorkState.PENDING,
+            BillingWorkState.RUNNING,
+        }:
+            return
+        job.work_state = BillingWorkState.PENDING
+        job.next_attempt_at = now
+        job.lease_owner = None
+        job.lease_expires_at = None
+        job.last_error_classification = None
         db.commit()
 
 

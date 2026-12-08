@@ -104,6 +104,27 @@ it("labels a ready one-time card as payment and keeps the recurring management a
   await waitFor(() => expect(payloads()).toEqual([{ purchase_intent_id: first.purchase_intent_id }]));
 });
 
+it("rereads the purchase and removes payment after the Widget rejects changed terms", async () => {
+  vi.useFakeTimers();
+  try {
+    const ready = { ...first, state: "preparing", one_time_payment_ready: true };
+    list.mockResolvedValueOnce(json({ purchases: [ready], next_cursor: null }));
+    bootstrap.mockResolvedValueOnce(json({ detail: { code: "purchase_terms_changed_after_preparation" } }, 409));
+    status.mockResolvedValueOnce(json({ ...savedPurchase, state: "manual_review", reason: "purchase_terms_changed_after_preparation", one_time_payment_ready: false }));
+    await act(async () => { renderCabinet(); });
+    const card = screen.getByRole("article");
+    await act(async () => vi.advanceTimersByTimeAsync(1));
+    await act(async () => { fireEvent.click(within(card).getByRole("button", { name: ru.Billing.pay })); });
+    await act(async () => vi.advanceTimersByTimeAsync(0));
+    expect(status).toHaveBeenCalledTimes(1);
+    expect(within(card).queryByRole("button", { name: ru.Billing.pay })).not.toBeInTheDocument();
+    expect(screen.getByText(ru.Billing.errors.purchaseConflict)).toBeVisible();
+    expect(mount).not.toHaveBeenCalled();
+  } finally {
+    vi.useRealTimers();
+  }
+});
+
 it("loads a deep link outside the first page and requires an explicit action before payment", async () => {
   const earlier = { ...second, purchase_intent_id: "33333333-3333-4333-8333-333333333333" };
   list.mockImplementation(async () => json({ purchases: [earlier], next_cursor: earlier.purchase_intent_id }));
@@ -857,4 +878,37 @@ it.each([
   expect(document.querySelector("iframe")).toBeVisible();
   expect(selector()).toHaveValue(second.purchase_intent_id);
   expect(screen.queryByText("old-bootstrap", { exact: false })).not.toBeInTheDocument();
+});
+
+it.each(["preparing", "manual_review"] as const)("polls a recovering one-time purchase listed as %s until linked", async (initialState) => {
+  vi.useFakeTimers();
+  try {
+    list.mockResolvedValueOnce(json({ purchases: [{ ...first, state: initialState, one_time_payment_ready: false }], next_cursor: null }));
+    status.mockResolvedValueOnce(json({ ...savedPurchase, state: "manual_review", reason: "purchase_pending", one_time_payment_ready: false }))
+      .mockResolvedValueOnce(json({ ...savedPurchase, state: "linked", reason: null, one_time_payment_ready: false }));
+    await act(async () => { renderCabinet(); });
+    await act(async () => vi.advanceTimersByTimeAsync(initialState === "manual_review" ? 0 : 2_000));
+    await act(async () => vi.advanceTimersByTimeAsync(2_000));
+    await act(async () => vi.advanceTimersByTimeAsync(10_000));
+    expect(status).toHaveBeenCalledTimes(2);
+    expect(screen.getByText(ru.Purchase.oneTimePackage)).toBeVisible();
+  } finally {
+    vi.useRealTimers();
+  }
+});
+
+it("stops polling after a one-time purchase confirms operator review", async () => {
+  vi.useFakeTimers();
+  try {
+    const reviewing = { ...first, state: "manual_review", one_time_payment_ready: false };
+    list.mockResolvedValueOnce(json({ purchases: [reviewing], next_cursor: null }));
+    status.mockResolvedValueOnce(json({ ...savedPurchase, ...reviewing, reason: "purchase_outcome_unknown" }));
+    await act(async () => { renderCabinet(); });
+    await act(async () => vi.advanceTimersByTimeAsync(0));
+    await act(async () => vi.advanceTimersByTimeAsync(30_000));
+    expect(status).toHaveBeenCalledTimes(1);
+    expect(mount).not.toHaveBeenCalled();
+  } finally {
+    vi.useRealTimers();
+  }
 });
