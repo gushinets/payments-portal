@@ -142,17 +142,14 @@ def validate_case(
         raise PurchaseRefused("billing_review_stale", 409)
     if request.resolution == "release-closed-agreement":
         deadline_reason = unknown_outcome_reason(Kind.SUBSCRIPTION)
-        if case.reason_code not in {
-            ONE_TIME_PAYMENT_REVIEW,
-            "accepted_terms_changed_after_preparation",
-            deadline_reason,
-        }:
+        checkout_review_reasons = {ONE_TIME_PAYMENT_REVIEW, "accepted_terms_changed_after_preparation"}
+        if case.reason_code not in checkout_review_reasons | {deadline_reason}:
             raise PurchaseRefused("billing_review_resolution_unsupported", 409)
         related = [other for other in cases if other.review_case_id != case.review_case_id]
         if related and not (
             len(related) == 1
             and related[0].reason_code == deadline_reason
-            and case.reason_code == ONE_TIME_PAYMENT_REVIEW
+            and case.reason_code in checkout_review_reasons
             and related[0].scope_reference == case.scope_reference
             and related[0].scope_kind == case.scope_kind
             and original_possible_send(related[0], [case], purchase)
