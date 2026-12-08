@@ -7,6 +7,7 @@ are incomplete proof; mutable outer_id and catalog tariff_price are not identity
 from __future__ import annotations
 
 import re
+from dataclasses import dataclass
 from datetime import date, datetime
 from decimal import Decimal
 from typing import Annotated, Any, Literal
@@ -26,6 +27,13 @@ from app.models import (
 Id = Annotated[int, Field(strict=True, gt=0)]
 MAX_FINANCIAL_INVENTORY_ROWS = 100
 EMPTY_CALENDAR = {None, "", "0000-00-00", "0000-00-00 00:00:00", "1970-01-01", "1970-01-01 00:00:00"}
+
+
+@dataclass
+class CreateCancellation:
+    """Send evidence for one CREATE attempt, recorded before propagating cancellation."""
+
+    proven_not_sent: bool = False
 
 
 def require_provider_identity(value: int) -> None:

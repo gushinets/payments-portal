@@ -1,4 +1,3 @@
-from asyncio import CancelledError
 from dataclasses import dataclass
 
 from app.core.errors import AppError
@@ -88,7 +87,3 @@ class LbxCreateNotSent(LbxError):
 
     def __init__(self) -> None:
         super().__init__("lbx_create_not_sent")
-
-
-class LbxCreateCancelledNotSent(CancelledError):
-    """Cancellation with proof that the request never reached dispatch."""

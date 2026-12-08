@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from asyncio import CancelledError
 from functools import partial
 from uuid import UUID
 
@@ -46,8 +47,9 @@ from app.composition.purchase_inventory import collect_inventory
 from app.infrastructure.preflight import PreflightBudget, PreflightDeadlineExceeded
 from app.integrations.lbx._transport import customer_diagnostics
 from app.integrations.lbx.current_offer import current_billing_date
-from app.integrations.lbx.errors import LbxCreateCancelledNotSent, LbxCreateNotSent, LbxError, LbxScopeMismatch
+from app.integrations.lbx.errors import LbxCreateNotSent, LbxError, LbxScopeMismatch
 from app.integrations.lbx.financial import (
+    CreateCancellation,
     NewAgreement,
     NewSubscription,
 )
@@ -230,16 +232,18 @@ async def _prepare(
             )
             if not operation.may_send:
                 break
+            cancellation = CreateCancellation()
             try:
                 if kind == Kind.AGREEMENT:
-                    provider_id = await client.create_agreement(command, budget=budget)
+                    provider_id = await client.create_agreement(command, budget=budget, cancellation=cancellation)
                 else:
-                    provider_id = await client.create_subscription(command, budget=budget)
+                    provider_id = await client.create_subscription(command, budget=budget, cancellation=cancellation)
                 receipt_recorded = await run_in_threadpool(
                     financial.record_receipt, factory, purchase, operation, provider_id
                 )
-            except LbxCreateCancelledNotSent:
-                await run_in_threadpool(financial.proven_not_sent, factory, purchase, operation)
+            except CancelledError:
+                if cancellation.proven_not_sent:
+                    await run_in_threadpool(financial.proven_not_sent, factory, purchase, operation)
                 raise
             except LbxCreateNotSent:
                 await run_in_threadpool(financial.proven_not_sent, factory, purchase, operation)

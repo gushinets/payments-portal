@@ -30,7 +30,7 @@ from app.domains.purchases.contracts import (
     PurchaseRefused,
 )
 from app.infrastructure.preflight import PreflightBudget
-from app.integrations.lbx.financial import NewSubscription
+from app.integrations.lbx.financial import CreateCancellation, NewSubscription
 from app.jobs.billing import BillingWorker
 from app.models import ExternalCreateOperationKind as Kind, ExternalCreateOperationState as State
 from app.models import ExternalCreateOperation, PurchaseIntentState
@@ -109,8 +109,10 @@ async def test_sibling_inventory_waits_for_original_preparation_without_hiding_c
         client = sources.require_lbx()
         create_subscription, recover_one = client.create_subscription, purchases._recover_one
 
-        async def pause_before_receipt(command: NewSubscription, *, budget: PreflightBudget) -> int:
-            provider_id = await create_subscription(command, budget=budget)
+        async def pause_before_receipt(
+            command: NewSubscription, *, budget: PreflightBudget, cancellation: CreateCancellation
+        ) -> int:
+            provider_id = await create_subscription(command, budget=budget, cancellation=cancellation)
             entered.set()
             await release.wait()
             return provider_id

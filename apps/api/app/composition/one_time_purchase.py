@@ -50,13 +50,13 @@ from app.integrations.kernel.client import KernelError
 from app.integrations.lbx.client import LbxServerClient
 from app.integrations.lbx.current_offer import current_billing_date
 from app.integrations.lbx.errors import (
-    LbxCreateCancelledNotSent,
     LbxCreateNotSent,
     LbxResponseInvalid,
     LbxScopeMismatch,
 )
 from app.integrations.lbx.financial import (
     Agreement,
+    CreateCancellation,
     NewSubscription,
     Subscription,
     agreement_is_closed,
@@ -419,10 +419,12 @@ async def _provision(
             one_time_claim=claim,
         )
         if op.may_send:
+            cancellation = CreateCancellation()
             try:
-                provider_id = await client.create_subscription(command, budget=budget)
-            except LbxCreateCancelledNotSent:
-                await delegate(financial.proven_not_sent, factory, purchase, op, one_time_claim=claim)
+                provider_id = await client.create_subscription(command, budget=budget, cancellation=cancellation)
+            except CancelledError:
+                if cancellation.proven_not_sent:
+                    await delegate(financial.proven_not_sent, factory, purchase, op, one_time_claim=claim)
                 raise
             except LbxCreateNotSent:
                 await delegate(financial.proven_not_sent, factory, purchase, op)
@@ -468,6 +470,7 @@ async def _provision(
         await delegate(_record_assignment_not_sent, factory, claim, cancelled_before_dispatch=True)
         raise
     if reserved:
+        cancellation = CreateCancellation()
         try:
             await client.create_one_time_assignment(
                 instance,
@@ -475,9 +478,11 @@ async def _provision(
                     tariff_id=selected.tariff_id, tariff_service_id=selected.tariff_service_id, service_start_date=today
                 ),
                 budget=budget,
+                cancellation=cancellation,
             )
-        except LbxCreateCancelledNotSent:
-            await delegate(_record_assignment_not_sent, factory, claim, cancelled_before_dispatch=True)
+        except CancelledError:
+            if cancellation.proven_not_sent:
+                await delegate(_record_assignment_not_sent, factory, claim, cancelled_before_dispatch=True)
             raise
         except LbxCreateNotSent:
             await delegate(_record_assignment_not_sent, factory, claim)
