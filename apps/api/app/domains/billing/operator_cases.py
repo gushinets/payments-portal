@@ -189,9 +189,7 @@ def validate_case(
                 or (evidence["operation_state_at_conflict"] == State.PENDING and target.deadline is not None)
             ):
                 raise PurchaseRefused("purchase_history_unproven", 409)
-        elif case.reason_code == "accepted_terms_changed_after_preparation" or not original_possible_send(
-            case, related, purchase
-        ):
+        elif not original_possible_send(case, related, purchase):
             raise PurchaseRefused("purchase_history_unproven", 409)
         return case, related
     supported = (
