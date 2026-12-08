@@ -509,7 +509,7 @@ async def test_one_time_provisioning_recovers_or_parks(
                 )
             assert service.read_purchase(factory, reviewed.user_id, reviewed.id).held
 
-        async def release_confirmed(reviewed: Purchase) -> None:
+        async def release_confirmed(reviewed: Purchase, *, expected_price: Decimal = AMOUNT) -> None:
             request = closed_checkout_request(reviewed)
 
             async def resolve() -> dict:
@@ -525,7 +525,7 @@ async def test_one_time_provisioning_recovers_or_parks(
                 with pytest.raises(BillingRefused, match="billing_review_proof_incomplete"):
                     await resolve()
             assert service.read_purchase(factory, reviewed.user_id, reviewed.id).held
-            if reviewed.reason == "one_time_payment_review" or scenario == "refund_at_create_deadline":
+            if reviewed.reason == "one_time_payment_review" or transport.subscriptions:
                 transport.funding = "empty"  # A missing historical payment does not prove its return.
                 with pytest.raises(BillingRefused, match="billing_review_proof_incomplete"):
                     await resolve()
@@ -593,6 +593,7 @@ async def test_one_time_provisioning_recovers_or_parks(
                 meaning=reviewed_meaning("proposal_ai", link.mapping_revision_id, offer.fingerprint, documents, terms),
             )
             assert fresh.id != reviewed.id and fresh.held
+            assert fresh.state == "created" and fresh.accepted.offer.one_time_amount == expected_price
             assert (await resolve())["outcome"] == "already_resolved"
             assert service.read_purchase(factory, reviewed.user_id, fresh.id).held
 
@@ -626,7 +627,7 @@ async def test_one_time_provisioning_recovers_or_parks(
             assert transport.creates("/agreements") == 1 and transport.creates("/subscriptions") == 0
             assert transport.assignment_count == 0
             if scenario == "price_before_widget":
-                await release_confirmed(saved)
+                await release_confirmed(saved, expected_price=Decimal(price))
             return
         await bootstrap_account(sources, config, factory=factory, token=TOKEN, purchase_id=purchase.id)
         transport.funding = "credited"
@@ -1265,14 +1266,9 @@ async def test_one_time_provisioning_recovers_or_parks(
             assert transport.assignment_count == 0
             assert transport.creates("/subscriptions") == int(not before_create)
             if scenario == "price_before_assignment":
-                bind_request = resolution_request(
-                    current, inspect_evidence(factory, config, current.user_id, current.id), bind=True
-                )
-                release = ResolutionRequest.model_validate(
-                    bind_request.model_dump() | {"resolution": "release-closed-agreement"}
-                )
-                with pytest.raises(BillingRefused, match="purchase_history_unproven"):
-                    await resolve_review(sources, config, factory=factory, request=release, principal="os-euid:29001")
+                for name in ("services", "prices"):
+                    transport.offer.replace(name, '"price":10', f'"price":{changed_price}')
+                await release_confirmed(current, expected_price=Decimal(changed_price))
 
 
 @pytest.mark.parametrize(
