@@ -168,3 +168,22 @@ it("shows configured terms before consent and requires unchecked consent again a
   expect(confirmations).toHaveLength(2);
   expect(confirmations[1]).toMatchObject({ revision_id: currentReview.revision_id, expected_technical_terms_digest: currentReview.expected_technical_terms_digest });
 });
+
+it.each([["one_time_payment_review", ru.Purchase.paymentReview], ["purchase_terms_changed_after_preparation", ru.Purchase.preparedTermsReview]])("shows operator review without a buyer recovery action for %s", async (reason, message) => {
+  window.localStorage.setItem(sessionStorageKey, "synthetic-session");
+  const purchase = { ...savedPurchase, state: "manual_review", reason, one_time_payment_ready: false,
+    accepted: { ...purchaseReview, terms: { ...purchaseReview.terms, one_time_amount: "10.00" } } };
+  const closed = { ...purchase, state: "resolved_no_external_effect", scope_held: false, reason: null };
+  vi.stubGlobal("fetch", vi.fn<typeof fetch>(async (input) => {
+    const path = new URL(String(input)).pathname;
+    if (path.endsWith("/current")) return Response.json({ purchase });
+    if (path.endsWith(purchase.purchase_intent_id)) return Response.json(closed);
+    throw new Error(`Unexpected test request ${path}`);
+  }));
+  renderWithIntl(<ProductBilling productId="proposal_ai" offerAvailable user={purchaseUser} />, { locale: "ru", messages: ru });
+  expect(await screen.findByText(message)).toBeVisible();
+  expect(screen.queryByRole("button", { name: ru.Purchase.recover })).not.toBeInTheDocument();
+  fireEvent.click(screen.getByRole("button", { name: ru.Purchase.refresh }));
+  expect(await screen.findByRole("button", { name: ru.Purchase.buy })).toBeEnabled();
+  expect(screen.queryByText(ru.Purchase.awaitingVerification)).not.toBeInTheDocument();
+});

@@ -4,10 +4,11 @@ from __future__ import annotations
 
 from dataclasses import dataclass, field, replace
 from datetime import date, datetime, timedelta
+from decimal import Decimal
 from typing import Literal, NotRequired, TypedDict
 from uuid import UUID
 
-from pydantic import BaseModel, ConfigDict, Field, model_validator
+from pydantic import BaseModel, ConfigDict, Field, StrictInt, model_validator
 
 from app.domains.billing.contracts import BillingRefused
 from app.domains.billing.financial_point import FinancialPointHistory
@@ -21,6 +22,7 @@ from app.models import ExternalCreateOperationKind, ExternalCreateOperationState
 type FinancialRequestDocument = dict[str, str | int | bool | list[dict[str, int]]]
 RECOVERY_WINDOW = timedelta(hours=2)
 MAX_PURCHASE_LEGAL_DOCUMENTS = 20
+ONE_TIME_PAYMENT_REVIEW = "one_time_payment_review"
 ONE_TIME_WORK_SCHEMA = "one-time-purchase:v1"
 
 
@@ -35,6 +37,14 @@ class InterruptedSend(BaseModel):
     model_config = ConfigDict(extra="forbid", frozen=True)
     fence: UUID
     reason: SendInterruption
+
+
+class CheckoutPayment(BaseModel):
+    model_config = ConfigDict(frozen=True, extra="forbid")
+
+    payment_id: StrictInt
+    amount: Decimal
+    currency: str
 
 
 @dataclass(frozen=True)

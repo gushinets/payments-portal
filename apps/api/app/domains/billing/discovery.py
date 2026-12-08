@@ -112,7 +112,7 @@ def bound_inventory_proven(proof: SubscriptionProof | None) -> bool:
         proof is not None
         and proof.identity == IdentityProof.MATCH
         and proof.commercial != CommercialProof.INCOMPLETE
-        and proof.lifecycle is not None
+        and (proof.source_lifecycle is not None or proof.lifecycle is not None)
     )
 
 

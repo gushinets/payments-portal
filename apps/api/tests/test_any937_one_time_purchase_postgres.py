@@ -5,6 +5,7 @@ import json
 from collections.abc import Awaitable, Callable
 from dataclasses import replace
 from datetime import UTC, datetime, time, timedelta
+from decimal import Decimal
 from importlib import import_module
 from time import monotonic
 from types import SimpleNamespace
@@ -35,13 +36,14 @@ from app.domains.billing.paid_read import read_access_snapshot, read_committed_s
 from app.domains.billing.contracts import BillingRefused
 from app.domains.billing.reconciliation_contracts import CommercialProof, SubscriptionProof
 from app.domains.billing.operator_diagnostics import inspect_evidence
+from app.domains.billing.operator_contracts import ResolutionRequest
 from app.domains.billing.paid_usage import UsageClassification, select_paid_usage
 from app.domains.billing.work_contracts import WorkLane
 from app.domains.catalog.link_publication import publish_product_link
 from app.domains.catalog.technical_offer import TechnicalQuantityMode
 from app.domains.purchases import service
 from app.domains.purchases import financial
-from app.domains.purchases.contracts import FinancialOperation, PurchaseRefused
+from app.domains.purchases.contracts import FinancialOperation, Purchase, PurchaseRefused
 from app.jobs.billing import BillingWorker
 from app.infrastructure.queries.backend_policies import install_policy
 from app.infrastructure.preflight import PreflightBudget, PreflightDeadlineExceeded
@@ -82,6 +84,8 @@ def anyio_backend() -> str:
 
 class CheckoutTransport(PurchaseTransport):
     funding = "pending"
+    returned_amount = AMOUNT
+    payment_currency = "руб"
     charge_visible = True
     assignment_count = 0
     assignment_uncertain = False
@@ -198,11 +202,22 @@ class CheckoutTransport(PurchaseTransport):
             return self.response({}, status=500)
         if route.startswith("/agreements/") and self.agreements:
             self.agreements[0].update(
-                balance={"pending": 0, "credited": 10, "settled": 0, "reversed": -10}[self.funding], credit=0
+                balance={
+                    "empty": 0,
+                    "pending": 0,
+                    "short": 9,
+                    "returned": 0,
+                    "credited": 10,
+                    "settled": 0,
+                    "reversed": -10,
+                }[self.funding],
+                credit=0,
             )
         if route in ("/payment_methods", "/payments", "/prepayments", "/charges", "/balance_changes"):
             ledger = sample(agreement_id=self.agreement_id, subscription_id=self.subscription_id, component=1001).ledger
-            ledger.payments[0] = ledger.payments[0].model_copy(update={"payment_id": self.payment_id})
+            ledger.payments[0] = ledger.payments[0].model_copy(
+                update={"payment_id": self.payment_id, "currency_symbol": self.payment_currency}
+            )
             ledger.prepayments[0] = ledger.prepayments[0].model_copy(update={"payment_id": self.payment_id})
             ledger.charges[0] = ledger.charges[0].model_copy(
                 update={
@@ -213,7 +228,26 @@ class CheckoutTransport(PurchaseTransport):
             )
             ledger.movements[0] = ledger.movements[0].model_copy(update={"record_id": self.payment_id})
             ledger.movements[1] = ledger.movements[1].model_copy(update={"record_id": self.charge_id})
-            if self.funding == "pending":
+            if self.funding == "empty":
+                ledger = replace(ledger, payments=[], prepayments=[], charges=[], movements=[])
+            elif self.funding in {"short", "returned"}:
+                returned = self.funding == "returned"
+                amount = self.returned_amount if returned else Decimal(9)
+                payment = ledger.payments[0].model_copy(
+                    update={
+                        "amount": amount,
+                        "status": 7 if returned else 0,
+                        "cancel_date": "2026-12-04 11:00:00" if returned else None,
+                    }
+                )
+                ledger = replace(
+                    ledger,
+                    payments=[payment],
+                    charges=[],
+                    prepayments=[ledger.prepayments[0].model_copy(update={"amount": amount})],
+                    movements=[] if returned else [ledger.movements[0].model_copy(update={"amount": amount})],
+                )
+            elif self.funding == "pending":
                 pending = ledger.prepayments[0].model_copy(update={"status": 0, "payment_id": None})
                 ledger = replace(ledger, payments=[], prepayments=[pending], charges=[], movements=[])
             elif self.funding == "credited" or not self.charge_visible:
@@ -263,6 +297,16 @@ class SharedCheckout:
         "price_before_widget",
         "unsellable_before_widget",
         "disabled_metric",
+        "short",
+        "foreign_currency_payment",
+        "returned",
+        "closed_returned",
+        "refund_before_assignment",
+        "refund_at_create_deadline",
+        "refund_during_deadline_escalation",
+        "deadline_after_payment_review",
+        "lost_bind_lease",
+        "late_blank_deadline_during_bind",
         "price_before_assignment",
         "price_unsupported",
         "scope",
@@ -274,6 +318,7 @@ class SharedCheckout:
         "cancel_after_dispatch",
         "uncertain_assignment",
         "cancel_subscription_before_dispatch",
+        "refund_after_unsent_create",
         "cancel_subscription_during_claim",
         "missing_at_deadline",
         "retained_account",
@@ -435,6 +480,130 @@ async def test_one_time_provisioning_recovers_or_parks(
         )
         if scenario == "retained_account":
             assert purchase.account_id == config.lbx_legacy_credential_scope != config.lbx_external_billing_account_id
+
+        def closed_checkout_request(reviewed: Purchase) -> ResolutionRequest:
+            evidence = inspect_evidence(factory, config, reviewed.user_id, reviewed.id)
+            if scenario in {"refund_during_deadline_escalation", "deadline_after_payment_review"}:
+                assert {case["reason"] for case in evidence["reviews"] if case["state"] == "open"} == {
+                    "one_time_payment_review",
+                    "external_create_outcome_unknown:subscription",
+                }
+                evidence["reviews"] = [
+                    case for case in evidence["reviews"] if case["reason"] == "one_time_payment_review"
+                ]
+            return ResolutionRequest.model_validate(
+                resolution_request(reviewed, evidence, bind=True).model_dump()
+                | {"resolution": "release-closed-agreement"}
+            )
+
+        async def assert_mismatched_refund_held(reviewed: Purchase) -> None:
+            assert reviewed.reason == "one_time_payment_review"
+            transport.agreements[0]["close_date"] = DAY.isoformat()
+            with pytest.raises(BillingRefused, match="billing_review_proof_incomplete"):
+                await resolve_review(
+                    sources,
+                    config,
+                    factory=factory,
+                    request=closed_checkout_request(reviewed),
+                    principal="os-euid:29001",
+                )
+            assert service.read_purchase(factory, reviewed.user_id, reviewed.id).held
+
+        async def release_confirmed(reviewed: Purchase) -> None:
+            request = closed_checkout_request(reviewed)
+
+            async def resolve() -> dict:
+                return await resolve_review(
+                    sources, config, factory=factory, request=request, principal="os-euid:29001"
+                )
+
+            if scenario != "closed_returned":
+                with pytest.raises(BillingRefused, match="billing_review_proof_incomplete"):
+                    await resolve()
+                transport.agreements[0]["close_date"] = DAY.isoformat()
+            if transport.funding != "returned":
+                with pytest.raises(BillingRefused, match="billing_review_proof_incomplete"):
+                    await resolve()
+            assert service.read_purchase(factory, reviewed.user_id, reviewed.id).held
+            if reviewed.reason == "one_time_payment_review" or scenario == "refund_at_create_deadline":
+                transport.funding = "empty"  # A missing historical payment does not prove its return.
+                with pytest.raises(BillingRefused, match="billing_review_proof_incomplete"):
+                    await resolve()
+                transport.funding = "returned"
+                transport.returned_amount = Decimal(1)
+                with pytest.raises(BillingRefused, match="billing_review_proof_incomplete"):
+                    await resolve()
+                assert service.read_purchase(factory, reviewed.user_id, reviewed.id).held
+                transport.returned_amount = Decimal(9) if scenario == "short" else AMOUNT
+                with monkeypatch.context() as different_payment:
+                    different_payment.setattr(transport, "payment_id", transport.payment_id + 1)
+                    with pytest.raises(BillingRefused, match="billing_review_proof_incomplete"):
+                        await resolve()
+                if transport.subscriptions:
+                    with monkeypatch.context() as wrong_terms:
+                        wrong_terms.setitem(transport.subscriptions[0], "period_id", 902)
+                        with pytest.raises(BillingRefused):
+                            await resolve()
+                    client = sources.require_lbx()
+                    discover = client.discover_subscriptions
+
+                    async def missing_from_customer(**kwargs: Any) -> list:
+                        return await discover(**kwargs) if kwargs.get("agreement_id") is not None else []
+
+                    with monkeypatch.context() as incomplete:
+                        incomplete.setattr(client, "discover_subscriptions", missing_from_customer)
+                        with pytest.raises(BillingRefused, match="billing_review_proof_incomplete"):
+                            await resolve()
+            else:
+                transport.funding = "empty"
+            assert (await resolve())["outcome"] == "resolved"
+            assert (await resolve())["outcome"] == "already_resolved"
+            released = service.read_purchase(factory, reviewed.user_id, reviewed.id)
+            assert not released.held and released.state == "resolved_no_external_effect"
+            assert released.accepted == reviewed.accepted
+            assert transport.creates("/subscriptions") == int(bool(transport.subscriptions))
+            assert transport.assignment_count == 0
+            if transport.subscriptions:
+                original = next(op for op in released.operations if op.kind == ExternalCreateOperationKind.SUBSCRIPTION)
+                assert original.state == ExternalCreateOperationState.BOUND
+                assert original.bound_id == str(transport.subscription_id)
+            with factory() as db:
+                case = db.get(ManualReviewCase, request.case_id)
+                assert case.resolved_by_principal == "os-euid:29001"
+                assert all(row.case_state == "resolved" for row in db.scalars(select(ManualReviewCase)))
+                proof = case.resolution_document["proof"]
+                assert proof["agreement_id"] == str(transport.agreement_id)
+                expected_returns = (
+                    [{"payment_id": transport.payment_id, "amount": str(transport.returned_amount), "currency": "RUB"}]
+                    if transport.funding == "returned"
+                    else []
+                )
+                assert proof["returned_payments"] == expected_returns
+                assert db.scalars(select(ExternalSubscription)).first() is None
+                assert db.scalars(select(PurchasedAllowance)).first() is None
+            link, offer, documents, terms = await purchases.review_purchase(
+                sources, config, factory=factory, token=TOKEN, product_id="proposal_ai"
+            )
+            fresh = await purchases.confirm_purchase(
+                sources,
+                config,
+                factory=factory,
+                token=TOKEN,
+                key="new-consent",
+                meaning=reviewed_meaning("proposal_ai", link.mapping_revision_id, offer.fingerprint, documents, terms),
+            )
+            assert fresh.id != reviewed.id and fresh.held
+            assert (await resolve())["outcome"] == "already_resolved"
+            assert service.read_purchase(factory, reviewed.user_id, fresh.id).held
+
+        if scenario == "disabled_metric":
+            metric = next(row for row in manifest["usage_metrics"] if row["metric_key"] == "proposal_ai.generations")
+            metric["enabled"] = False
+            resign(manifest)
+            with pytest.raises(BillingRefused, match="purchase_technical_terms_unavailable"):
+                await bootstrap_account(sources, config, factory=factory, token=TOKEN, purchase_id=purchase.id)
+            metric["enabled"] = True
+            resign(manifest)
         if scenario in {"price_before_widget", "unsellable_before_widget"}:
             with monkeypatch.context() as incomplete:
                 incomplete.setitem(transport.offer.bodies, "prices", b"{}")
@@ -456,6 +625,8 @@ async def test_one_time_provisioning_recovers_or_parks(
                 await bootstrap_account(sources, config, factory=factory, token=TOKEN, purchase_id=purchase.id)
             assert transport.creates("/agreements") == 1 and transport.creates("/subscriptions") == 0
             assert transport.assignment_count == 0
+            if scenario == "price_before_widget":
+                await release_confirmed(saved)
             return
         await bootstrap_account(sources, config, factory=factory, token=TOKEN, purchase_id=purchase.id)
         transport.funding = "credited"
@@ -513,6 +684,81 @@ async def test_one_time_provisioning_recovers_or_parks(
                 await tick()
                 assert service.read_purchase(factory, purchase.user_id, purchase.id).state == "linked"
                 assert transport.creates("/subscriptions") == transport.assignment_count == 1
+                return
+            if scenario in {"short", "returned", "closed_returned"}:
+                transport.funding = "returned" if scenario == "closed_returned" else scenario
+                if scenario == "closed_returned":
+                    transport.agreements[0]["close_date"] = DAY.isoformat()
+                await tick()
+                reviewed = service.read_purchase(factory, purchase.user_id, purchase.id)
+                assert reviewed.held and reviewed.state == "manual_review" and not reviewed.one_time_payment_ready
+                assert reviewed.reason == "one_time_payment_review"
+                await release_confirmed(reviewed)
+                return
+            if scenario == "foreign_currency_payment":
+                transport.payment_currency = "USD"
+                await tick()
+                reviewed = service.read_purchase(factory, purchase.user_id, purchase.id)
+                transport.funding, transport.payment_currency = "returned", "RUB"
+                await assert_mismatched_refund_held(reviewed)
+                return
+            if scenario in {
+                "refund_before_assignment",
+                "refund_at_create_deadline",
+                "refund_during_deadline_escalation",
+                "deadline_after_payment_review",
+            }:
+                await tick()
+                assert transport.creates("/subscriptions") == 1 and transport.assignment_count == 0
+                transport.funding = "returned"
+                if scenario == "refund_at_create_deadline":
+                    await expire_create()
+                else:
+                    if scenario == "refund_during_deadline_escalation":
+                        read_ledger = one_time_purchase.read_ledger
+
+                        async def expire_after_read(*args: Any, **kwargs: Any) -> Any:
+                            result = await read_ledger(*args, **kwargs)
+                            await expire_create()
+                            return result
+
+                        with monkeypatch.context() as racing:
+                            racing.setattr(one_time_purchase, "read_ledger", expire_after_read)
+                            await tick()
+                    else:
+                        await tick()
+                    reviewed = service.read_purchase(factory, purchase.user_id, purchase.id)
+                    assert reviewed.reason == "one_time_payment_review" and reviewed.held
+                    if scenario == "deadline_after_payment_review":
+                        await expire_create()
+                    transport.funding = "credited"  # A stale read cannot reauthorize assignment.
+                    await purchases.advance_purchase(
+                        sources, config, factory=factory, token=TOKEN, purchase_id=purchase.id
+                    )
+                    await worker.tick(WorkLane.NORMAL)
+                    assert transport.assignment_count == 0
+                    transport.funding = "returned"
+                reviewed = service.read_purchase(factory, purchase.user_id, purchase.id)
+                await release_confirmed(reviewed)
+                return
+            if scenario == "lost_bind_lease":
+                await tick()
+                await tick()
+                bind = financial.bind_financial
+
+                def transfer_then_bind(*args: Any, **kwargs: Any) -> bool:
+                    with factory() as db:
+                        db.get(BillingWorkItem, op.id).lease_owner = "replacement"
+                        db.commit()
+                    return bind(*args, **kwargs)
+
+                with monkeypatch.context() as racing:
+                    racing.setattr(financial, "bind_financial", transfer_then_bind)
+                    with pytest.raises(BillingRefused, match="billing_work_stale"):
+                        await tick()
+                with factory() as db:
+                    assert db.get(BillingWorkItem, op.id).lease_owner == "replacement"
+                    assert db.scalar(select(ExternalSubscription)) is None
                 return
             if scenario == "retained_account":
                 for _ in range(3):
@@ -713,11 +959,34 @@ async def test_one_time_provisioning_recovers_or_parks(
                     transport.subscriptions[0] = settled
                 if not after_assignment:
                     await tick()
+                if scenario == "late_blank_deadline_during_bind":
+                    bind = financial.bind_financial
+
+                    def expire_then_bind(*args: Any, **kwargs: Any) -> bool:
+                        with factory() as db:
+                            db.get(BillingWorkItem, op.id).active_recovery_deadline_at = datetime.now(UTC) - timedelta(
+                                seconds=1
+                            )
+                            db.commit()
+                        return bind(*args, **kwargs)
+
+                    with monkeypatch.context() as racing:
+                        racing.setattr(financial, "bind_financial", expire_then_bind)
+                        await tick()
+                    with factory() as db:
+                        assert db.get(BillingWorkItem, op.id).work_state == BillingWorkState.PAUSED
+                        assert db.scalar(select(ExternalSubscription)) is None
+                        assert db.scalars(select(ManualReviewCase)).one().case_state == "open"
+                    return
                 await tick()
                 assert transport.creates("/subscriptions") == transport.assignment_count == 1
                 assert service.read_purchase(factory, purchase.user_id, purchase.id).state == "linked"
                 return
-            if scenario in {"cancel_subscription_before_dispatch", "cancel_subscription_during_claim"}:
+            if scenario in {
+                "cancel_subscription_before_dispatch",
+                "cancel_subscription_during_claim",
+                "refund_after_unsent_create",
+            }:
                 run = PreflightBudget.run
                 db = worker.db
 
@@ -752,7 +1021,7 @@ async def test_one_time_provisioning_recovers_or_parks(
                     return result
 
                 with monkeypatch.context() as interrupted:
-                    if scenario == "cancel_subscription_before_dispatch":
+                    if scenario != "cancel_subscription_during_claim":
                         interrupted.setattr(PreflightBudget, "run", cancel_before_send)
                         with pytest.raises(asyncio.CancelledError) as cancelled:
                             await tick()
@@ -766,6 +1035,12 @@ async def test_one_time_provisioning_recovers_or_parks(
                     ExternalCreateOperationState.PROVEN_NOT_SENT
                 )
                 assert transport.creates("/subscriptions") == 0
+                if scenario == "refund_after_unsent_create":
+                    transport.returned_amount, transport.funding = Decimal(1), "returned"
+                    await tick()
+                    reviewed = service.read_purchase(factory, purchase.user_id, purchase.id)
+                    await assert_mismatched_refund_held(reviewed)
+                    return
                 for _ in range(3):
                     await tick()
                 assert transport.creates("/subscriptions") == transport.assignment_count == 1
@@ -989,6 +1264,15 @@ async def test_one_time_provisioning_recovers_or_parks(
             await tick()
             assert transport.assignment_count == 0
             assert transport.creates("/subscriptions") == int(not before_create)
+            if scenario == "price_before_assignment":
+                bind_request = resolution_request(
+                    current, inspect_evidence(factory, config, current.user_id, current.id), bind=True
+                )
+                release = ResolutionRequest.model_validate(
+                    bind_request.model_dump() | {"resolution": "release-closed-agreement"}
+                )
+                with pytest.raises(BillingRefused, match="purchase_history_unproven"):
+                    await resolve_review(sources, config, factory=factory, request=release, principal="os-euid:29001")
 
 
 @pytest.mark.parametrize(
@@ -1003,6 +1287,7 @@ async def test_one_time_provisioning_recovers_or_parks(
         "inventory_refund_races_binding_review",
         "operator_refund_races_repeated_review",
         "widget_agreement_conflict",
+        "ended_without_charge_history",
     ],
 )
 async def test_widget_purchase_recovers_once_and_refund_survives_stale_read(
@@ -1491,6 +1776,8 @@ async def test_widget_purchase_recovers_once_and_refund_survives_stale_read(
             assert conflict.state == "manual_review" and conflict.held
             return
         await bootstrap_account(sources, config, factory=factory, token=TOKEN, purchase_id=second_purchase.id)
+        if scenario == "ended_without_charge_history":
+            transport.charge_visible = False
         summary.funding = "credited"
         for _ in range(3):
             await process(BillingWorkKind.ONE_TIME_PURCHASE)
@@ -1506,6 +1793,10 @@ async def test_widget_purchase_recovers_once_and_refund_survives_stale_read(
             13,
         )
         assert summary_allowance.allowance_id != allowance.allowance_id
+
+        if scenario == "ended_without_charge_history":
+            assert summary.creates("/subscriptions") == summary.assignment_count == 1
+            return
 
         backend = UsageBackend(factory)
         foreign_identity = False

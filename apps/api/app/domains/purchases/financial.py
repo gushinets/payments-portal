@@ -18,6 +18,7 @@ from app.domains.identity.services.auth import as_utc
 from app.domains.purchases.contracts import (
     PREPARATION_INCIDENT,
     RECOVERY_WINDOW,
+    CheckoutPayment,
     FinancialOperation,
     FinancialRequestDocument,
     FinancialFailureFacts,
@@ -34,7 +35,7 @@ from app.domains.purchases.financial_points import (
     record_receipt as record_receipt,
 )
 from app.domains.billing.purchase_resolution_audit import require_available_object
-from app.domains.purchases.preparation import record_first_binding, record_preparation_incident, require_one_time_claim, verify_binding_proof
+from app.domains.purchases.preparation import record_first_binding, record_preparation_incident, require_one_time_claim, verify_binding_proof, verify_financial_worker, verify_automatic_bind
 from app.domains.purchases.service import _locked, _operation, _verify_original_consent, read_point_history
 from app.infrastructure.queries import purchases as queries
 from app.infrastructure.queries.billing_customers import customer_operation, open_customer_reviews, recovery_work
@@ -44,6 +45,7 @@ from app.domains.billing.operator_cases import unknown_outcome_reason
 from app.domains.billing.operator_contracts import OriginalOperationProof, ReviewResolution
 from app.models import (
     BillingWorkItem,
+    BillingWorkState,
     ExternalCreateOperation,
     ExternalCreateOperationKind as Kind,
     ExternalCreateOperationState as State,
@@ -79,6 +81,7 @@ def claim_financial(
     token: str | None = None,
     inventory: "InventoryResult | None" = None,
     one_time_claim: WorkClaim | None = None,
+    funding: CheckoutPayment | None = None,
 ) -> FinancialOperation:
     with factory() as db:
         if token is not None and authenticate(db, configuration, token).id != purchase.user_id:
@@ -136,6 +139,11 @@ def claim_financial(
                 "request": request_document,
                 "purchase_intent_id": str(purchase.id),
                 "accepted_fingerprint": purchase.accepted.offer.fingerprint,
+            }
+        if funding is not None:
+            operation.recovery_hint_document = {
+                **operation.recovery_hint_document,
+                "funding": funding.model_dump(mode="json"),
             }
         if work is None:
             work = BillingWorkItem(
@@ -222,7 +230,14 @@ def claim_subscription_repeat(
         return result
 
 
-def _review(db: Session, row: PurchaseIntent, operation: ExternalCreateOperation, reason: str) -> None:
+def _review(
+    db: Session,
+    row: PurchaseIntent,
+    operation: ExternalCreateOperation,
+    reason: str,
+    *,
+    payments: tuple[CheckoutPayment, ...] = (),
+) -> None:
     if not any(case.reason_code == reason for case in open_customer_reviews(db, operation.create_operation_id)):
         db.add(
             ManualReviewCase(
@@ -234,6 +249,7 @@ def _review(db: Session, row: PurchaseIntent, operation: ExternalCreateOperation
                     "purchase_intent_id": str(row.purchase_intent_id),
                     "create_operation_id": str(operation.create_operation_id),
                     "operation_state_at_conflict": operation.operation_state.value,
+                    **({"payments": [payment.model_dump(mode="json") for payment in payments]} if payments else {}),
                     "send_fence_at_conflict": str(operation.send_fence) if operation.send_fence else None,
                 },
                 case_state="open",
@@ -308,11 +324,9 @@ def financial_pending(
 
         reduce_paid_access(db, row.user_id)
         if work_claim is not None:
-            from app.domains.billing.work import verify_operation_claim
-
             # The final lease check reloads this row with populate_existing.
             db.flush()
-            verify_operation_claim(db, work_claim, expected.id)
+            verify_financial_worker(db, row, purchase, expected, work_claim)
         db.commit()
 
 
@@ -401,13 +415,7 @@ def _bind_financial(
         require_clear_late_scope(db, row)
         require_available_object(db, row.external_billing_account_id, op.operation_kind, str(provider_id))
         if work_claim is not None:
-            from app.domains.billing.background_recovery import pause_expired_recovery
-            from app.domains.billing.work import verify_operation_claim
-
-            verify_operation_claim(db, work_claim, expected.id)
-            if pause_expired_recovery(db, op, row.external_billing_account_id):
-                db.commit()
-                raise PurchaseRefused("billing_work_stale", 409)
+            verify_automatic_bind(db, row, purchase, expected, op, work_claim)
         existing = queries.linked_subscription(db, purchase.id)
         if existing is not None:
             raise PurchaseRefused("purchase_review_required", 409)
@@ -433,13 +441,13 @@ def _bind_financial(
         op.bound_external_object_id = str(provider_id)
         op.operation_state = State.BOUND
         op.resolved_at = now
-        if work and (work_claim is not None or work.work_state != "running"):
-            if work_claim is not None:
+        if work is not None:
+            if work_claim is not None and work_claim.id == work.work_item_id:
                 from app.domains.billing.work import finish
 
                 finish(db, work, work_claim, due=None)
-            else:
-                work.work_state = "done"
+            elif work.work_state != BillingWorkState.RUNNING:
+                work.work_state = BillingWorkState.DONE
         for case in open_customer_reviews(db, op.create_operation_id):
             if case.reason_code == unknown_outcome_reason(op.operation_kind):
                 case.case_state = "resolved"
