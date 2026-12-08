@@ -3,6 +3,7 @@
 from collections.abc import Awaitable, Callable
 from datetime import timedelta
 from threading import Event
+from time import monotonic
 from typing import Any
 from uuid import uuid4
 
@@ -478,12 +479,17 @@ async def test_exact_recheck_at_ordinary_inventory_limit(
     assert not cases_for(factory, original)
 
 
-@pytest.mark.parametrize("slow_first", [True, False])
+@pytest.mark.parametrize(
+    ("slow_first", "protected_cleanup"),
+    [(True, False), (False, False), (True, True)],
+    ids=["timeout-first", "timeout-last", "cleanup-outlives-first-product"],
+)
 async def test_one_worker_slot_preserves_another_products_historical_read_and_first_grant(
     background_scenario: tuple,
     postgres_session_factory: sessionmaker[Session],
     monkeypatch: pytest.MonkeyPatch,
     slow_first: bool,
+    protected_cleanup: bool,
 ) -> None:
     factory = postgres_session_factory
     transport, sources, _ = background_scenario
@@ -499,15 +505,26 @@ async def test_one_worker_slot_preserves_another_products_historical_read_and_fi
     discover, get = client.discover_subscriptions, client.get_subscription
     old_other = transport.subscriptions[0]["subscription_id"]
     reads = []
+    customer_lists = 0
 
     async def listing(**kwargs: Any) -> tuple[Subscription, ...]:
-        return tuple(sorted(await discover(**kwargs), key=lambda row: (row.subscription_id == old) != slow_first))
+        nonlocal customer_lists
+        rows = await discover(**kwargs)
+        if kwargs.get("agreement_id") is None:
+            customer_lists += 1
+        return tuple(sorted(rows, key=lambda row: (row.subscription_id == old) != slow_first))
 
     async def point(*, subscription_id: int, budget: PreflightBudget) -> Subscription:
         reads.append(subscription_id)
         if subscription_id == old:
-            await budget.run(anyio.sleep_forever)
-            raise AssertionError("The worker must cancel the stalled source")
+
+            async def slow_close() -> None:
+                with budget.protect_source_cleanup():
+                    # Keep the slot into the next product's slice, then release it within the parent budget.
+                    await anyio.sleep(max(0.0, budget.deadline - monotonic()) + 0.15)
+
+            await budget.run(slow_close if protected_cleanup else anyio.sleep_forever)
+            raise AssertionError("The historical GET must time out")
         return await get(subscription_id=subscription_id, budget=budget)
 
     monkeypatch.setattr(client, "discover_subscriptions", listing)
@@ -515,9 +532,10 @@ async def test_one_worker_slot_preserves_another_products_historical_read_and_fi
     claim = claim_inventory(Scenario(factory, config, transport, sources, uuid4()))
     transport.requests.clear()
     await run_claim(factory, sources, config, claim, timeout=3)
-    assert old in reads and old_other in reads
+    assert customer_lists == 2 and old in reads
     assert (transport.creates("/agreements"), transport.creates("/subscriptions")) == (0, 0)
     assert {g["product_id"] for g in effective(factory)[1]["grants"]} == {"proposal_ai"}
+    assert old_other in reads
 
 
 async def test_ended_get_in_flight_does_not_cover_a_newer_list(

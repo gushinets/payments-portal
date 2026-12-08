@@ -430,7 +430,7 @@ def _bind_financial(
         ):
             raise PurchaseRefused("purchase_review_required", 409)
         if work is not None:
-            # A verified different ID can finish after this exact first bind.
+            # A verified point can arrive after this first bind from the same send fence.
             work.payload_document = {**work.payload_document, BOUND_FROM_SEND_FENCE: str(op.send_fence)}
         op.send_fence = uuid4()
         op.bound_external_object_id = str(provider_id)

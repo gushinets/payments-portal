@@ -129,6 +129,15 @@ class PreflightBudget:
         self.check()
         return max(0.0, self.work_deadline - time.monotonic())
 
+    async def wait_for_idle(self) -> None:
+        """Wait for the counted source to finish within the current work budget."""
+        remaining = self.remaining_seconds()
+        if self._tasks:
+            _, pending = await asyncio.wait(self._tasks, timeout=remaining)
+            if pending:
+                raise PreflightDeadlineExceeded()
+        self.check()
+
     def check(self) -> None:
         if time.monotonic() >= self.work_deadline:
             raise PreflightDeadlineExceeded()

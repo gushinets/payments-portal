@@ -193,15 +193,14 @@ def retain_original_point(
             or point.kind != expected.kind
         ):
             raise PurchaseRefused("purchase_pending", 409)
-        bound_during_read = expected.bound_id is None and op.bound_external_object_id is not None
-        if bound_during_read and point.provider_object_id == op.bound_external_object_id:
-            return False  # A matching ID can use the ordinary bound reconciliation path.
+        bound_id = op.bound_external_object_id
+        bound_during_read = expected.bound_id is None and bound_id is not None
         if (
             op.request_correlation_key != expected.key
             or bound_during_read
             and (op.operation_state != State.BOUND or expected.fence is None)
             or not bound_during_read
-            and (op.send_fence != expected.fence or op.bound_external_object_id != expected.bound_id)
+            and (op.send_fence != expected.fence or bound_id != expected.bound_id)
         ):
             raise PurchaseRefused("purchase_pending", 409)
         lock_original_customer(db, row, purchase, customer)
@@ -253,7 +252,7 @@ def retain_original_point(
         db.commit()
         if receipt_conflict and not bound_during_read:
             raise PurchaseRefused("purchase_pending", 409)
-        return bound_during_read or points.conflict is not None
+        return (bound_during_read and point.provider_object_id != bound_id) or points.conflict is not None
 
 
 def retain_locked_point(

@@ -50,6 +50,7 @@ from app.domains.purchases.contracts import PreparationIncident, Purchase, Purch
 from app.infrastructure.preflight import PreflightBudget, PreflightDeadlineExceeded
 from app.infrastructure.queries import billing_background, billing_work
 from app.http.dependencies import get_session_factory
+from app.integrations.lbx.dto import LbxRead, LbxTariff
 from app.integrations.lbx.errors import LbxCreateNotSent, LbxUnavailable
 from app.integrations.lbx.financial import Agreement, NewAgreement, NewSubscription, Subscription
 from app.jobs.billing import BillingWorker
@@ -349,6 +350,63 @@ async def test_concurrent_binding_preserves_different_live_point_and_blocks_reso
     assert history is not None and history.conflict is not None
     assert {history.latest.provider_object_id, history.conflict.provider_object_id} == {str(live_id), str(receipt_id)}
     assert service.read_purchase(factory, purchase.user_id, purchase.id).held
+
+
+async def test_concurrent_same_id_binding_preserves_live_point_after_tariff_failure(
+    background_scenario: tuple,
+    postgres_session_factory: sessionmaker[Session],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    transport, sources, purchase = background_scenario
+    factory, config = postgres_session_factory, step1_settings()
+    purchase = synthetic_prepare(factory, transport, purchase, uncertain=True)
+    operation = purchase.operations[1]
+    assert operation.state == State.POSSIBLE_SEND
+    (row,) = transport.subscriptions
+    provider_id = str(row["subscription_id"])
+    client = sources.require_lbx()
+    get_subscription, get_tariff = client.get_subscription, client.get_tariff
+    recovering = False
+    live_read_at = None
+    tariff_failed = False
+
+    async def read_after_concurrent_binding(*, subscription_id: int, budget: PreflightBudget) -> Subscription:
+        nonlocal recovering, live_read_at
+        if recovering:
+            return await get_subscription(subscription_id=subscription_id, budget=budget)
+        recovering = True
+        row.update(state=3, current_blocking=0)
+        winner = await recover_financial(
+            sources, config, factory=factory, user_id=purchase.user_id, purchase_id=purchase.id
+        )
+        assert winner.operations[1].bound_id == provider_id
+        assert winner.operations[1].fence != operation.fence
+        assert winner.operations[1].point_history is None
+        row.update(state=2, current_blocking=0)
+        point = await get_subscription(subscription_id=subscription_id, budget=budget)
+        live_read_at = read_source_time(factory)
+        return point
+
+    async def tariff_after_live_point(*, tariff_id: int, budget: PreflightBudget) -> LbxRead[LbxTariff]:
+        nonlocal tariff_failed
+        if live_read_at is not None:
+            tariff_failed = True
+            raise LbxUnavailable()
+        return await get_tariff(tariff_id=tariff_id, budget=budget)
+
+    monkeypatch.setattr(client, "get_subscription", read_after_concurrent_binding)
+    monkeypatch.setattr(client, "get_tariff", tariff_after_live_point)
+    transport.requests.clear()
+    saved = await recover_financial(sources, config, factory=factory, user_id=purchase.user_id, purchase_id=purchase.id)
+
+    assert tariff_failed and live_read_at is not None
+    assert all(request.method == "GET" for request in transport.requests)
+    bound = saved.operations[1]
+    assert saved.held and bound.bound_id == provider_id
+    assert bound.point_history is not None and bound.point_history.conflict is None
+    point = bound.point_history.latest
+    assert (point.provider_object_id, point.fact) == (provider_id, FinancialPointFact.SUBSCRIPTION_NON_ENDED)
+    assert point.point_read_at >= live_read_at
 
 
 @pytest.mark.parametrize(

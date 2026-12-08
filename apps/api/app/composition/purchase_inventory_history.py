@@ -431,7 +431,7 @@ async def _retain_historical_reads(
     unproven = []
     for candidate in candidates:
         try:
-            budget.check()
+            await budget.wait_for_idle()
             point = await _retain_listed_late_subscription(
                 client,
                 factory,
