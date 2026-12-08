@@ -302,9 +302,9 @@ unique intent/kind identity and a unique permanent account/kind/provider-object
 binding. Their account/customer composite FK prevents
 cross-connection ownership. Financial evidence guards prevent deletion, identity
 changes, deadline/request replacement and resetting a possibly sent operation to
-pending. A completed typed no-send result may persist `proven_not_sent`; a later
-explicit advance claims the same immutable request/key/history with a fresh fence
-and reused work item. Its new send has an independent two-hour active recovery
+pending. A completed typed no-send result may persist `proven_not_sent`. A later
+send claims the same immutable request/key/history with a fresh fence and reuses
+the work item. Its new send has an independent two-hour active recovery
 deadline on that work item; the original operation deadline stays immutable.
 UNKNOWN, an empty search or deadline expiry cannot establish `proven_not_sent`.
 Customer retry rules remain separate.
@@ -317,6 +317,11 @@ two fresh, complete empty searches and the required admission checks. The claim
 transaction consumes `interrupted_send` and sets a new fence before dispatch.
 The operation ID, request and active deadline stay unchanged. Recovery
 of an uncertain agreement and explicit buyer or operator recovery remain GET-only.
+
+The separate
+[`one_time_purchase` job](../engineering/billing-background-operations.md#one-time-package-checkout-on-lbx-043)
+can claim a pending or proven-unsent subscription CREATE after verifying funding
+and admission. The first service assignment has a separate reservation.
 
 `billing_purchase_scope_holds` has `(user_id, product_id)` as its primary key,
 a unique intent and a composite FK to its exact purchase scope. A linked unpaid
