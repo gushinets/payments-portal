@@ -17,7 +17,7 @@ from app.composition.purchases import recover_financial
 from app.composition.sources import SourceResources, source_resources
 from app.domains.billing import background_recovery as recovery, customers
 from app.domains.billing.work_contracts import RecoveryEscalation, WorkLane
-from app.domains.purchases import financial, service
+from app.domains.purchases import financial, preparation, service
 from app.domains.purchases.contracts import Purchase
 from app.infrastructure.queries import billing_reconciliation
 from app.integrations.lbx.financial import NewAgreement
@@ -96,6 +96,7 @@ async def test_automatic_binding_checks_deadline_at_apply(
     # deadline must leave the queue lease valid and the proof otherwise current.
     monkeypatch.setattr(billing_reconciliation, "database_now", lambda db: now)
     monkeypatch.setattr(financial, "database_now", lambda db: now)
+    monkeypatch.setattr(preparation, "database_now", lambda db: now)
     entered, release = asyncio.Event(), asyncio.Event()
     point_method = {Kind.CUSTOMER: "get_user", Kind.AGREEMENT: "get_agreement", Kind.SUBSCRIPTION: "get_subscription"}[
         kind
@@ -193,6 +194,7 @@ async def test_deadline_pause_between_claim_and_subject_is_acknowledged(
     now = window - timedelta(seconds=1)
     monkeypatch.setattr(billing_reconciliation, "database_now", lambda db: now)
     monkeypatch.setattr(financial, "database_now", lambda db: now)
+    monkeypatch.setattr(preparation, "database_now", lambda db: now)
     monkeypatch.setattr(billing_background, "report_billing_recovery_exhausted", lambda notice: True)
     worker = BillingWorker(configuration, factory, sources.require_lbx())
     entered, release = asyncio.Event(), asyncio.Event()
