@@ -48,6 +48,9 @@ class ProductLinkRequest(ImmutableInput):
         default=OfferKind.PERIODIC, strict=False, exclude_if=lambda value: value == OfferKind.PERIODIC
     )
 
+    # Omitted in historical selections and their digests.
+    product_name: Nonempty | None = Field(default=None, exclude_if=lambda value: value is None)
+
     @property
     def billing_offer_id(self) -> str:
         prefix = "selected-one-time-offer:v1:" if self.offer_kind == OfferKind.ONE_TIME else "selected-offer:v1:"

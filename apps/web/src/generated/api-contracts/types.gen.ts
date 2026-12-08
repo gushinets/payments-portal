@@ -524,6 +524,10 @@ export type CatalogOneTimePackage = {
      */
     amount: string;
     /**
+     * Product Name
+     */
+    product_name: string;
+    /**
      * Quantity
      */
     quantity: number;
@@ -1149,6 +1153,10 @@ export type PurchaseTermsResponse = {
      * Prepaid
      */
     prepaid: boolean;
+    /**
+     * Product Name
+     */
+    product_name?: string | null;
     /**
      * Recurring Amount
      */

@@ -55,6 +55,7 @@ class CatalogPeriod(BaseModel):
 
 
 class CatalogOneTimePackage(BaseModel):
+    product_name: str
     amount: ExactAmount
     quantity: int = Field(strict=True, gt=0)
     unit: str
@@ -125,6 +126,7 @@ def present_product(product: ProductPreview) -> CatalogProductResponse:
             prepaid=offer.prepaid,
             full_funding_required=offer.full_funding_required,
             one_time=CatalogOneTimePackage(
+                product_name=product.link.document.selection.product_name,
                 amount=format(offer.one_time_amount, f".{money.decimal_places}f"),
                 quantity=technical.quantity,
                 unit=technical.unit,
