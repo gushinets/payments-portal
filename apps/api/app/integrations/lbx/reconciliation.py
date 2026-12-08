@@ -206,10 +206,9 @@ def normalize_subscription(
             reasons.append("agreement_closed")
         elif not agreement_calendar_complete and financial != Financial.BLOCKED:
             lifecycle, financial = None, None
+    source_lifecycle = lifecycle
     if accepted.offer.one_time_amount is not None:
-        # A subscription lifecycle alone cannot verify funding of this offer.
-        # A plain end or balance block needs the original ledger to distinguish
-        # a valid one-time package from missing proof and an actual refund.
+        # Inventory uses the observed lifecycle. Paid access after an ordinary end needs the ledger.
         if not closed and subscription and subscription.current_blocking in {0, 1}:
             if lifecycle == Lifecycle.ENDED:
                 lifecycle, financial = None, None
@@ -247,6 +246,7 @@ def normalize_subscription(
         if accepted.offer.one_time_amount is None
         else None,
         existing_allowance_only=use is CalendarUse.EXISTING_ALLOWANCE_ONLY,
+        source_lifecycle=source_lifecycle if lifecycle != source_lifecycle else None,
     )
 
 

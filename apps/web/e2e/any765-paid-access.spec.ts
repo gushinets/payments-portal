@@ -1,12 +1,13 @@
 import AxeBuilder from "@axe-core/playwright";
 import { expect, test, type Page } from "@playwright/test";
 import ru from "../src/messages/ru.json";
-import { paidState } from "../tests/fixtures/paid-access";
+import { emptyPaidState, paidState } from "../tests/fixtures/paid-access";
 import { purchaseUser, savedPurchase, widgetResponse } from "../tests/fixtures/purchase";
 
 async function syntheticPaidCabinet(page: Page) {
   const state = {
     paid: paidState(), deadlinePending: false, reads: 0, usageReads: 0, sourceRequests: 0,
+    firstPurchase: { ...savedPurchase },
     bootstraps: [] as unknown[], widgetScripts: 0,
   };
   await page.addInitScript(() => localStorage.setItem("anytoolai_session_token_v1", "synthetic-paid-session"));
@@ -14,7 +15,7 @@ async function syntheticPaidCabinet(page: Page) {
     const path = new URL(route.request().url()).pathname;
     if (path === "/api/auth/session") return route.fulfill({ json: { authenticated: true, user: purchaseUser } });
     if (path === "/api/purchase-intents") return route.fulfill({ json: {
-      purchases: [savedPurchase, { ...savedPurchase, purchase_intent_id: "55555555-5555-4555-8555-555555555555", product_id: "brief_decoder" }].map((item) => ({ ...item, created_at: "2026-10-27T12:00:00Z" })), next_cursor: null
+      purchases: [state.firstPurchase, { ...savedPurchase, purchase_intent_id: "55555555-5555-4555-8555-555555555555", product_id: "brief_decoder" }].map((item) => ({ ...item, created_at: "2026-10-27T12:00:00Z" })), next_cursor: null
     } });
     if (path === "/api/paid-access") {
       state.reads += 1;
@@ -37,6 +38,25 @@ async function syntheticPaidCabinet(page: Page) {
 }
 
 const a = ru.Account.products.paid;
+test("returning to the cabinet removes payment from an unselected settled purchase", async ({ page }) => {
+  const state = await syntheticPaidCabinet(page);
+  state.firstPurchase = { ...savedPurchase, state: "preparing", one_time_payment_ready: true };
+  state.paid = emptyPaidState();
+  await page.goto("/ru/account");
+  const card = page.getByRole("article").filter({ hasText: savedPurchase.product_id });
+  const pay = card.getByRole("button", { name: ru.Billing.pay });
+  await expect(pay).toBeEnabled();
+  await expect(page.getByRole("combobox", { name: ru.Billing.selectedPurchase })).toHaveValue("");
+
+  state.firstPurchase = { ...savedPurchase, one_time_payment_ready: false };
+  state.paid = paidState();
+  await page.evaluate(() => window.dispatchEvent(new Event("focus")));
+  await expect(card.getByText(a.confirmed)).toBeVisible();
+  await expect(pay).toHaveCount(0);
+  await expect(card.getByText(ru.Purchase.oneTimePackage)).toBeVisible();
+  expect(state.bootstraps).toEqual([]);
+});
+
 test("authenticated cabinet shows committed access independently per product with honest usage and accessible layout", async ({ page }, testInfo) => {
   const pageErrors: string[] = [];
   page.on("pageerror", (error) => pageErrors.push(error.name));

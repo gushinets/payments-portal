@@ -633,6 +633,8 @@ not that payment or positive source proof was established. Exit 1 returns only
   `--case-id`, `--expected-case-digest`, `--reason` and `--reference`. Copy the current
   case ID and `sha256:` digest from `inspect`. Reason/reference are nonempty bounded
   single-line text (500/300 characters); include no secrets or personal data.
+  For a pre-send [one-time checkout](#one-time-package-checkout-on-lbx-043),
+  `release-closed-agreement` verifies the financial outcome before releasing the hold.
 
 Examples; replace placeholders with local IDs and current expectations:
 
@@ -1134,16 +1136,19 @@ configured provider origin. An existing account retained across credential
 rotation can complete its accepted purchase. Before creating the subscription,
 the worker checks the customer's current subscriptions across agreements and
 rechecks the local inventory under the purchase lock. Incomplete inventory
-defers creation. A proven competing subscription on the same tariff opens review.
+defers creation. An owned ordinary end with verified original terms establishes
+the inventory lifecycle even if charge history is unavailable. Paid access for
+that package keeps its existing trust deadline until the ledger is verified.
+A proven competing subscription on the same tariff opens review.
 
 Once the dedicated agreement exists, a changed offer fingerprint or an explicitly
 unsellable offer at Widget opening or funded provisioning parks the purchase for
 manual review. The buyer sees that payment is unavailable. The accepted terms,
 agreement and any funding stay with the original purchase. An incomplete offer
-read leaves the purchase available for retry. Before creating the subscription
-and again before the first service assignment, the worker reads the accepted
-technical owner's manifest. It defers the send while the selected product,
-metric or unit is unavailable. Recovery of an already sent assignment reads
+read leaves the purchase available for retry. Widget admission, subscription
+creation and the first service assignment each verify the pinned capability
+in the accepted technical owner's manifest. Payment or provisioning waits
+while the selected product, metric or unit is unavailable. Recovery of an already sent assignment reads
 the original settlement independently of current sale admission.
 A proven identity or commercial scope conflict also parks
 the purchase. A later matching catalog or subscription read does not authorize
@@ -1151,6 +1156,39 @@ renewed provisioning. Resolve the financial outcome using the original
 agreement and payment in LBX. An agreement or subscription conflict during
 Widget admission affects its purchase only. A proven customer identity conflict
 still follows the customer-wide path.
+
+Before subscription creation, a posted payment for a different amount or currency, multiple
+payments including a posted one, or a return sends the purchase to operator
+review. The same rule applies after creation of the blank subscription while
+the first assignment is still unsent and the ledger has no charges. The worker
+retains the observed payment IDs, amounts and currencies. A later read showing
+the payment as posted cannot restart the assignment. The buyer can check the
+purchase status and contact support with the purchase number.
+
+To release the purchase, settle outstanding funds and pending payments in LBX,
+then close the dedicated agreement with zero balance and credit. Use the
+subscription operation and its fence from `inspect`. Select the payment review
+if present. A pre-send terms review also qualifies, as does the original
+subscription CREATE deadline review when the returned payment and blank
+subscription can be verified.
+
+```bash
+.venv/bin/python scripts/repo.py billing-purchase resolve-review --user-id <portal-user-uuid> --purchase-id <purchase-intent-uuid> --resolution release-closed-agreement --case-id <case-uuid> --expected-case-digest <sha256:digest> --operation-id <subscription-operation-uuid> --expected-operation-fence <send-fence-uuid> --reason 'Closed agreement and payment outcome verified' --reference <support-reference>
+```
+
+The command uses GETs to verify the original customer, agreement, current
+inventory and ledger. An unsent subscription CREATE requires an empty
+subscription list. After a possible CREATE, the command verifies the original
+blank subscription against the saved request and retains its external ID.
+Both paths require an unsent assignment, no charges, movements or saved
+payment methods, and completed returns for every payment. Each return must
+match the retained payment ID, amount and currency, including the funding
+recorded at CREATE. Older reviews containing only payment IDs retain their
+hold because the original amount cannot be verified. Empty payment history
+qualifies only for an unfunded pre-send review. On success the audit records
+the agreement, any blank subscription and the verified returns. The buyer can
+accept the current offer in a new purchase. This release grants no paid access.
+Repeating the same command replays the audited result.
 
 At the original subscription CREATE deadline, automatic discovery pauses if
 Portal has no recorded candidate. The pause survives queue repair and customer
@@ -1165,7 +1203,8 @@ on a paused purchase as ineligible. Live or unproven candidates still defer
 admission. The provisioning job stays paused throughout the inventory check.
 
 After the first assignment under a deadline review, the worker retries reads
-of the original candidate and ledger for up to two hours. An empty list or a
+of the original candidate and ledger for up to two hours. The bind transaction
+checks both the current work lease and the assignment readback deadline. An empty list or a
 point still showing no services preserves the reservation. At expiry the worker
 pauses. Explicit recovery can bind a settled original or reopen readback after
 proving the same blank. During recovery the purchase page and cabinet use

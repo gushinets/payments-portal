@@ -73,6 +73,9 @@ def _pause_recovery(db: Session, op: ExternalCreateOperation, account: str) -> N
             provisioning is not None
             and provisioning.work_kind == BillingWorkKind.ONE_TIME_PURCHASE
             and provisioning.work_state in {BillingWorkState.PENDING, BillingWorkState.RUNNING}
+            # Escalation into review has already rotated the operation fence.
+            # Keep an in-flight read's lease so it can record an observed refund.
+            and not (provisioning.work_state == BillingWorkState.RUNNING and op.operation_state == State.MANUAL_REVIEW)
         ):
             pause_recovery_work(provisioning)
     deadline = work_queries.by_key(db, DEADLINE, f"{account}:{op.create_operation_id}")

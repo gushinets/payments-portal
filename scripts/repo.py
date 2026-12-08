@@ -4216,7 +4216,9 @@ def build_parser() -> argparse.ArgumentParser:
     purchase.add_argument("--user-id", type=uuid.UUID)
     purchase.add_argument("--purchase-id", type=uuid.UUID)
     purchase.add_argument("--recipient-id")
-    purchase.add_argument("--resolution", choices=("restore-original", "bind-original", "select-primary"))
+    purchase.add_argument(
+        "--resolution", choices=("restore-original", "bind-original", "select-primary", "release-closed-agreement")
+    )
     for name in ("case-id", "expected-observation-id", "operation-id", "expected-operation-fence"):
         purchase.add_argument("--" + name, type=uuid.UUID)
     purchase.add_argument("--expected-case-digest")

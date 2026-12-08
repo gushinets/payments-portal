@@ -483,6 +483,8 @@
     "manage": "Gérer l’abonnement",
     "termsChanged": "Les conditions ont changé avant la préparation. Consultez l’offre actuelle et renouvelez votre consentement.",
     "pending": "La préparation reste incertaine. Poursuivez cet achat ; aucun remplacement ne sera créé.",
+    "paymentReview": "Le paiement n’a pas pu être affecté à ce forfait. Communiquez votre numéro d’achat à l’assistance pour faire vérifier le paiement.",
+    "preparedTermsReview": "Les conditions ont changé après la préparation de votre contrat. Avant tout nouvel achat, communiquez le numéro de cet achat à l’assistance.",
     "reviewRequired": "Cet achat nécessite une vérification. Conservez sa référence pour contacter l’assistance.",
     "reference": "Référence de l’achat : {id}",
     "acceptedTerms": "Conditions initialement acceptées",

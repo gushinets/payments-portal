@@ -483,6 +483,8 @@
     "manage": "Abonnement verwalten",
     "termsChanged": "Die Bedingungen haben sich vor der Vorbereitung geändert. Prüfen Sie das aktuelle Angebot und stimmen Sie erneut zu.",
     "pending": "Die Vorbereitung ist ungeklärt. Setzen Sie diesen Kauf fort; es wird kein Ersatzkauf angelegt.",
+    "paymentReview": "Die Zahlung konnte diesem Paket nicht zugeordnet werden. Wenden Sie sich mit Ihrer Kaufnummer an den Support, damit die Zahlung geprüft werden kann.",
+    "preparedTermsReview": "Die Bedingungen haben sich nach der Vorbereitung Ihres Vertrags geändert. Wenden Sie sich vor einem neuen Kauf mit Ihrer Kaufnummer an den Support.",
     "reviewRequired": "Dieser Kauf muss geprüft werden. Bewahren Sie die Referenz für den Support auf.",
     "reference": "Kaufreferenz: {id}",
     "acceptedTerms": "Ursprünglich akzeptierte Bedingungen",

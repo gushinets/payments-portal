@@ -483,6 +483,8 @@
     "manage": "Gestisci abbonamento",
     "termsChanged": "Le condizioni sono cambiate prima della preparazione. Verifica l’offerta attuale e rinnova i consensi.",
     "pending": "La preparazione non è risolta. Continua questo acquisto; non ne verrà creato uno sostitutivo.",
+    "paymentReview": "Non è stato possibile attribuire il pagamento al pacchetto. Comunica il numero di acquisto all’assistenza per far verificare il pagamento.",
+    "preparedTermsReview": "Le condizioni sono cambiate dopo la preparazione del contratto. Prima di effettuare un nuovo acquisto, comunica all’assistenza il numero di questo acquisto.",
     "reviewRequired": "Questo acquisto richiede una verifica. Conserva il riferimento per l’assistenza.",
     "reference": "Riferimento acquisto: {id}",
     "acceptedTerms": "Condizioni accettate inizialmente",

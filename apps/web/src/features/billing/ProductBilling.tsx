@@ -339,7 +339,11 @@ function PurchasePanel({ productId, offerAvailable, user, headingLevel }: { prod
     });
   }
 
-  const resumable = purchase && purchase.scope_held && !linked && !payable;
+  const reviewMessage = oneTime && needsRecovery
+    ? purchase.reason === "one_time_payment_review" ? "paymentReview"
+      : purchase.reason === "purchase_terms_changed_after_preparation" ? "preparedTermsReview" : null
+    : null;
+  const resumable = purchase && purchase.scope_held && !linked && !payable && !reviewMessage;
   return <section className={linked ? "purchase-panel purchase-complete" : "purchase-panel"} aria-label={t("title")}>
     {!linked && <Heading>{t("title")}</Heading>}
     <div role="status">
@@ -390,7 +394,7 @@ function PurchasePanel({ productId, offerAvailable, user, headingLevel }: { prod
       {!linked && <>
         {payable && <Link ref={paymentLink} className="btn-primary" href={`/account?purchase=${encodeURIComponent(purchase.purchase_intent_id)}#billing`}
           onNavigate={() => requestPaymentOpening(purchase.purchase_intent_id, user.user_id)}>{b("pay")}</Link>}
-        {purchase.reason && !payable && !recoveryPending && <p>{t(purchase.reason === "terms_changed" ? "termsChanged" : purchase.reason === "purchase_pending" ? "pending" : "reviewRequired")}</p>}
+        {purchase.reason && !payable && !recoveryPending && <p>{t(reviewMessage ?? (purchase.reason === "terms_changed" ? "termsChanged" : purchase.reason === "purchase_pending" ? "pending" : "reviewRequired"))}</p>}
         <p className="catalog-product-id">{t("reference", { id: purchase.purchase_intent_id })}</p>
       </>}
       <details><summary>{t("acceptedTerms")}</summary><PurchaseTerms review={purchase.accepted} /></details>
@@ -398,7 +402,7 @@ function PurchasePanel({ productId, offerAvailable, user, headingLevel }: { prod
         {resumable && !readRefused && !recoveryPending &&
           <button ref={resumeButton} className="btn-primary" type="button" aria-disabled={working}
             onClick={() => void run((token, id, current) => prepare(token, purchase, id, current), pendingAdvanceFailure)}>{t(needsRecovery ? "recover" : "continue")}</button>}
-        {!payable && <p>{t("awaitingVerification")}</p>}
+        {!payable && !(oneTime && released) && <p>{t("awaitingVerification")}</p>}
       </>}
     </div>}
     {!linked && user.email_verified && <>

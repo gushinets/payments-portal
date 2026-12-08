@@ -28,6 +28,7 @@ from app.domains.legal.acceptance_text import (
 from app.domains.legal.service import create_document_acceptance
 from app.domains.purchases.admission import lock_purchase_link
 from app.domains.purchases.contracts import (
+    ONE_TIME_PAYMENT_REVIEW,
     AcceptedPurchase,
     FinancialOperation,
     MAX_PURCHASE_LEGAL_DOCUMENTS,
@@ -227,6 +228,8 @@ def _snapshot(db: Session, row: PurchaseIntent) -> Purchase:
             if "financial_binding_conflict" in reasons
             else "purchase_terms_changed_after_preparation"
             if "accepted_terms_changed_after_preparation" in reasons
+            else ONE_TIME_PAYMENT_REVIEW
+            if ONE_TIME_PAYMENT_REVIEW in reasons
             else "purchase_outcome_unknown"
             if any(value.startswith("external_create_outcome_unknown:") for value in reasons)
             else "purchase_review_required"

@@ -255,7 +255,7 @@ async def ensure_customer(
 
 
 async def _verify_one_time_widget(
-    client: LbxServerClient,
+    sources: SourceResources,
     configuration: Settings,
     purchase: Purchase,
     customer: CustomerOpen,
@@ -263,19 +263,17 @@ async def _verify_one_time_widget(
     *,
     factory: SessionFactory,
 ) -> None:
-    from app.composition.one_time_purchase import (
-        dedicated_agreement,
-        read_ledger,
-    )
-    from app.composition.purchase_offer import TERMS_CHANGED, verify_live_price
+    from app.composition.one_time_agreement import dedicated_agreement, read_ledger
+    from app.composition.purchase_offer import TERMS_CHANGED, verify_one_time_offer
     from app.composition.purchase_recovery import read_purchase_customer
 
     amount = purchase.accepted.offer.one_time_amount
     if amount is None or not purchase.one_time_payment_ready:
         raise PurchaseRefused("purchase_not_prepared", 409)
+    client = sources.require_lbx()
     await read_purchase_customer(client, customer, budget, factory=factory)
     try:
-        await verify_live_price(client, configuration, purchase, budget)
+        await verify_one_time_offer(sources, configuration, purchase, budget)
         agreement, since = await dedicated_agreement(client, purchase, customer, budget)
         rows = await client.discover_subscriptions(
             user_id=agreement.user_id, agreement_id=agreement.agreement_id, budget=budget
@@ -348,7 +346,7 @@ async def bootstrap_account(
                         customer_ready = True
                         if owned_purchase.one_time_payment_ready:
                             await _verify_one_time_widget(
-                                client, configuration, owned_purchase, current, budget, factory=factory
+                                sources, configuration, owned_purchase, current, budget, factory=factory
                             )
                             payment_purchase = owned_purchase
                         else:

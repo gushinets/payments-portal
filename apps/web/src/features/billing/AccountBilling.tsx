@@ -73,10 +73,10 @@ function Cabinet({ userId, emailVerified, initialPurchaseId }: AccountBillingPro
     applyRefusal(refusal);
     if (refusal.httpStatus === 401 || refusal.httpStatus === 403) closeWidget();
   }, [applyRefusal, closeWidget]);
-  const purchases = useAccountPurchases(canRead, handleRefusal);
-  const { applyStatus } = purchases;
   const paymentWidgetOpen = widget.state.status === WidgetStatus.Open && widget.state.target !== null;
-  const paid = usePaidAccess(canRead, handleRefusal, paymentWidgetOpen);
+  const purchases = useAccountPurchases(canRead, handleRefusal);
+  const paid = usePaidAccess(canRead, handleRefusal, paymentWidgetOpen, purchases.observeAccess);
+  const { applyStatus } = purchases;
   const usage = usePaidUsage(canRead, handleRefusal);
 
   useEffect(() => {
@@ -201,6 +201,7 @@ function Cabinet({ userId, emailVerified, initialPurchaseId }: AccountBillingPro
   ])].filter((id) => !purchases.items.some((item) => item.product_id === id));
 
   function refreshPaid() {
+    purchases.refresh();
     void paid.refresh({ afterCurrent: true });
     void usage.refresh();
   }
@@ -283,7 +284,7 @@ function Cabinet({ userId, emailVerified, initialPurchaseId }: AccountBillingPro
       {purchases.status === "error" && <div className="notice error" role="alert">
         <p>{t("unavailable")}</p>
         {purchases.requestId && <p>{b("requestId", { id: purchases.requestId })}</p>}
-        <button className="btn-secondary" type="button" onClick={() => void purchases.load(purchases.cursor ?? undefined)}>{p("retry")}</button>
+        <button className="btn-secondary" type="button" onClick={purchases.retry}>{p("retry")}</button>
       </div>}
       {purchases.status === "ready" && !purchases.items.length && <p className="card-copy">{t("empty")}</p>}
       <div className="account-products-grid">

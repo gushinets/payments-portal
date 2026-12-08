@@ -84,6 +84,7 @@ export function billingErrorKey(error: unknown): BillingErrorKey {
     case "purchase_not_prepared": return "notPrepared";
     case "purchase_legal_unavailable":
     case "purchase_consent_unproven": return "consent";
+    case "purchase_technical_terms_unavailable":
     case "purchase_offer_unavailable": return "offer";
     case "purchase_billing_not_configured":
     case "lbx_not_configured":

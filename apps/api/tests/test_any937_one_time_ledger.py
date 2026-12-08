@@ -123,3 +123,26 @@ def test_retained_settlement_rejects_invalid_evidence(changes: dict[str, object]
     assert _decode_settlement(document) == settlement
     with pytest.raises(BillingRefused, match="one_time_settlement_history_unproven"):
         _decode_settlement(document | changes)
+
+
+@pytest.mark.parametrize(
+    ("part", "change"),
+    [
+        ("payments", {"status": 0}),
+        ("payments", {"cancel_date": None}),
+        ("payments", {"cancel_date": "2026-12-04 09:00:00"}),
+        ("payments", {"currency_symbol": "USD"}),
+        ("payments", {"agreement_id": 999}),
+        ("prepayments", {"status": 0}),
+        ("prepayments", {"payment_id": 999}),
+        ("prepayments", {"agreement_id": 999}),
+    ],
+)
+def test_release_requires_a_completed_return_for_the_original_payment(part: str, change: dict) -> None:
+    record = sample()
+    payment = record.ledger.payments[0].model_copy(update={"status": 7, "cancel_date": "2026-12-04 11:30:00"})
+    ledger = replace(record.ledger, payments=[payment], charges=[], movements=[])
+    assert ledger.returned_payments(record.agreement, DAY, DAY) == (payment.evidence(),)
+    rows = getattr(ledger, part)
+    changed = replace(ledger, **{part: [rows[0].model_copy(update=change)]})
+    assert changed.returned_payments(record.agreement, DAY, DAY) is None

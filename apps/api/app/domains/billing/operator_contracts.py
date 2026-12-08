@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 from dataclasses import dataclass
-from datetime import datetime
+from datetime import date, datetime
 from typing import TYPE_CHECKING, Literal
 
 if TYPE_CHECKING:
@@ -13,10 +13,13 @@ from uuid import UUID
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 
 from app.domains.billing.contracts import CustomerOpen
-from app.domains.purchases.contracts import Purchase
+from app.domains.purchases.contracts import CheckoutPayment, Purchase
 from app.domains.billing.reconciliation_contracts import SubscriptionProof
 
 RESOLUTION_SCHEMA = "billing-operator-resolution:v1"
+
+
+ResolutionAction = Literal["restore-original", "bind-original", "select-primary", "release-closed-agreement"]
 
 
 class ResolutionRequest(BaseModel):
@@ -25,7 +28,7 @@ class ResolutionRequest(BaseModel):
     user_id: UUID
     purchase_id: UUID
     case_id: UUID
-    resolution: Literal["restore-original", "bind-original", "select-primary"]
+    resolution: ResolutionAction
     expected_case_digest: str = Field(pattern=r"^sha256:[a-f0-9]{64}$")
     expected_observation_id: UUID | None = None
     expected_reconciliation_fence: int | None = Field(default=None, ge=0)
@@ -69,6 +72,15 @@ class ReviewResolution:
     expires_at: datetime
     related_case_digests: tuple[tuple[UUID, str], ...] = ()
     inventory: InventoryResult | None = None
+
+
+@dataclass(frozen=True)
+class ClosedCheckoutProof:
+    agreement_id: str
+    closed_on: date
+    subscription_id: str | None
+    returned_payments: tuple[CheckoutPayment, ...]
+    read_finished_at: datetime
 
 
 @dataclass(frozen=True)

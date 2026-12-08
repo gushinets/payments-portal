@@ -12,7 +12,7 @@ from app.domains.billing.one_time_settlement import confirmed_refund, record_ori
 from app.domains.billing.operator_cases import digest, original_possible_send, unknown_outcome_reason
 from app.domains.billing.operator_contracts import OriginalOperationProof
 from app.domains.billing.reconciliation_contracts import CommercialProof, IdentityProof
-from app.domains.billing.work import enroll_subscription, verify_claim
+from app.domains.billing.work import enroll_subscription, verify_claim, verify_operation_claim
 from app.domains.billing.work_contracts import WorkClaim
 from app.domains.catalog.publication import SessionFactory
 from app.domains.identity.services.auth import as_utc
@@ -182,6 +182,34 @@ def require_one_time_claim(
     job = verify_claim(db, claim)
     _verify_original_consent(db, row, purchase.accepted)
     return job
+
+
+def verify_financial_worker(
+    db: Session, row: PurchaseIntent, purchase: Purchase, expected: FinancialOperation, claim: WorkClaim
+) -> BillingWorkItem:
+    if claim.kind == BillingWorkKind.ONE_TIME_PURCHASE:
+        return require_one_time_claim(db, row, purchase, expected, claim)
+    return verify_operation_claim(db, claim, expected.id)
+
+
+def verify_automatic_bind(
+    db: Session,
+    row: PurchaseIntent,
+    purchase: Purchase,
+    expected: FinancialOperation,
+    operation: ExternalCreateOperation,
+    claim: WorkClaim,
+) -> None:
+    from app.domains.billing.background_recovery import pause_expired_recovery
+
+    job = verify_financial_worker(db, row, purchase, expected, claim)
+    if job.work_kind == BillingWorkKind.ONE_TIME_PURCHASE:
+        deadline = job.active_recovery_deadline_at
+        if deadline is not None and as_utc(deadline) <= as_utc(database_now(db)):
+            raise PurchaseRefused("one_time_readback_expired", 409)
+    elif pause_expired_recovery(db, operation, row.external_billing_account_id):
+        db.commit()
+        raise PurchaseRefused("billing_work_stale", 409)
 
 
 def one_time_deadline_review(db: Session, operation_id: UUID, operation_ids: tuple[UUID, ...]) -> UUID | None:

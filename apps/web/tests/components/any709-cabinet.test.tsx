@@ -7,6 +7,7 @@ import type { AccountPurchaseResponse } from "@/generated/api-contracts/types.ge
 import ru from "@/messages/ru.json";
 import pt from "@/messages/pt.json";
 import { sessionChangedEvent, sessionStorageKey } from "@/shared/api/auth";
+import { emptyPaidState, paidState } from "../fixtures/paid-access";
 import { purchaseUser, savedPurchase, widgetResponse } from "../fixtures/purchase";
 import { renderWithIntl } from "../setup/render-with-intl";
 
@@ -911,4 +912,71 @@ it("stops polling after a one-time purchase confirms operator review", async () 
   } finally {
     vi.useRealTimers();
   }
+});
+
+it.each([false, true])("refreshes an unselected one-time card across loaded pages (paginated: %s)", async (paginated) => {
+  const payable = { ...first, state: "preparing", one_time_payment_ready: true };
+  let issued = false;
+  list.mockImplementation(async (after: string | null) => {
+    const oneTime = issued ? { ...first, one_time_payment_ready: false } : payable;
+    if (paginated && !after) return json({ purchases: [second], next_cursor: second.purchase_intent_id });
+    return json({ purchases: paginated ? [oneTime] : [oneTime, second], next_cursor: null });
+  });
+  renderCabinet();
+  if (paginated) fireEvent.click(await screen.findByRole("button", { name: ru.Account.products.loadMore }));
+  const heading = await screen.findByRole("heading", { name: first.product_id });
+  const card = within(heading.closest("article")!);
+  expect(selector()).toHaveValue("");
+  expect(card.getByRole("button", { name: ru.Billing.pay })).toBeEnabled();
+  issued = true;
+  fireEvent.click(screen.getByRole("button", { name: ru.Account.products.paid.refresh }));
+  await card.findByText(ru.Purchase.oneTimePackage);
+  expect(card.queryByRole("button", { name: ru.Billing.pay })).not.toBeInTheDocument();
+  expect(screen.getByRole("heading", { name: second.product_id })).toBeVisible();
+});
+
+it.each([
+  { trigger: "focus", thisPurchaseSettled: true },
+  { trigger: "manual", thisPurchaseSettled: true },
+  { trigger: "focus", thisPurchaseSettled: false },
+])("rechecks an unselected payment action on $trigger (this purchase settled: $thisPurchaseSettled)", async ({ trigger, thisPurchaseSettled }) => {
+  const payable = { ...first, state: "preparing", one_time_payment_ready: true };
+  const linked = { ...first, state: "linked", one_time_payment_ready: false };
+  let funded = false;
+  let refreshing = false;
+  let finishList!: () => void;
+  const originalFetch = fetcher.getMockImplementation()!;
+  fetcher.mockImplementation(async (input, init) => {
+    if (new URL(String(input)).pathname === "/api/paid-access") return json(funded ? paidState() : emptyPaidState());
+    return originalFetch(input, init);
+  });
+  list.mockImplementation(async () => {
+    const summary = funded && thisPurchaseSettled ? linked : payable;
+    if (refreshing && funded) await new Promise<void>((resolve) => { finishList = resolve; });
+    if (refreshing && trigger === "manual") funded = true; // Worker commits after the list was sampled.
+    return json({ purchases: [summary, second], next_cursor: null });
+  });
+  renderCabinet();
+  const card = within((await screen.findByRole("heading", { name: first.product_id })).closest("article")!);
+  expect(card.getByRole("button", { name: ru.Billing.pay })).toBeEnabled();
+  expect(selector()).toHaveValue("");
+  refreshing = true;
+  if (trigger === "focus") {
+    funded = true;
+    fireEvent.focus(window);
+  } else {
+    fireEvent.click(screen.getByRole("button", { name: ru.Account.products.paid.refresh }));
+  }
+  expect(await card.findByText(ru.Account.products.paid.confirmed)).toBeVisible();
+  expect(card.queryByRole("button", { name: ru.Billing.pay })).not.toBeInTheDocument();
+  await waitFor(() => expect(finishList).toBeDefined());
+  await act(async () => { finishList(); });
+  if (thisPurchaseSettled) {
+    expect(await card.findByText(ru.Purchase.oneTimePackage)).toBeVisible();
+    expect(card.queryByRole("button", { name: ru.Billing.pay })).not.toBeInTheDocument();
+  } else {
+    expect(await card.findByRole("button", { name: ru.Billing.pay })).toBeEnabled();
+  }
+  expect(within(screen.getByRole("heading", { name: second.product_id }).closest("article")!)
+    .getByRole("button", { name: ru.Purchase.manage })).toBeEnabled();
 });

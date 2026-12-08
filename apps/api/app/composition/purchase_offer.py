@@ -2,7 +2,7 @@
 
 from starlette.concurrency import run_in_threadpool
 
-from app.composition.sources import SourceResources
+from app.composition.sources import SourceResources, TechnicalSourceRefused
 from app.core.settings import Settings
 from app.domains.catalog.admission import SelectedCapabilityUnavailable, require_selected_capability
 from app.domains.catalog.commercial_offer import OfferRefusalKind, SelectedOfferRefused
@@ -11,7 +11,8 @@ from app.domains.catalog.product_link import current_offer_fingerprint
 from app.domains.catalog.publication import SessionFactory
 from app.domains.purchases import financial
 from app.domains.purchases.contracts import Purchase, PurchaseRefused
-from app.infrastructure.preflight import PreflightBudget
+from app.infrastructure.preflight import PreflightBudget, PreflightDeadlineExceeded
+from app.integrations.kernel.client import KernelError
 from app.integrations.lbx.client import LbxServerClient
 from app.integrations.lbx.current_offer import read_current_offer
 
@@ -99,3 +100,13 @@ async def live_original(
         await run_in_threadpool(financial.changed_unsent_terms, factory, purchase)
         return False
     return True
+
+
+async def verify_one_time_offer(
+    sources: SourceResources, configuration: Settings, purchase: Purchase, budget: PreflightBudget
+) -> None:
+    await verify_live_price(sources.require_lbx(), configuration, purchase, budget)
+    try:
+        await verify_original_capability(sources, purchase, budget)
+    except (TechnicalSourceRefused, KernelError, CatalogProductNotFound, PreflightDeadlineExceeded) as error:
+        raise PurchaseRefused(error.code, 503) from None

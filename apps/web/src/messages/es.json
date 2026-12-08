@@ -483,6 +483,8 @@
     "manage": "Gestionar suscripción",
     "termsChanged": "Las condiciones cambiaron antes de la preparación. Revisa la oferta actual y vuelve a dar tu consentimiento.",
     "pending": "La preparación sigue sin resolverse. Continúa esta compra; no se creará otra para sustituirla.",
+    "paymentReview": "No se ha podido aplicar el pago a este paquete. Facilita tu número de compra al equipo de soporte para que revise el pago.",
+    "preparedTermsReview": "Las condiciones han cambiado después de preparar el contrato. Antes de iniciar otra compra, facilita el número de esta compra al equipo de soporte.",
     "reviewRequired": "Esta compra necesita revisión. Conserva su referencia para contactar con soporte.",
     "reference": "Referencia de compra: {id}",
     "acceptedTerms": "Condiciones aceptadas originalmente",

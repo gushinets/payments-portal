@@ -483,6 +483,8 @@
     "manage": "Manage subscription",
     "termsChanged": "Terms changed before preparation. Review the current offer and consent again.",
     "pending": "Preparation is unresolved. Continue with this purchase; no replacement will be created.",
+    "paymentReview": "The payment could not be applied to this package. Contact support with your purchase number so they can check the payment.",
+    "preparedTermsReview": "The terms changed after your billing agreement was prepared. Contact support with your purchase number before starting a new purchase.",
     "reviewRequired": "This purchase needs review. Keep its reference when contacting support.",
     "reference": "Purchase reference: {id}",
     "acceptedTerms": "Originally accepted terms",

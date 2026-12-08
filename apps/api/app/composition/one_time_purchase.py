@@ -6,14 +6,15 @@ from dataclasses import dataclass
 from datetime import date, timedelta
 from typing import Any
 
-from app.composition.purchase_offer import TERMS_CHANGED, verify_live_price, verify_original_capability
+from app.composition.one_time_agreement import dedicated_agreement, find_original_subscription, read_ledger
+from app.composition.purchase_offer import TERMS_CHANGED, verify_one_time_offer
 from app.composition.purchase_recovery import (
     claim_before_financial_send,
     original_command,
     read_purchase_customer,
     recover_one,
 )
-from app.composition.sources import SourceResources, TechnicalSourceRefused
+from app.composition.sources import SourceResources
 from app.core.settings import Settings
 from app.domains.billing import work
 from app.domains.billing.background_recovery import pause_recovery_work
@@ -23,13 +24,14 @@ from app.domains.billing.customers import lock_customer
 from app.domains.billing.operator_cases import original_possible_send, unknown_outcome_reason
 from app.domains.billing.paid_access import reduce_paid_access
 from app.domains.billing.work_contracts import WorkAttemptOutcome, WorkClaim
-from app.domains.catalog.preview import CatalogProductNotFound
 from app.domains.catalog.product_link import ProductLinkRequest
 from app.domains.catalog.publication import SessionFactory
 from app.domains.purchases import financial, service
 from app.domains.purchases.contracts import (
+    ONE_TIME_PAYMENT_REVIEW,
     ONE_TIME_WORK_SCHEMA,
     RECOVERY_WINDOW,
+    CheckoutPayment,
     FinancialOperation,
     Purchase,
     PurchaseRefused,
@@ -42,12 +44,10 @@ from app.domains.purchases.preparation import (
     require_one_time_claim,
     saved_financial_request,
 )
-from app.infrastructure.preflight import PreflightBudget, PreflightDeadlineExceeded
+from app.infrastructure.preflight import PreflightBudget
 from app.infrastructure.queries import billing_work as work_queries, purchases as purchase_queries
 from app.infrastructure.queries.billing_customers import customer_operation, open_customer_reviews
 from app.infrastructure.queries.billing_reconciliation import database_now
-from app.integrations.kernel.client import KernelError
-from app.integrations.lbx.client import LbxServerClient
 from app.integrations.lbx.current_offer import current_billing_date
 from app.integrations.lbx.errors import (
     LbxCreateNotSent,
@@ -55,14 +55,12 @@ from app.integrations.lbx.errors import (
     LbxScopeMismatch,
 )
 from app.integrations.lbx.financial import (
-    Agreement,
     CreateCancellation,
     NewSubscription,
     Subscription,
     agreement_is_closed,
-    prove_agreement,
 )
-from app.integrations.lbx.one_time import NewAssignment, OneTimeLedger, provider_payment_day
+from app.integrations.lbx.one_time import NewAssignment, provider_payment_day
 from app.models import (
     ExternalBillingCustomerBindingState as Binding,
     ExternalCreateOperation,
@@ -80,37 +78,6 @@ class _ProvisioningTarget:
     can_recover: bool
     deadline_review: bool
     assignment_readback_remaining: timedelta | None
-
-
-async def dedicated_agreement(
-    client: LbxServerClient, purchase: Purchase, customer: CustomerOpen, budget: PreflightBudget
-) -> tuple[Agreement, date]:
-    op = next(op for op in purchase.operations if op.kind == Kind.AGREEMENT)
-    if (
-        purchase.customer_id != customer.customer_id
-        or op.state != State.BOUND
-        or op.bound_id is None
-        or op.agreement_closed
-        or op.agreement_create_date is None
-    ):
-        raise PurchaseRefused("purchase_not_prepared", 409)
-    agreement = await client.get_agreement(agreement_id=int(op.bound_id), budget=budget)
-    prove_agreement(agreement, user_id=int(customer.provider_id), seller_id=purchase.accepted.seller_id, number=op.key)
-    if agreement.create_date != op.agreement_create_date.isoformat() or agreement_is_closed(agreement):
-        raise PurchaseRefused("purchase_not_prepared", 409)
-    return agreement, op.agreement_create_date
-
-
-async def read_ledger(
-    client: LbxServerClient, agreement: Agreement, since: date, today: date, budget: PreflightBudget
-) -> OneTimeLedger:
-    return await client.one_time_ledger(
-        agreement_id=agreement.agreement_id,
-        user_id=agreement.user_id,
-        since=since,
-        through=today + timedelta(days=1),
-        budget=budget,
-    )
 
 
 def _target(factory: SessionFactory, claim: WorkClaim) -> _ProvisioningTarget:
@@ -175,7 +142,8 @@ def _park_purchase(
     expected: FinancialOperation,
     claim: WorkClaim,
     *,
-    conflict: bool,
+    reason: str,
+    payments: tuple[CheckoutPayment, ...] = (),
     inventory: InventoryResult | None = None,
 ) -> WorkAttemptOutcome:
     with factory() as db:
@@ -187,7 +155,6 @@ def _park_purchase(
             for op in purchase_queries.operations(db, purchase.id, lock=True)
             if op.create_operation_id == expected.id
         )
-        reason = "financial_binding_conflict" if conflict else "accepted_terms_changed_after_preparation"
         # Deadline escalation may rotate the fence while this same source read
         # is in progress. Its recorded previous fence identifies the original send.
         current = op.bound_external_object_id is None and (
@@ -204,7 +171,7 @@ def _park_purchase(
             )
         )
         if current:
-            financial._review(db, row, op, reason)
+            financial._review(db, row, op, reason, payments=payments)
             reduce_paid_access(db, row.user_id)
         job = require_one_time_claim(db, row, purchase, expected, claim)
         work.finish(db, job, claim, due=None if current else database_now(db), error=reason if current else None)
@@ -288,22 +255,6 @@ def _record_assignment_not_sent(
         db.commit()
 
 
-async def _find_subscription(
-    client: LbxServerClient, agreement: Agreement, key: str, budget: PreflightBudget
-) -> Subscription | None:
-    rows = await client.discover_subscriptions(
-        user_id=agreement.user_id, agreement_id=agreement.agreement_id, budget=budget
-    )
-    if len(rows) > 1 or any(row.outer_id != key for row in rows):
-        raise LbxScopeMismatch()
-    if not rows:
-        return None
-    point = await client.get_subscription(subscription_id=rows[0].subscription_id, budget=budget)
-    if point.agreement_id != agreement.agreement_id or point.outer_id not in {None, key}:
-        raise LbxScopeMismatch()
-    return point
-
-
 def require_blank_subscription(point: Subscription, op: FinancialOperation, selected: ProductLinkRequest) -> None:
     if point.tariff_id != selected.tariff_id or point.period_id not in {None, selected.period_id}:
         raise LbxScopeMismatch()
@@ -343,11 +294,15 @@ async def provision_one_time_purchase(
     try:
         return await _provision(sources, configuration, factory, claim, budget, delegate, target)
     except LbxScopeMismatch:
-        return await delegate(_park_purchase, factory, purchase, op, claim, conflict=True)
+        return await delegate(_park_purchase, factory, purchase, op, claim, reason="financial_binding_conflict")
     except PurchaseRefused as error:
+        if error.code == "one_time_readback_expired":
+            return await delegate(_pause, factory, claim)
         if error.code != TERMS_CHANGED:
             raise
-        return await delegate(_park_purchase, factory, purchase, op, claim, conflict=False)
+        return await delegate(
+            _park_purchase, factory, purchase, op, claim, reason="accepted_terms_changed_after_preparation"
+        )
 
 
 async def _provision(
@@ -366,17 +321,40 @@ async def _provision(
     client = sources.require_lbx()
     customer = await delegate(service.customer_for_purchase, factory, configuration, purchase)
     await read_purchase_customer(client, customer, budget, factory=factory, work_claim=claim, delegate=delegate)
-    agreement, since = await dedicated_agreement(client, purchase, customer, budget)
+    before_subscription = op.state in {State.PENDING, State.PROVEN_NOT_SENT}
+    agreement, since = await dedicated_agreement(
+        client, purchase, customer, budget, require_open=target.assignment_attempted
+    )
     today = current_billing_date()
     ledger = await read_ledger(client, agreement, since, today, budget)
     selected = purchase.accepted.selection
 
-    if op.state in {State.PENDING, State.PROVEN_NOT_SENT}:
+    if not target.assignment_attempted and (before_subscription or not ledger.charges):
+        if payments := ledger.conflicting_payments(agreement, amount):
+            return await delegate(
+                _park_purchase, factory, purchase, op, claim, reason=ONE_TIME_PAYMENT_REVIEW, payments=payments
+            )
+    if agreement_is_closed(agreement):
+        raise PurchaseRefused("purchase_not_prepared", 409)
+    if before_subscription:
         if not ledger.funded(agreement, amount, since, today):
             return await delegate(_finish, factory, claim, done=False)
-        if await _find_subscription(client, agreement, op.key, budget) is not None:
+        if await find_original_subscription(client, agreement, op.key, budget) is not None:
             raise LbxScopeMismatch()
-        await _verify_funded_offer(sources, configuration, purchase, budget)
+        try:
+            await verify_one_time_offer(sources, configuration, purchase, budget)
+        except PurchaseRefused as error:
+            if error.code != TERMS_CHANGED:
+                raise
+            return await delegate(
+                _park_purchase,
+                factory,
+                purchase,
+                op,
+                claim,
+                reason="accepted_terms_changed_after_preparation",
+                payments=tuple(row.evidence() for row in ledger.payments),
+            )
         command = NewSubscription(
             agreement_id=agreement.agreement_id,
             tariff_id=selected.tariff_id,
@@ -399,7 +377,9 @@ async def _provision(
             delegate=delegate,
         )
         if purchase.id in inventory.conflicts:
-            return await delegate(_park_purchase, factory, purchase, op, claim, conflict=True, inventory=inventory)
+            return await delegate(
+                _park_purchase, factory, purchase, op, claim, reason="financial_binding_conflict", inventory=inventory
+            )
         inventory.require_clear(purchase)
         await client.prepare_customer_create(budget=budget)
         op = await claim_before_financial_send(
@@ -412,6 +392,7 @@ async def _provision(
                 configuration=configuration,
                 one_time_claim=claim,
                 inventory=inventory,
+                funding=ledger.payments[0].evidence(),
             ),
             factory,
             purchase,
@@ -432,7 +413,7 @@ async def _provision(
             await delegate(financial.record_receipt, factory, purchase, op, provider_id)
         return await delegate(_finish, factory, claim, done=False)
 
-    point = await _find_subscription(client, agreement, op.key, budget)
+    point = await find_original_subscription(client, agreement, op.key, budget)
     if point is None:
         # A resumed deadline case already has a candidate. Retry without changing the assignment reservation.
         return await delegate(_finish, factory, claim, done=False)
@@ -444,7 +425,7 @@ async def _provision(
         raise LbxResponseInvalid()
     if point.services:
         bound = await recover_one(
-            sources, configuration, purchase, op, customer, factory, budget=budget, delegate=delegate
+            sources, configuration, purchase, op, customer, factory, budget=budget, work_claim=claim, delegate=delegate
         )
         return await delegate(_finish, factory, claim, done=bound)
     if target.assignment_attempted or not ledger.funded(agreement, amount, since, today):
@@ -460,7 +441,7 @@ async def _provision(
         raise LbxScopeMismatch()
     if await client.one_time_assignments(agreement.agreement_id, budget=budget):
         raise LbxScopeMismatch()
-    await _verify_funded_offer(sources, configuration, purchase, budget)
+    await verify_one_time_offer(sources, configuration, purchase, budget)
     await client.prepare_customer_create(budget=budget)
     try:
         reserved = await delegate(
@@ -487,13 +468,3 @@ async def _provision(
         except LbxCreateNotSent:
             await delegate(_record_assignment_not_sent, factory, claim)
     return await delegate(_finish, factory, claim, done=False)
-
-
-async def _verify_funded_offer(
-    sources: SourceResources, configuration: Settings, purchase: Purchase, budget: PreflightBudget
-) -> None:
-    await verify_live_price(sources.require_lbx(), configuration, purchase, budget)
-    try:
-        await verify_original_capability(sources, purchase, budget)
-    except (TechnicalSourceRefused, KernelError, CatalogProductNotFound, PreflightDeadlineExceeded) as error:
-        raise PurchaseRefused(error.code, 503) from None

@@ -166,7 +166,7 @@ async def collect_inventory(
         if (
             proof.identity != IdentityProof.MATCH
             or proof.commercial == CommercialProof.INCOMPLETE
-            or proof.lifecycle is None
+            or (proof.source_lifecycle is None and proof.lifecycle is None)
         ):
             complete = False
     try:
