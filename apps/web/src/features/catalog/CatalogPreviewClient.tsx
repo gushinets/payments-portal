@@ -175,7 +175,7 @@ export function CatalogPreviewClient({
             <div className={visible.kind === PreviewKind.List ? "tools-grid" : "approved-offer-detail"}>
               {products.map((product) => (
                 <article className="tool-card" key={product.product_id}>
-                  <ProductHeading>{t("productTitle")}</ProductHeading>
+                  <ProductHeading>{product.offer?.one_time?.product_name ?? t("productTitle")}</ProductHeading>
                   <p className="catalog-product-id">{product.product_id}</p>
                   <OfferPreview product={product} />
                   {accountStatuses && (

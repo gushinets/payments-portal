@@ -40,6 +40,7 @@ from app.domains.purchases.inventory import validate_inventory
 from app.domains.purchases.inventory_contracts import InventoryResult
 from app.domains.purchases.preparation import (
     one_time_deadline_review,
+    one_time_discovery_expired,
     remember_subscription_candidate,
     require_one_time_claim,
     saved_financial_request,
@@ -80,7 +81,7 @@ class _ProvisioningTarget:
     assignment_readback_remaining: timedelta | None
 
 
-def _target(factory: SessionFactory, claim: WorkClaim) -> _ProvisioningTarget:
+def _target(factory: SessionFactory, claim: WorkClaim) -> _ProvisioningTarget | None:
     with factory() as db:
         job = work.verify_claim(db, claim)
         if job.payload_schema_version != ONE_TIME_WORK_SCHEMA:
@@ -97,6 +98,9 @@ def _target(factory: SessionFactory, claim: WorkClaim) -> _ProvisioningTarget:
             raise PurchaseRefused("purchase_history_unproven", 409)
         operation = next(item for item in purchase.operations if item.id == claim.id)
         can_recover = row.state != IntentState.MANUAL_REVIEW and operation.state != State.MANUAL_REVIEW
+        # The NORMAL lane may run before the deadline worker marks the purchase for review.
+        if purchase.held and can_recover and one_time_discovery_expired(db, op):
+            return None
         case = None
         if row.state == IntentState.MANUAL_REVIEW and operation.state == State.MANUAL_REVIEW:
             case = one_time_deadline_review(db, operation.id, tuple(item.id for item in purchase.operations))
@@ -231,6 +235,8 @@ def _claim_assignment(
             raise PurchaseRefused("purchase_history_unproven", 409)
         # After the general discovery deadline the worker can only continue
         # recovery of this already identified original subscription.
+        if one_time_discovery_expired(db, operation):
+            raise PurchaseRefused("one_time_discovery_expired", 409)
         remember_subscription_candidate(db, operation.create_operation_id, subscription_id)
         job.payload_document = {"assignment": assignment, "assignment_owner": claim.owner}
         db.commit()
@@ -282,7 +288,9 @@ async def provision_one_time_purchase(
     budget: PreflightBudget,
     delegate: Callable[..., Awaitable[Any]],
 ) -> WorkAttemptOutcome:
-    target: _ProvisioningTarget = await delegate(_target, factory, claim)
+    target: _ProvisioningTarget | None = await delegate(_target, factory, claim)
+    if target is None:
+        return await delegate(_pause, factory, claim)
     purchase, op = target.purchase, target.operation
     if not purchase.held or op.state == State.BOUND or not (target.can_recover or target.deadline_review):
         return await delegate(_finish, factory, claim, done=True)
@@ -296,7 +304,7 @@ async def provision_one_time_purchase(
     except LbxScopeMismatch:
         return await delegate(_park_purchase, factory, purchase, op, claim, reason="financial_binding_conflict")
     except PurchaseRefused as error:
-        if error.code == "one_time_readback_expired":
+        if error.code in {"one_time_discovery_expired", "one_time_readback_expired"}:
             return await delegate(_pause, factory, claim)
         if error.code != TERMS_CHANGED:
             raise

@@ -73,6 +73,13 @@ async def test_any709_step1_direct_link_uses_complete_reads_and_separate_provena
         assert forbidden not in serialized
 
 
+async def test_unnamed_one_time_selection_remains_readable_but_cannot_be_published() -> None:
+    historical = link_selection(offer_kind="one_time")
+    assert "product_name" not in historical.model_dump()
+    with pytest.raises(MappingRefused, match="mapping_product_name_required"):
+        await evaluate(selection=historical)
+
+
 async def test_any709_step1_price_change_is_live_without_changing_link_identity() -> None:
     before = await evaluate()
     changed = recording()

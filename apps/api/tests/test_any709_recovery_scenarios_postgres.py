@@ -269,8 +269,8 @@ async def test_future_schedule_preserves_current_terms_and_partially_prepared_pu
         assert before.fingerprint == after.fingerprint and before.price_id == after.price_id
         assert before.period.price_effective_until != after.period.price_effective_until
         assert (
-            present_review("proposal_ai", link.mapping_revision_id, before, documents).terms
-            == present_review("proposal_ai", link.mapping_revision_id, after, documents).terms
+            present_review(link.document.selection, link.mapping_revision_id, before, documents).terms
+            == present_review(link.document.selection, link.mapping_revision_id, after, documents).terms
         )
         if resume_on_effective_date:
             monkeypatch.setattr(current_offer, "utc_now", lambda: datetime(2026, 11, 1, 12, tzinfo=UTC))
