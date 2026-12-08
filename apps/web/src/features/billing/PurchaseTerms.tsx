@@ -15,6 +15,7 @@ export function PurchaseTerms({ review }: { review: PurchaseReviewResponse }) {
   const oneTime = oneTimeAmount != null;
   return <dl className="approved-offer-terms">
     {oneTime ? <>
+      {terms.product_name && <div><dt>{catalog("productTitle")}</dt><dd>{terms.product_name}</dd></div>}
       <div><dt>{catalog("oneTimePrice")}</dt><dd>{formatCatalogMoney(oneTimeAmount, terms.currency, locale)}</dd></div>
       <div><dt>{catalog("terms")}</dt><dd>{catalog("oneTimeTerms")}</dd></div>
     </> : <>

@@ -41,6 +41,7 @@ def parser() -> argparse.ArgumentParser:
             action, help="Validate live sources for one product association", allow_abbrev=False
         )
         source.add_argument("--product-id", required=True)
+        source.add_argument("--product-name", help="Customer-facing product name for a one-time package")
         source.add_argument("--tariff-id", type=int, required=True)
         source.add_argument("--tariff-service-id", type=int, required=True)
         source.add_argument("--period-id", type=int, required=True)
@@ -126,6 +127,7 @@ def execute(arguments: argparse.Namespace, configuration: Settings) -> str:
         period_id=arguments.period_id,
         quantity=arguments.quantity,
         offer_kind=arguments.offer_kind,
+        product_name=arguments.product_name,
     )
     technical_offer = TechnicalOffer(
         product_id=selection.product_id,

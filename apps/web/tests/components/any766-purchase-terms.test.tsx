@@ -45,12 +45,13 @@ it("shows the one-time price and retained package terms without a renewal period
   const accepted = review(7);
   renderWithIntl(<PurchaseTerms review={{
     ...accepted,
-    terms: { ...accepted.terms, one_time_amount: "10.00", recurring_amount: "0.00", connection_amount: "0.00" },
+    terms: { ...accepted.terms, product_name: "Proposal Assistant", one_time_amount: "10.00", recurring_amount: "0.00", connection_amount: "0.00" },
     technical_terms: {
       ...accepted.technical_terms!,
       offer: { ...accepted.technical_terms!.offer, quantity_mode: "fixed_per_purchase" },
     },
   }} />, { locale: "ru", messages: ru });
+  expect(screen.getByText("Proposal Assistant")).toBeVisible();
   expect(screen.getByText(ru.CatalogPreview.oneTimePrice).parentElement).toHaveTextContent("10,00 RUB");
   const paymentTerms = within(screen.getByText(ru.CatalogPreview.terms).parentElement!);
   expect(paymentTerms.getByText(/Пакет действует бессрочно\./)).toBeVisible();

@@ -20,6 +20,7 @@ from app.domains.catalog.product_link import (
     LINK_SCHEMA,
     OWNED_LINK_SCHEMA,
     CurrentOffer,
+    OfferKind,
     ProductLinkDocument,
     ProductLinkRequest,
 )
@@ -71,6 +72,10 @@ async def fresh_link_evaluation(
 ) -> FreshLinkEvaluation:
     if configuration.lbx_configuration_error is not None:
         raise MappingRefused(configuration.lbx_configuration_error)
+    if selection.offer_kind == OfferKind.ONE_TIME and selection.product_name is None:
+        raise MappingRefused("mapping_product_name_required")
+    if selection.offer_kind != OfferKind.ONE_TIME and selection.product_name is not None:
+        raise MappingRefused("mapping_product_name_requires_one_time_package")
     scope = configured_mapping_scope(configuration)
     async with source_resources(
         configuration, kernel_transport=kernel_transport, lbx_transport=lbx_transport

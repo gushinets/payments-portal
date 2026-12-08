@@ -483,8 +483,10 @@ async def prove_one_time_settlement(
         # A proven charge can bind the original history while source restrictions still deny access.
         return replace(proof, one_time_settlement=settlement)
     ended_on = provider_payment_day(point.subscription_end_date) if point.subscription_end_date else None
-    if point.current_blocking == 0 and (
-        proof.lifecycle == Lifecycle.ACTIVE or (point.state == 3 and ended_on and ended_on <= today)
+    if (
+        point.current_blocking == 0
+        and (proof.lifecycle == Lifecycle.ACTIVE or (point.state == 3 and ended_on and ended_on <= today))
+        and not agreement_is_closed(again)
     ):
         return replace(
             proof,

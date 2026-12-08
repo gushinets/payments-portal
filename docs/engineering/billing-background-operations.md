@@ -1248,7 +1248,10 @@ With positive payment evidence and an ordinary subscription end, an incomplete
 read leaves the prior access bounded by its saved trust deadline.
 
 Apply migration `20261207_0015` before enabling one-time links on the sandbox.
-Use `--offer-kind one_time` in the ordinary operator dry-run and publication.
+Pass `--offer-kind one_time` and `--product-name "<buyer-facing product name>"`
+to the operator dry-run and publication. The catalog and consent use this name.
+Publish a new revision to rename the product or enable new sales on an older
+unnamed link. Each saved purchase keeps the name from its accepted revision.
 The verified LBX 043 selection uses seller 21, tariff 38, period 4 and tariff
 service 1. Set `--allowance-quantity` to the positive integer size of the
 technical package. The commercial service quantity remains one.

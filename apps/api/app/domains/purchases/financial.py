@@ -5,6 +5,7 @@ from __future__ import annotations
 from typing import TYPE_CHECKING
 from uuid import uuid4
 
+from pydantic import ValidationError
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
@@ -132,11 +133,15 @@ def claim_financial(
                 "purchase_intent_id": str(purchase.id),
                 "accepted_fingerprint": purchase.accepted.offer.fingerprint,
             }
-        if funding is not None:
-            operation.recovery_hint_document = {
-                **operation.recovery_hint_document,
-                "funding": funding.model_dump(mode="json"),
-            }
+            if funding is not None:
+                operation.recovery_hint_document["funding"] = funding.model_dump(mode="json")
+        elif funding is not None:
+            try:
+                original_funding = CheckoutPayment.model_validate(operation.recovery_hint_document.get("funding"))
+            except ValidationError:
+                raise PurchaseRefused("purchase_history_unproven", 409) from None
+            if funding != original_funding:
+                raise PurchaseRefused("purchase_history_unproven", 409)
         if work is None:
             work = BillingWorkItem(
                 work_kind="external_create_recovery",

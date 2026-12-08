@@ -192,6 +192,16 @@ def verify_financial_worker(
     return verify_operation_claim(db, claim, expected.id)
 
 
+def one_time_discovery_expired(db: Session, operation: ExternalCreateOperation) -> bool:
+    if operation.operation_state not in {State.POSSIBLE_SEND, State.UNKNOWN, State.MANUAL_REVIEW}:
+        return False
+    recovery = recovery_work(db, operation.create_operation_id)
+    if recovery is not None and recovery.payload_document.get("candidate_id") is not None:
+        return False
+    deadline = queries.financial_recovery_deadline(operation, recovery)
+    return deadline is None or as_utc(deadline) <= as_utc(database_now(db))
+
+
 def verify_automatic_bind(
     db: Session,
     row: PurchaseIntent,
@@ -204,6 +214,8 @@ def verify_automatic_bind(
 
     job = verify_financial_worker(db, row, purchase, expected, claim)
     if job.work_kind == BillingWorkKind.ONE_TIME_PURCHASE:
+        if one_time_discovery_expired(db, operation):
+            raise PurchaseRefused("one_time_discovery_expired", 409)
         deadline = job.active_recovery_deadline_at
         if deadline is not None and as_utc(deadline) <= as_utc(database_now(db)):
             raise PurchaseRefused("one_time_readback_expired", 409)
