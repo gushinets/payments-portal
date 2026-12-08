@@ -266,14 +266,14 @@ async def _verify_one_time_widget(
     from app.composition.one_time_purchase import (
         dedicated_agreement,
         read_ledger,
-        verify_live_price,
-        verify_purchase_customer,
     )
+    from app.composition.purchase_offer import TERMS_CHANGED, verify_live_price
+    from app.composition.purchase_recovery import read_purchase_customer
 
     amount = purchase.accepted.offer.one_time_amount
     if amount is None or not purchase.one_time_payment_ready:
         raise PurchaseRefused("purchase_not_prepared", 409)
-    await verify_purchase_customer(client, customer, budget)
+    await read_purchase_customer(client, customer, budget, factory=factory)
     try:
         await verify_live_price(client, configuration, purchase, budget)
         agreement, since = await dedicated_agreement(client, purchase, customer, budget)
@@ -281,6 +281,10 @@ async def _verify_one_time_widget(
             user_id=agreement.user_id, agreement_id=agreement.agreement_id, budget=budget
         )
         ledger = await read_ledger(client, agreement, since, current_billing_date(), budget)
+    except PurchaseRefused as error:
+        if error.code == TERMS_CHANGED:
+            await run_in_threadpool(financial.changed_unsent_terms, factory, purchase)
+        raise
     except LbxScopeMismatch:
         operation = next(op for op in purchase.operations if op.kind == Kind.SUBSCRIPTION)
         await run_in_threadpool(financial.financial_pending, factory, purchase, operation, conflict=True)

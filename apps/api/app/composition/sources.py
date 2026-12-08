@@ -72,6 +72,48 @@ class SourceResources:
         return self.lbx
 
 
+def build_manifest_clients(
+    configuration: Settings,
+    *,
+    transport: httpx.AsyncBaseTransport | None,
+    max_connections: int | None = None,
+    limit_discovery_only: bool = False,
+) -> tuple[PlatformKernelClient | None, tuple[TechnicalSource, ...]]:
+    kernel = (
+        PlatformKernelClient(
+            configuration,
+            provenance=(
+                SourceProvenance.SIMULATED if configuration.kernel_mock_enabled else SourceProvenance.CONFIGURED_SOURCE
+            ),
+            transport=transport,
+            max_connections=max_connections
+            if not limit_discovery_only or not configuration.backend_consumers
+            else None,
+        )
+        if configuration.kernel_base_url
+        else None
+    )
+    technical_sources = tuple(
+        TechnicalSource(
+            TechnicalOwnership(consumer.technical_source_id, consumer.consumer_id),
+            consumer.allowed_products,
+            PlatformKernelClient(
+                configuration,
+                provenance=(
+                    SourceProvenance.SIMULATED
+                    if consumer.consumer_id == "platform-kernel" and configuration.kernel_mock_enabled
+                    else SourceProvenance.CONFIGURED_SOURCE
+                ),
+                connection=ManifestConnection(consumer.backend_base_url, consumer.portal_to_backend_current_secret),
+                transport=transport,
+                max_connections=max_connections if not limit_discovery_only or consumer.allowed_products else None,
+            ),
+        )
+        for consumer in configuration.backend_consumers
+    )
+    return kernel, technical_sources
+
+
 @asynccontextmanager
 async def source_resources(
     configuration: Settings,
@@ -107,35 +149,8 @@ async def source_resources(
     )
     catalog_policy = discovery_policy(configuration)
     discovery_connections = configuration.preflight_max_active + catalog_policy.max_active
-    kernel = (
-        PlatformKernelClient(
-            configuration,
-            provenance=(
-                SourceProvenance.SIMULATED if configuration.kernel_mock_enabled else SourceProvenance.CONFIGURED_SOURCE
-            ),
-            transport=kernel_transport,
-            max_connections=None if configuration.backend_consumers else discovery_connections,
-        )
-        if configuration.kernel_base_url
-        else None
-    )
-    technical_sources = tuple(
-        TechnicalSource(
-            TechnicalOwnership(consumer.technical_source_id, consumer.consumer_id),
-            consumer.allowed_products,
-            PlatformKernelClient(
-                configuration,
-                provenance=(
-                    SourceProvenance.SIMULATED
-                    if consumer.consumer_id == "platform-kernel" and configuration.kernel_mock_enabled
-                    else SourceProvenance.CONFIGURED_SOURCE
-                ),
-                connection=ManifestConnection(consumer.backend_base_url, consumer.portal_to_backend_current_secret),
-                transport=kernel_transport,
-                max_connections=discovery_connections if consumer.allowed_products else None,
-            ),
-        )
-        for consumer in configuration.backend_consumers
+    kernel, technical_sources = build_manifest_clients(
+        configuration, transport=kernel_transport, max_connections=discovery_connections, limit_discovery_only=True
     )
     lbx_error = configuration.lbx_configuration_error
     lbx = LbxServerClient(configuration, transport=lbx_transport) if lbx_error is None else None
