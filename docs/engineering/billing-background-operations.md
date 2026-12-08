@@ -633,8 +633,9 @@ not that payment or positive source proof was established. Exit 1 returns only
   `--case-id`, `--expected-case-digest`, `--reason` and `--reference`. Copy the current
   case ID and `sha256:` digest from `inspect`. Reason/reference are nonempty bounded
   single-line text (500/300 characters); include no secrets or personal data.
-  For a pre-send [one-time checkout](#one-time-package-checkout-on-lbx-043),
-  `release-closed-agreement` verifies the financial outcome before releasing the hold.
+  For a [one-time checkout](#one-time-package-checkout-on-lbx-043) with no service
+  assignment, `release-closed-agreement` verifies the financial outcome before
+  releasing the hold.
 
 Examples; replace placeholders with local IDs and current expectations:
 
@@ -1168,9 +1169,10 @@ purchase status and contact support with the purchase number.
 To release the purchase, settle outstanding funds and pending payments in LBX,
 then close the dedicated agreement with zero balance and credit. Use the
 subscription operation and its fence from `inspect`. Select the payment review
-if present. A pre-send terms review also qualifies, as does the original
-subscription CREATE deadline review when the returned payment and blank
-subscription can be verified.
+if present. A terms-change review also qualifies before subscription CREATE or
+after a possible CREATE with no service assignment. For a terms-change or
+deadline review after a possible CREATE, verify the returned funding and the
+original blank subscription.
 
 ```bash
 .venv/bin/python scripts/repo.py billing-purchase resolve-review --user-id <portal-user-uuid> --purchase-id <purchase-intent-uuid> --resolution release-closed-agreement --case-id <case-uuid> --expected-case-digest <sha256:digest> --operation-id <subscription-operation-uuid> --expected-operation-fence <send-fence-uuid> --reason 'Closed agreement and payment outcome verified' --reference <support-reference>
