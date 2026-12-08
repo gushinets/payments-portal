@@ -209,11 +209,8 @@ def normalize_subscription(
     source_lifecycle = lifecycle
     if accepted.offer.one_time_amount is not None:
         # Inventory uses the observed lifecycle. Paid access after an ordinary end needs the ledger.
-        if not closed and subscription and subscription.current_blocking in {0, 1}:
-            if lifecycle == Lifecycle.ENDED:
-                lifecycle, financial = None, None
-            elif lifecycle == Lifecycle.ACTIVE:
-                financial = None
+        if not closed and subscription and subscription.current_blocking in {0, 1} and lifecycle == Lifecycle.ENDED:
+            lifecycle, financial = None, None
         elif financial == Financial.ALLOWED:
             financial = None
         cycle, use, calendar_complete = None, None, False

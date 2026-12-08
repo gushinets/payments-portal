@@ -38,7 +38,7 @@ from app.domains.billing.reconciliation_contracts import CommercialProof, Subscr
 from app.domains.billing.operator_diagnostics import inspect_evidence
 from app.domains.billing.operator_contracts import ResolutionRequest
 from app.domains.billing.paid_usage import UsageClassification, select_paid_usage
-from app.domains.billing.work_contracts import WorkLane
+from app.domains.billing.work_contracts import WorkAttemptOutcome, WorkLane
 from app.domains.catalog.link_publication import publish_product_link
 from app.domains.catalog.technical_offer import TechnicalQuantityMode
 from app.domains.purchases import service
@@ -308,6 +308,8 @@ class SharedCheckout:
         "lost_bind_lease",
         "late_blank_deadline_during_bind",
         "price_before_assignment",
+        "price_before_assignment_then_deadline",
+        "price_at_create_deadline",
         "price_unsupported",
         "scope",
         "scope_at_deadline",
@@ -481,16 +483,22 @@ async def test_one_time_provisioning_recovers_or_parks(
         if scenario == "retained_account":
             assert purchase.account_id == config.lbx_legacy_credential_scope != config.lbx_external_billing_account_id
 
+        price_with_deadline = scenario in {"price_before_assignment_then_deadline", "price_at_create_deadline"}
+
         def closed_checkout_request(reviewed: Purchase) -> ResolutionRequest:
             evidence = inspect_evidence(factory, config, reviewed.user_id, reviewed.id)
-            if scenario in {"refund_during_deadline_escalation", "deadline_after_payment_review"}:
+            if price_with_deadline or scenario in {
+                "refund_during_deadline_escalation",
+                "deadline_after_payment_review",
+            }:
+                review_reason = (
+                    "accepted_terms_changed_after_preparation" if price_with_deadline else "one_time_payment_review"
+                )
                 assert {case["reason"] for case in evidence["reviews"] if case["state"] == "open"} == {
-                    "one_time_payment_review",
+                    review_reason,
                     "external_create_outcome_unknown:subscription",
                 }
-                evidence["reviews"] = [
-                    case for case in evidence["reviews"] if case["reason"] == "one_time_payment_review"
-                ]
+                evidence["reviews"] = [case for case in evidence["reviews"] if case["reason"] == review_reason]
             return ResolutionRequest.model_validate(
                 resolution_request(reviewed, evidence, bind=True).model_dump()
                 | {"resolution": "release-closed-agreement"}
@@ -1101,18 +1109,18 @@ async def test_one_time_provisioning_recovers_or_parks(
                     transport.subscriptions[0].update(tariff_id=999, period_id=None)
                 else:
                     transport.subscriptions[0]["period_id"] = 999
-                if scenario == "scope_at_deadline":
-                    provision = one_time_purchase._provision
+            if scenario in {"price_at_create_deadline", "scope_at_deadline"}:
+                provision = one_time_purchase._provision
 
-                    async def deadline_before_review(*args, **kwargs):
-                        try:
-                            return await provision(*args, **kwargs)
-                        except LbxScopeMismatch:
-                            await expire_create()
-                            raise
+                async def deadline_before_review(*args: Any, **kwargs: Any) -> WorkAttemptOutcome:
+                    try:
+                        return await provision(*args, **kwargs)
+                    except (LbxScopeMismatch, PurchaseRefused):
+                        await expire_create()
+                        raise
 
-                    monkeypatch.setattr(one_time_purchase, "_provision", deadline_before_review)
-            elif scenario in {"cancel", "cancel_expired_lease"}:
+                monkeypatch.setattr(one_time_purchase, "_provision", deadline_before_review)
+            if scenario in {"cancel", "cancel_expired_lease"}:
                 delegate = worker.db
 
                 old_claim = None
@@ -1237,6 +1245,8 @@ async def test_one_time_provisioning_recovers_or_parks(
                 return
 
             await tick()
+            if scenario == "price_before_assignment_then_deadline":
+                await expire_create()
             current = service.read_purchase(factory, purchase.user_id, purchase.id)
             assert current.state == "manual_review" and current.held and current.accepted == purchase.accepted
             with factory() as db:
@@ -1251,7 +1261,7 @@ async def test_one_time_provisioning_recovers_or_parks(
                     else "accepted_terms_changed_after_preparation"
                 )
                 assert expected_reason in reasons
-                assert len(reasons) == (2 if scenario == "scope_at_deadline" else 1)
+                assert len(reasons) == (2 if price_with_deadline or scenario == "scope_at_deadline" else 1)
                 assert db.get(BillingWorkItem, op.id).work_state == "completed"
             if scenario.startswith("scope"):
                 transport.subscriptions[0].update(tariff_id=transport.tariff_id, period_id=901)
@@ -1265,7 +1275,7 @@ async def test_one_time_provisioning_recovers_or_parks(
             await tick()
             assert transport.assignment_count == 0
             assert transport.creates("/subscriptions") == int(not before_create)
-            if scenario == "price_before_assignment":
+            if price_with_deadline or scenario == "price_before_assignment":
                 for name in ("services", "prices"):
                     transport.offer.replace(name, '"price":10', f'"price":{changed_price}')
                 await release_confirmed(current, expected_price=Decimal(changed_price))
@@ -1275,6 +1285,7 @@ async def test_one_time_provisioning_recovers_or_parks(
     "scenario",
     [
         "linked_refund",
+        "linked_financial_block",
         "linked_administrative_block",
         "first_binding_refund",
         "first_binding_operator_refund",
@@ -1666,8 +1677,8 @@ async def test_widget_purchase_recovers_once_and_refund_survives_stale_read(
         unrelated_snapshot = read_access_snapshot(factory, config, purchase.user_id, unrelated)
         assert not unrelated_snapshot.document.allowances and not unrelated_snapshot.document.grants
 
-        if scenario == "linked_administrative_block":
-            transport.subscriptions[0]["current_blocking"] = 3
+        if scenario in {"linked_financial_block", "linked_administrative_block"}:
+            transport.subscriptions[0]["current_blocking"] = 1 if scenario == "linked_financial_block" else 3
             respond = transport.respond
 
             def unavailable_inventory(request: httpx.Request) -> httpx.Response:
@@ -1693,6 +1704,16 @@ async def test_widget_purchase_recovers_once_and_refund_survives_stale_read(
                 await process(BillingWorkKind.SUBSCRIPTION_RECONCILIATION)
             with factory() as db:
                 assert str(db.scalars(select(PurchasedAllowance)).one().allowance_id) == allowance.allowance_id
+            transport.subscriptions[0]["current_blocking"] = 0
+            await reconcile_subscription(
+                sources.require_lbx(),
+                sources.billing,
+                config,
+                factory=factory,
+                subscription_id=service.linked_subscription_id(factory, purchase),
+            )
+            restored = read_access_snapshot(factory, config, purchase.user_id, owner)
+            assert restored.document.grants == acquired.document.grants and restored.document.allowances == (allowance,)
             assert transport.creates("/subscriptions") == transport.assignment_count == 1
             return
 
