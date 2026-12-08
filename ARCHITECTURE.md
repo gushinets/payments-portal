@@ -96,9 +96,12 @@ commits paid state, semantic revision, causal audit and pending invalidation.
 The existing embedded worker owns atomic enrollment, bounded execution,
 provider-free expiry, GET-only uncertain-create recovery and bounded customer
 inventory. Fixed two-hour deadlines pause automatic UNKNOWN recovery while
-retaining explicit GET-only exits. Permanent operation
-keys, original accepted proof and customer send leases remain authoritative;
-no background CREATE or cross-product adoption is permitted. The ANY-715 MVP
+retaining explicit GET-only exits. Recovery uses the original operation keys,
+accepted proof and customer send leases. For a [funded one-time purchase](docs/engineering/billing-background-operations.md#one-time-package-checkout-on-lbx-043),
+the `one_time_purchase` worker can create the subscription on the purchase's
+dedicated agreement and assign its one-time service. Each send requires its
+own claim. An uncertain send is recovered by reading the original objects.
+Cross-product adoption remains prohibited. The ANY-715 MVP
 rebuild is polling-only: `/api/billing/lbx/webhook` has no route or enablement
 configuration. Existing inbox tables/history remain, but this build neither
 receives nor processes receipts. Shared scoped inventory uses permanent
@@ -191,11 +194,12 @@ GET-only recovery. Acceptance atomically rechecks the current link and required
 legal versions after source I/O. The shared customer ensure remains the sole
 customer CREATE path. Financial possible-send claims permanently retain their
 original request and first-send +2h history; neither empty discovery nor elapsed
-time permits another POST. Only completed no-send proof permits a later explicit
-send with a new fence and its own nonrenewable +2h window on the recovery work
-item. Point proof of the original customer/seller/agreement
-and effective subscription terms gates the existing bootstrap's optional payment
-presentation. Its initial subscription projection is `unverified` financially,
+time permits another POST. A retry after proven no-send requires a new fence
+and has its own nonrenewable +2h window on the recovery work item.
+For periodic purchases, point proof of the original customer/seller/agreement
+and effective subscription terms gates the payment Widget. A one-time purchase
+opens the Widget on the prepared agreement before subscription creation.
+The initial periodic subscription projection is `unverified` financially,
 with no paid-trust interval, grant or access-primary selection.
 See the [Step 3 runbook](docs/engineering/ANY-709-billing-runbook.md#purchase-api-and-financial-recovery-step-3).
 

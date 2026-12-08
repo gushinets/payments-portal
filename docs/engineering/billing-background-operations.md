@@ -44,10 +44,10 @@ unavailable; it cannot establish a first binding from an unknown candidate.
 Ended is terminal; a later nonterminal state for the same canonical ID
 opens subscription_terminal_revival_conflict.
 
-Payment Widget opening also reads the original agreement's bounded subscription
-inventory under the same reconciliation lease and I/O budget. Unexpected live
-subscriptions conflict regardless of tariff; terminal subscriptions are excluded
-using the shared lifecycle rules. A stable complete re-list is required before
+Opening the payment Widget for a periodic purchase also reads the original
+agreement's bounded subscription inventory under the same reconciliation lease
+and I/O budget. Unexpected live subscriptions conflict regardless of tariff.
+The shared lifecycle rules exclude terminal subscriptions. A stable complete re-list is required before
 payment presentation. Incomplete discovery cannot mint a payment Widget or renew
 source trust; confirmed conflicts use the canonical fenced apply immediately,
 without waiting for the background inventory cadence. Account-only viewing does
@@ -72,13 +72,14 @@ Customer inventory applies its collected evidence separately, as described
 below. Polling cannot clear a known financial/subscription conflict merely
 because later terms match.
 
-Provider calendar dates retain their original precision. Otherwise complete
-ownership, commercial and ACTIVE/ALLOWED proof may establish or refresh finite
-source trust and independently supported product access even with missing,
-sentinel, contradictory or unresolved cycle evidence. That read cannot issue or
-reuse an allowance without a proven cycle. Dates alone imply no timezone or UTC
-boundary; allowance identity requires the accepted period and cycle
-classification in the handoff below.
+For periodic offers, complete ownership, commercial and ACTIVE/ALLOWED proof
+can establish finite source trust and product access even when cycle dates
+are missing or contradictory. Issuing or reusing a periodic allowance requires
+the accepted period and a proven cycle. Provider dates retain their original
+precision and do not imply a timezone or UTC boundary. For a
+[one-time package](#one-time-package-checkout-on-lbx-043),
+fresh proof of the original payment and service charge reuses the purchase's
+allowance ID and quantity across billing runs. Its allowance has no cycle.
 
 Purchase consent, original terms, permanent bindings and held product scope
 survive reconciliation, outages and ended state. Existing proven account scope
@@ -99,9 +100,10 @@ explicit provenance policy. Production permits accepted
 with `CONFIGURED_SOURCE` provenance. Development
 and tests also permit the historical SIMULATED terms. Legacy purchases without
 technical terms can retain independently proven product access but receive no
-invented allowance. Accepted quantities, units and initial cycle anchors stay
-fixed through republication and renewal. Same-cycle block/recovery reuses allowance
-IDs; a proven new cycle issues new IDs without rewriting historical allowances.
+invented allowance. For periodic offers, accepted quantities, units and initial
+cycle anchors stay fixed through republication and renewal. Recovery within a
+cycle reuses its allowance IDs. A proven new cycle issues new IDs without
+rewriting historical allowances.
 No sale flags, mappings or deployed settings are enabled by this implementation.
 Step 11 records source/backend ownership in new terms and preserves the exact
 old `terms_document` representation used by this writer. Its
@@ -481,11 +483,13 @@ or uncertain-hold release is introduced.
 
 `external_create_deadline` uses the current fixed active financial recovery
 window. Legacy rows without an active deadline use original unknown_since + 2h.
-Only an explicit authenticated continuation after completed typed PROVEN_NOT_SENT
-may start a new two-hour active window for that same command. UNKNOWN, GETs,
+After completed typed PROVEN_NOT_SENT, an explicit authenticated continuation
+can claim a new send for that command. For a funded one-time subscription the
+provisioning worker claims the retry after fresh admission. Each such send
+starts a new two-hour active window. UNKNOWN, GETs,
 backoff and restart cannot extend the window or permit another financial CREATE.
 PENDING and completed PROVEN_NOT_SENT are excluded from overdue UNKNOWN
-escalation and authorize no background send.
+escalation.
 
 At the fixed deadline, unresolved customer/agreement/subscription discovery work
 becomes `paused`; its lease is revoked while the original operation/hold remains.
@@ -510,8 +514,11 @@ product scope does not prevent cleanup. Escalating an unresolved financial
 operation still requires its original hold.
 
 Customer creation keeps its separate explicit-open retry policy. An active
-customer-send: lease excludes competing recovery. Background execution never
-creates customers, agreements, subscriptions, payments or renewals.
+customer-send: lease excludes competing recovery. Background recovery uses
+GETs for an uncertain operation. The [one-time provisioning job](#one-time-package-checkout-on-lbx-043)
+can send a subscription CREATE and the first service assignment after proving
+funding. Customer and agreement creation require a foreground action. The Widget
+handles payment and LBX owns renewal.
 A `billing_busy` / PostgreSQL `55P03` refusal is local contention: retry the same
 work without changing send authority, deadlines or holds. Use
 `last_error_classification` to distinguish local contention from source errors.
@@ -831,7 +838,9 @@ alone translates LBX codes; Kernel does not become a settlement verifier.
 `prepared-subscription:v1` is preparation-only: `paid_verified=false`, financially
 unverified and without positive paid trust. Binding only enrolls monitoring.
 Worker/operator/HTTP source application, not payment/Widget callbacks, supplies
-the authoritative facts consumed below.
+the authoritative facts consumed below. The cycle and lifecycle rules in this
+handoff describe periodic offers. The [one-time checkout](#one-time-package-checkout-on-lbx-043)
+uses the original settlement to determine package eligibility.
 
 | Normalized input | Product/metric result | Revision and follow-up |
 | --- | --- | --- |
@@ -1108,10 +1117,17 @@ lists the inherited `paid_access_*` and usage-specific `503` codes and recovery.
 
 The `one_time_purchase` worker follows the dedicated agreement from Widget
 credit to one-time charge. A closed Widget with no payment leaves the same
-purchase available to resume. Multiple, mismatched or unreadable ledger entries
-leave the purchase unverified. Ask the operator to inspect the original
-agreement, payment, prepayment, subscription instance, assigned service and
-charge. Keep the purchase and correlation keys when investigating delays.
+purchase available to resume. To confirm a paid package, the posted Widget
+prepayment must identify the original payment, and the single service charge
+must match the assigned service and accepted amount. The dedicated agreement
+must have a zero balance and exactly two movements. The credit references the
+payment ID and the debit references the charge ID, both for the accepted amount.
+Missing, extra, mismatched or unreadable movements cannot confirm paid access.
+For a confirmed full refund on 043, the original payment records the return and
+cancellation time, only the charge debit remains and the balance is negative by
+the refunded amount.
+Inspect the original agreement, payment, prepayment, subscription instance,
+assigned service and charge using the saved purchase and correlation keys.
 
 Widget admission and funded provisioning resolve the original customer on the
 configured provider origin. An existing account retained across credential
@@ -1152,8 +1168,10 @@ After the first assignment under a deadline review, the worker retries reads
 of the original candidate and ledger for up to two hours. An empty list or a
 point still showing no services preserves the reservation. At expiry the worker
 pauses. Explicit recovery can bind a settled original or reopen readback after
-proving the same blank. The purchase page and cabinet poll while recovery is
-active and stop when the purchase links or requires operator action.
+proving the same blank. During recovery the purchase page and cabinet use
+[bounded status polling](ANY-709-billing-runbook.md#browser-operation-and-diagnostics).
+If the browser reaches its polling limit, the buyer can check status on the
+product page while the worker continues on its own schedule.
 
 `bind-original` requires a subscription with an established assignment and
 settlement. A proven settlement permits binding the original history on a closed

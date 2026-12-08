@@ -289,14 +289,16 @@ unique intent/kind identity and a unique permanent account/kind/provider-object
 binding. Their account/customer composite FK prevents
 cross-connection ownership. Financial evidence guards prevent deletion, identity
 changes, deadline/request replacement and resetting a possibly sent operation to
-pending. A completed typed no-send result may persist `proven_not_sent`; a later
-explicit advance claims the same immutable request/key/history with a fresh fence
-and reused work item. Its new send has an independent two-hour active recovery
+pending. A completed typed no-send result may persist `proven_not_sent`. A later
+send claims the same immutable request/key/history with a fresh fence and reuses
+the work item. Its new send has an independent two-hour active recovery
 deadline on that work item; the original operation deadline stays immutable.
 UNKNOWN, empty GET and deadline expiry never authorize this
-transition or a replay. Customer retry semantics remain separate. ANY-715 runs
-GET-only background recovery and local deadlines through its embedded worker;
-background execution never acquires CREATE authority.
+transition or a replay. Customer retry semantics remain separate. The embedded
+worker uses GETs to recover uncertain creates. Its separate
+[`one_time_purchase` job](../engineering/billing-background-operations.md#one-time-package-checkout-on-lbx-043)
+can claim a pending or proven-unsent subscription CREATE after verifying funding
+and admission. The first service assignment has a separate reservation.
 
 `billing_purchase_scope_holds` has `(user_id, product_id)` as its primary key,
 a unique intent and a composite FK to its exact purchase scope. A linked unpaid

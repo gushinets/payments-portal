@@ -513,8 +513,11 @@ Use the session of the purchase owner with a verified email for these requests.
 
 For a [one-time package on LBX 043](billing-background-operations.md#one-time-package-checkout-on-lbx-043),
 `advance` prepares the dedicated agreement. Use the same `widget-bootstrap`
-request once the saved response has `one_time_payment_ready=true`. The Portal
-checks the current customer, offer, agreement and ledger. The worker creates
+request once the saved response has `one_time_payment_ready=true`. At this point
+the purchase is held in `preparing`, the original agreement is bound and open,
+and the subscription CREATE is still pending. Portal verifies the customer and
+offer, checks that the agreement has no subscriptions, and reads its ledger to
+confirm that it still awaits payment. The worker creates
 the subscription and assigns the service after verifying funding on the
 original agreement.
 
@@ -574,9 +577,9 @@ reads them, including those placed in review. See the
 [recovery guide](billing-background-operations.md#enrollment-cadence-and-recovery)
 for concurrent binding and audited resolution.
 
-Only completed typed `LbxCreateNotSent` evidence permits a later explicit advance
-of the same operation/request with a fresh fence. Its fixed active +2h deadline
-is stored on `billing_work_items.active_recovery_deadline_at`; the original
+For a foreground financial CREATE, a later explicit advance can retry the same
+operation/request with a fresh fence only after typed `LbxCreateNotSent` evidence.
+Its fixed active +2h deadline is stored on `billing_work_items.active_recovery_deadline_at`. The original
 operation history is immutable. Existing NULL work deadlines fall back to the
 original deadline. GETs/scheduling do not extend either window; no retry occurs
 within that advance. Do not roll back to an older binary while such a send is
@@ -590,8 +593,10 @@ only for changed accepted terms while **all** financial operations are provably
 unsent under send-claim locks. Other release needs trustworthy audited evidence;
 there is no force-release/grant command or absence inference from zero results.
 
-Final payment admission rechecks session, ownership, operation fences and the
-canonical subscription under the same locks. An ENDED fact committed after
+Final payment admission rechecks the session, ownership, consent and original
+operations under lock. For one-time payment, the purchase must still satisfy
+`one_time_payment_ready` after the Widget client is ready. Periodic payment
+also requires the canonical subscription. An ENDED fact committed after
 source readback refuses payment opening; a healthy reread or financial block
 alone does not invalidate fresh payment proof. Account-only viewing remains
 independent of purchase lifecycle.
@@ -632,8 +637,9 @@ An `advance` response with `preflight_deadline_exceeded` also triggers a saved
 status read because the operation may already be durable. If advance is still
 waiting for its reply after five seconds, the product page checks saved status
 for the same purchase.
-A held, linked result makes the payment action available while that reply is
-pending. A confirmed release shows the saved outcome and lets the buyer
+While that reply is pending, a held periodic purchase can open payment when
+linked. A held one-time purchase can do so when `one_time_payment_ready=true`.
+A confirmed release shows the saved outcome and lets the buyer
 review the current terms if the product still has an available offer.
 If release commits between the purchase and hold reads, the response can pair
 an earlier state with `scope_held: false`. The product page confirms release only
@@ -653,14 +659,18 @@ saved.** and offers **Continue**. This action runs `advance` on the original
 purchase and rechecks subscription admission using the saved agreement binding.
 
 With the tab visible, the product page polls a held purchase in `created`,
-`preparing` or `awaiting_external_result`. After an uncertain confirmation it
-can poll for the current purchase by product. The cabinet polls only the
-selected purchase in those states. If overlapping list and point reads disagree,
+`preparing` or `awaiting_external_result`, and in `manual_review` while the
+reason is `purchase_pending`. After an uncertain confirmation it can poll for
+the current purchase by product. The cabinet polls the selected purchase. When
+its list entry shows a one-time purchase in `manual_review` without a reason,
+the cabinet reads its status immediately. A reason requiring operator action
+stops polling. If overlapping list and point reads disagree,
 the cabinet starts a fresh point read before offering payment. Routine polling
 starts after two seconds, then waits five and ten seconds between reads for up
-to two minutes. In `awaiting_external_result`, polling continues on a
-one-minute interval for up to two hours and two minutes from the start of that
-polling window. At the limit, the UI directs the buyer to the manual status check
+to two minutes. In `awaiting_external_result` or `manual_review` with
+`purchase_pending`, polling continues on a one-minute interval for up to
+two hours and two minutes from the start of that polling window. At the limit,
+the UI directs the buyer to the manual status check
 on the product page. Status reads use saved Portal records. Provider proof is
 collected by the purchase, Widget and recovery flows.
 
@@ -753,21 +763,21 @@ transitions. Reuse these owners when changing either path:
   uses durable `external_create_deadline` claim/apply through
   `domains/billing/background_recovery.py`; the unused financial scanner/query
   are removed. Reuse coalesced `external_create_recovery` work and active
-  deadlines, retaining source/recovery capacity separation. The embedded GET-only worker has isolated normal/urgent
+  deadlines, retaining source/recovery capacity separation. The embedded worker has isolated normal/urgent
   capacity; see [background operations](billing-background-operations.md).
 - `prepared-subscription:v1` observations are `preparation_only` /
   `not_paid_verified` or `source_negative`, with `paid_verified=false`; no
   positive trust is extended. They contain redacted original-proof evidence.
   First-binding persistence cannot rewrite an existing canonical subscription.
-  Shared claimed reconciliation owns ongoing lifecycle and trust. Payment
-  Widget, already-bound advance, worker and operator reconciliation acquire the
+  Shared claimed reconciliation owns ongoing lifecycle and trust. Periodic payment
+  Widget openings, already-bound advance, worker and operator reconciliation acquire the
   subscription lease before point reads and apply through the same fenced
   transaction. Repeated opens do not rebind financial operations or append
   preparation observations. ANY-765 adds committed paid state and authenticated
   cabinet reads. ANY-766 now implements consumer-scoped snapshot V3, durable
   policy/access floors and Kernel invalidation delivery;
   cabinet usage is implemented separately in Step 15. Preparation grants no paid access.
-- Payment presentation requires a committed complete identity/commercial match,
+- Periodic payment presentation requires a committed complete identity/commercial match,
   supported nonterminal lifecycle and final local session/customer/purchase
   admission after Client readiness. Waiting/unpaid and financially blocked
   subscriptions can be payable. Missing paid-cycle calendar dates do not block
