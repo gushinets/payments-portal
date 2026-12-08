@@ -46,7 +46,7 @@ from app.jobs.billing import BillingWorker
 from app.infrastructure.queries.backend_policies import install_policy
 from app.infrastructure.preflight import PreflightBudget, PreflightDeadlineExceeded
 from app.integrations.lbx import reconciliation as lbx_reconciliation
-from app.integrations.lbx.errors import LbxCreateCancelledNotSent, LbxScopeMismatch
+from app.integrations.lbx.errors import LbxScopeMismatch
 from app.models import (
     BillingProductAccessScope,
     BillingStateObservation,
@@ -416,10 +416,11 @@ async def test_one_time_provisioning_recovers_or_parks(
 
             with monkeypatch.context() as interrupted:
                 interrupted.setattr(PreflightBudget, "run", cancel_agreement_send)
-                with pytest.raises(LbxCreateCancelledNotSent):
+                with pytest.raises(asyncio.CancelledError) as cancelled:
                     await purchases.advance_purchase(
                         sources, config, factory=factory, token=TOKEN, purchase_id=purchase.id
                     )
+                assert type(cancelled.value) is asyncio.CancelledError
             assert transport.creates("/agreements") == 0
             saved = service.read_purchase(factory, purchase.user_id, purchase.id)
             agreement = next(item for item in saved.operations if item.kind == ExternalCreateOperationKind.AGREEMENT)
@@ -753,8 +754,9 @@ async def test_one_time_provisioning_recovers_or_parks(
                 with monkeypatch.context() as interrupted:
                     if scenario == "cancel_subscription_before_dispatch":
                         interrupted.setattr(PreflightBudget, "run", cancel_before_send)
-                        with pytest.raises(LbxCreateCancelledNotSent):
+                        with pytest.raises(asyncio.CancelledError) as cancelled:
                             await tick()
+                        assert type(cancelled.value) is asyncio.CancelledError
                     else:
                         interrupted.setattr(worker, "db", cancel_during_claim)
                         with pytest.raises(asyncio.CancelledError):
@@ -902,8 +904,9 @@ async def test_one_time_provisioning_recovers_or_parks(
 
                 with monkeypatch.context() as interrupted:
                     interrupted.setattr(PreflightBudget, "run", expire_and_cancel)
-                    with pytest.raises(asyncio.CancelledError):
+                    with pytest.raises(asyncio.CancelledError) as cancelled:
                         await tick()
+                    assert type(cancelled.value) is asyncio.CancelledError
                 assert transport.assignment_count == int(not no_send)
                 transport.assignment_connect_failed = False
                 with factory() as db:

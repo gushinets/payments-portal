@@ -14,12 +14,11 @@ from app.composition.catalog import catalog_preview
 from app.composition.purchase_discovery import find_financial as _find_financial, subscription_command
 from app.composition.purchase_offer import live_original, require_configured_seller
 from app.composition.purchase_terms import current_technical_terms
+from app.composition.purchase_send import claim_before_financial_send, send_claimed
 from app.composition.purchase_recovery import (
-    claim_before_financial_send,
     recover_financial as recover_financial,
     recover_one as _recover_one,
     retain_financial_point,
-    send_claimed,
 )
 from app.composition.sources import SourceResources
 from app.composition.reconciliation import reconcile_bound_purchase
