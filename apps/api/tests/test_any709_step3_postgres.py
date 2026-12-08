@@ -28,7 +28,7 @@ from app.domains.catalog.link_publication import publish_product_link
 from app.domains.purchases.contracts import Purchase, PurchaseMeaning, LegalSelection, PurchaseRefused
 from app.domains.purchases import financial, service
 from app.infrastructure.preflight import PreflightBudget
-from app.integrations.lbx.financial import NewAgreement
+from app.integrations.lbx.financial import CreateCancellation, NewAgreement
 from app.jobs.billing import BillingWorker
 from app.models import (
     BillingPurchaseScopeHold,
@@ -585,8 +585,10 @@ async def test_any709_step3_worker_binds_agreement_before_receipt(
         client = sources.require_lbx()
         create_agreement = client.create_agreement
 
-        async def deliver_after_worker(command: NewAgreement, *, budget: PreflightBudget) -> int:
-            provider_id = await create_agreement(command, budget=budget)
+        async def deliver_after_worker(
+            command: NewAgreement, *, budget: PreflightBudget, cancellation: CreateCancellation
+        ) -> int:
+            provider_id = await create_agreement(command, budget=budget, cancellation=cancellation)
             before = len(transport.requests)
             worker = BillingWorker(config, factory, client)
             try:

@@ -1,4 +1,4 @@
-"""One-time endpoints using the scoped LBX Server transport."""
+"""Financial CREATE and one-time endpoints on the scoped LBX Server transport."""
 
 from datetime import date
 from typing import TYPE_CHECKING, Any
@@ -6,7 +6,15 @@ from typing import TYPE_CHECKING, Any
 from app.infrastructure.preflight import PreflightBudget
 from app.integrations.lbx.dto import LbxCatalogService, LbxEnvelope
 from app.integrations.lbx.errors import LbxResponseInvalid
-from app.integrations.lbx.financial import MAX_FINANCIAL_INVENTORY_ROWS, require_provider_identity
+from app.integrations.lbx.financial import (
+    MAX_FINANCIAL_INVENTORY_ROWS,
+    AgreementCreated,
+    CreateCancellation,
+    NewAgreement,
+    NewSubscription,
+    SubscriptionCreated,
+    require_provider_identity,
+)
 from app.integrations.lbx.one_time import (
     AssignedService,
     AssignmentCreated,
@@ -21,14 +29,38 @@ from app.integrations.lbx.one_time import (
 )
 
 
-class OneTimeLbxRequests:
+class FinancialLbxRequests:
     if TYPE_CHECKING:
 
         async def _read[T](
             self, path: str, model: type[LbxEnvelope[T]], *, budget: PreflightBudget, body: dict[str, Any] | None = None
         ) -> T: ...
 
-        async def _create(self, path: str, model: type, body: dict[str, Any], *, budget: PreflightBudget) -> Any: ...
+        async def _create(
+            self,
+            path: str,
+            model: type,
+            body: dict[str, Any],
+            *,
+            budget: PreflightBudget,
+            cancellation: CreateCancellation | None = None,
+        ) -> Any: ...
+
+    async def create_agreement(
+        self, command: NewAgreement, *, budget: PreflightBudget, cancellation: CreateCancellation | None = None
+    ) -> int:
+        result = await self._create(
+            "/agreements", AgreementCreated, command.request_document(), budget=budget, cancellation=cancellation
+        )
+        return result.agreement_id
+
+    async def create_subscription(
+        self, command: NewSubscription, *, budget: PreflightBudget, cancellation: CreateCancellation | None = None
+    ) -> int:
+        result = await self._create(
+            "/subscriptions", SubscriptionCreated, command.request_document(), budget=budget, cancellation=cancellation
+        )
+        return result.subscription_id
 
     async def list_catalog_services(self, catalog_id: int, *, budget: PreflightBudget) -> list[LbxCatalogService]:
         require_provider_identity(catalog_id)
@@ -44,11 +76,20 @@ class OneTimeLbxRequests:
         return rows
 
     async def create_one_time_assignment(
-        self, instance_id: int, command: NewAssignment, *, budget: PreflightBudget
+        self,
+        instance_id: int,
+        command: NewAssignment,
+        *,
+        budget: PreflightBudget,
+        cancellation: CreateCancellation | None = None,
     ) -> int:
         require_provider_identity(instance_id)
         receipt = await self._create(
-            f"/one_time_services/{instance_id}", AssignmentCreated, command.model_dump(mode="json"), budget=budget
+            f"/one_time_services/{instance_id}",
+            AssignmentCreated,
+            command.model_dump(mode="json"),
+            budget=budget,
+            cancellation=cancellation,
         )
         return receipt.service_id
 
