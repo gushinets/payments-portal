@@ -19,7 +19,7 @@ from app.domains.catalog.publication import SessionFactory
 from app.domains.identity.services.auth import as_utc
 from app.domains.purchases import financial, service
 from app.domains.purchases.contracts import Purchase
-from app.domains.purchases.preparation import FINANCIAL_HINT_SCHEMA
+from app.domains.purchases.evidence import FINANCIAL_HINT_SCHEMA
 from app.infrastructure.persistence.billing_work import coalesce, ensure_recovery
 from app.infrastructure.queries import (
     billing_background as queries,

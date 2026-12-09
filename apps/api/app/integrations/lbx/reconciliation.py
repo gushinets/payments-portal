@@ -427,8 +427,6 @@ async def prove_one_time_settlement(
         or proof.commercial != CommercialProof.MATCH
         or configuration.lbx_provider_origin != ONE_TIME_TEST_ORIGIN
         or accepted.seller_id != ONE_TIME_TEST_SELLER
-        or agreement.agreement_id != int(subject.agreement_id)
-        or point.subscription_id != int(subject.provider_subscription_id)
     ):
         return proof
     since = provider_payment_day(agreement.create_date) if agreement.create_date else None

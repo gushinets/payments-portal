@@ -8,7 +8,7 @@ from typing import Any
 from starlette.concurrency import run_in_threadpool
 
 from app.composition.purchase_recovery import read_purchase_customer
-from app.composition.purchase_discovery import read_inventory_original
+from app.composition.purchase_discovery import bound_owners, one_time_discovery_paused, read_inventory_original
 from app.composition.purchase_late_objects import (
     CanonicalPointObserver,
     InventorySubscriptionRead,
@@ -110,18 +110,8 @@ async def collect_inventory(
     complete = True
     localized_unknown_lifecycle = False
     conflicting_bindings: set[str] = set()
-    bindings = {
-        operation.bound_id: purchase
-        for purchase in initial
-        for operation in purchase.operations
-        if operation.kind == Kind.SUBSCRIPTION and operation.bound_id is not None
-    }
-    agreements = {
-        operation.bound_id: purchase
-        for purchase in initial
-        for operation in purchase.operations
-        if operation.kind == Kind.AGREEMENT and operation.bound_id is not None
-    }
+    bindings = bound_owners(initial, Kind.SUBSCRIPTION)
+    agreements = bound_owners(initial, Kind.AGREEMENT)
     if len(bindings) > MAX_RELEVANT_SUBSCRIPTIONS:
         return InventoryResult(current, initial, (), (), False)
     retain_late_point = partial(
@@ -285,29 +275,14 @@ async def collect_inventory(
             paused_original = False
             if candidate is not None and known is None and owner is not None:
                 operation = next(op for op in owner.operations if op.kind == Kind.SUBSCRIPTION)
-                one_time = owner.accepted.offer.one_time_amount is not None
                 reuses_original = (
-                    reuse is not None
-                    and owner.id == reuse.purchase.id
-                    and str(candidate.subscription_id) == reuse.provider_id
+                    reuse is not None and owner.id == reuse.purchase.id and provider_id == reuse.provider_id
                 )
-                paused_original = (
-                    one_time
-                    and operation.bound_id is None
-                    and not reuses_original
-                    and (
-                        operation.state == State.MANUAL_REVIEW
-                        or (operation.deadline is not None and operation.deadline <= started)
-                    )
-                )
+                paused_original = not reuses_original and one_time_discovery_paused(owner, operation, started)
                 if counts[candidate.agreement_id] == 1 and operation.bound_id is None and not paused_original:
                     if reuse is not None and reuses_original:
                         proof = reuse.proof
                     elif operation.state in {State.POSSIBLE_SEND, State.UNKNOWN, State.MANUAL_REVIEW}:
-                        if one_time and candidate.outer_id != operation.key:
-                            conflicts.add(owner.id)
-                            complete = False
-                            continue
                         try:
                             proof = await read_inventory_original(
                                 client,
@@ -315,7 +290,7 @@ async def collect_inventory(
                                 owner,
                                 operation,
                                 current,
-                                provider_id,
+                                candidate,
                                 factory=factory,
                                 budget=budget,
                                 delegate=delegate,

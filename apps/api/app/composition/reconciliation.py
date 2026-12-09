@@ -51,7 +51,11 @@ from app.integrations.lbx.errors import LbxScopeMismatch
 from app.integrations.lbx.financial import Subscription
 from app.integrations.lbx.reconciliation import SubscriptionPointRead, timely_point
 from app.integrations.lbx.reconciliation import read_subscription_proof as read_lbx_subscription_proof
-from app.models import BillingStateObservation, ExternalSubscription, ExternalSubscriptionFinancialAccessStatus as Financial
+from app.models import (
+    BillingStateObservation,
+    ExternalSubscription,
+    ExternalSubscriptionFinancialAccessStatus as Financial,
+)
 from app.models import ExternalCreateOperationKind as Kind
 
 type CanonicalProofReader = Callable[[CanonicalPointObserver], Awaitable[SubscriptionProof]]

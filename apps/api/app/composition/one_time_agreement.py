@@ -37,8 +37,6 @@ async def dedicated_agreement(
         raise PurchaseRefused("purchase_not_prepared", 409)
     agreement = await client.get_agreement(agreement_id=int(op.bound_id), budget=budget)
     prove_agreement(agreement, user_id=int(customer.provider_id), seller_id=purchase.accepted.seller_id, number=op.key)
-    if agreement.agreement_id != int(op.bound_id):
-        raise LbxScopeMismatch()
     closed = agreement_is_closed(agreement)
     if (
         agreement.create_date != op.agreement_create_date.isoformat()
@@ -72,11 +70,7 @@ async def find_original_subscription(
     if not rows:
         return None
     point = await client.get_subscription(subscription_id=rows[0].subscription_id, budget=budget)
-    if (
-        point.subscription_id != rows[0].subscription_id
-        or point.agreement_id != agreement.agreement_id
-        or point.outer_id not in {None, key}
-    ):
+    if point.agreement_id != agreement.agreement_id or point.outer_id not in {None, key}:
         raise LbxScopeMismatch()
     return point
 

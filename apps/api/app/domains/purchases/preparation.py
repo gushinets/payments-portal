@@ -8,7 +8,6 @@ from sqlalchemy.orm import Session
 
 from app.domains.billing.customer_reviews import customer_admission_reviews
 from app.domains.purchases.financial_points import (
-    FINANCIAL_HINT_SCHEMA as FINANCIAL_HINT_SCHEMA,
     frozen_financial_request,
     pending_financial_request,
     lock_original_customer,
@@ -188,17 +187,21 @@ def one_time_discovery_expired(db: Session, operation: ExternalCreateOperation) 
     return deadline is None or as_utc(deadline) <= as_utc(database_now(db))
 
 
-def verify_automatic_bind(
+def verify_automatic_recovery(
     db: Session,
     row: PurchaseIntent,
     purchase: Purchase,
     expected: FinancialOperation,
     operation: ExternalCreateOperation,
     claim: WorkClaim,
+    *,
+    check_generation: bool = False,
 ) -> None:
     from app.domains.billing.background_recovery import pause_expired_recovery
 
     job = verify_financial_worker(db, row, purchase, expected, claim)
+    if check_generation and job.enqueue_generation != claim.generation:
+        raise PurchaseRefused("billing_work_stale", 409)
     if job.work_kind == BillingWorkKind.ONE_TIME_PURCHASE:
         if one_time_discovery_expired(db, operation):
             raise PurchaseRefused("one_time_discovery_expired", 409)

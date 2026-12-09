@@ -217,8 +217,7 @@ class LbxServerClient(FinancialLbxRequests):
         budget: PreflightBudget,
         cancellation: CreateCancellation | None = None,
     ) -> Any:
-        # Application has durably claimed possible_send. No POST retry or POST
-        # reauthentication is allowed, even for 401/5xx/malformed success.
+        # After possible_send, never retry or reauthenticate POST, even for 401/5xx/malformed success.
         source_task: asyncio.Task[Any] | None = None
         dispatched = False
         subscription = SubscriptionSend() if path == "/subscriptions" else None
