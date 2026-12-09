@@ -89,6 +89,7 @@ class CheckoutTransport(PurchaseTransport):
     payment_currency = "руб"
     decimal_payment_amount = False
     charge_visible = True
+    rotate_agreement_link = False
     assignment_count = 0
     assignment_uncertain = False
     assignment_connect_failed = False
@@ -203,6 +204,8 @@ class CheckoutTransport(PurchaseTransport):
             self.funding = "settled"
             return self.response({}, status=500)
         if route.startswith("/agreements/") and self.agreements:
+            if self.rotate_agreement_link:
+                self.agreements[0]["agreement_link"] = f"/checkout/{len(self.requests)}"
             self.agreements[0].update(
                 balance={
                     "empty": 0,
@@ -216,6 +219,7 @@ class CheckoutTransport(PurchaseTransport):
                 credit=0,
             )
         if route in ("/payment_methods", "/payments", "/prepayments", "/charges", "/balance_changes"):
+            self.requests.append(request)
             ledger = sample(agreement_id=self.agreement_id, subscription_id=self.subscription_id, component=1001).ledger
             ledger.payments[0] = ledger.payments[0].model_copy(
                 update={"payment_id": self.payment_id, "currency_symbol": self.payment_currency}
@@ -1034,8 +1038,12 @@ async def test_one_time_provisioning_recovers_or_parks(
                     assert transport.assignment_count == 1
                 if scenario.startswith("late_blank_worker_empty_"):
                     transport.hide.add("/subscriptions")
+                    requests_before = len(transport.requests)
                     await tick()
                     transport.hide.remove("/subscriptions")
+                    assert sum(
+                        request.url.path.endswith("/payments") for request in transport.requests[requests_before:]
+                    ) == int(not after_assignment)
                     with factory() as db:
                         job = db.get(BillingWorkItem, op.id)
                         assert job.work_state == BillingWorkState.PENDING
@@ -1406,6 +1414,7 @@ async def test_one_time_provisioning_recovers_or_parks(
     "scenario",
     [
         "linked_refund",
+        "agreement_link_changes_during_readback",
         "invalid_ended_agreement_date",
         "linked_financial_block",
         "linked_administrative_block",
@@ -1531,6 +1540,7 @@ async def test_widget_purchase_recovers_once_and_refund_survives_stale_read(
         await process(BillingWorkKind.ONE_TIME_PURCHASE)
         assert not committed().document.grants
         transport.charge_visible = True
+        transport.rotate_agreement_link = scenario == "agreement_link_changes_during_readback"
         if scenario == "operator_refund_races_repeated_review":
             # A competing subscription on a different agreement triggers the ordinary inventory review.
             transport.agreements.append(transport.agreements[0] | {"agreement_id": 602})
@@ -1799,6 +1809,8 @@ async def test_widget_purchase_recovers_once_and_refund_survives_stale_read(
         unrelated_snapshot = read_access_snapshot(factory, config, purchase.user_id, unrelated)
         assert not unrelated_snapshot.document.allowances and not unrelated_snapshot.document.grants
 
+        if scenario == "agreement_link_changes_during_readback":
+            return
         if scenario == "invalid_ended_agreement_date":
             subscription_id = service.linked_subscription_id(factory, purchase)
             with factory() as db:

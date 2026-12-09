@@ -135,8 +135,6 @@ async def find_financial(
         agreement, user_id=int(customer.provider_id), seller_id=purchase.accepted.seller_id, number=agreement_op.key
     )
     one_time = purchase.accepted.offer.one_time_amount is not None
-    if one_time and agreement.agreement_id != agreement_id:
-        raise LbxScopeMismatch()
     if agreement_is_closed(agreement) and operation.state in {State.PENDING, State.PROVEN_NOT_SENT}:
         raise PurchaseRefused("purchase_not_prepared", 409)
     rows = await timely_point(
@@ -160,11 +158,7 @@ async def find_financial(
     if not ids:
         return None
     point = await timely_point(lambda: client.get_subscription(subscription_id=ids[0], budget=budget), budget)
-    if one_time and (
-        point.subscription_id != ids[0]
-        or point.agreement_id != agreement_id
-        or point.outer_id not in {None, operation.key}
-    ):
+    if one_time and (point.agreement_id != agreement_id or point.outer_id not in {None, operation.key}):
         raise LbxScopeMismatch()
     if operation.state in {State.PENDING, State.PROVEN_NOT_SENT}:
         prove_effective_terms(

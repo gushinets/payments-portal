@@ -334,18 +334,20 @@ async def _provision(
         client, purchase, customer, budget, require_open=target.assignment_attempted
     )
     today = current_billing_date()
-    ledger = await read_ledger(client, agreement, since, today, budget)
     selected = purchase.accepted.selection
 
-    if not target.assignment_attempted and (before_subscription or not ledger.charges):
-        if payments := ledger.conflicting_payments(agreement, amount):
+    funded = False
+    if not target.assignment_attempted:
+        ledger = await read_ledger(client, agreement, since, today, budget)
+        if (before_subscription or not ledger.charges) and (payments := ledger.conflicting_payments(agreement, amount)):
             return await delegate(
                 _park_purchase, factory, purchase, op, claim, reason=ONE_TIME_PAYMENT_REVIEW, payments=payments
             )
+        funded = ledger.funded(agreement, amount, since, today)
     if agreement_is_closed(agreement):
         raise PurchaseRefused("purchase_not_prepared", 409)
     if before_subscription:
-        if not ledger.funded(agreement, amount, since, today):
+        if not funded:
             return await delegate(_finish, factory, claim, done=False)
         if await find_original_subscription(client, agreement, op.key, budget) is not None:
             raise LbxScopeMismatch()
@@ -436,7 +438,7 @@ async def _provision(
             sources, configuration, purchase, op, customer, factory, budget=budget, work_claim=claim, delegate=delegate
         )
         return await delegate(_finish, factory, claim, done=bound)
-    if target.assignment_attempted or not ledger.funded(agreement, amount, since, today):
+    if not funded:
         if target.deadline_review and target.assignment_readback_remaining is None:
             return await delegate(_pause, factory, claim)
         return await delegate(_finish, factory, claim, done=False)
