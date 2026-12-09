@@ -38,7 +38,7 @@ from app.main import create_app
 
 from apps.api.tests.support.any709_step1 import link_selection, recording, step1_settings
 from apps.api.tests.support.backend_consumers import backend_consumer, second_consumer
-from apps.api.tests.support.kernel import manifest_fixture, resign
+from apps.api.tests.support.kernel import TLSReadFailureStream, manifest_fixture, resign
 
 pytestmark = pytest.mark.anyio
 
@@ -282,7 +282,7 @@ async def test_unmetered_legacy_publication_cannot_erase_an_explicit_source_owne
 
 @pytest.mark.parametrize("reverse", [False, True])
 @pytest.mark.parametrize("failed_host", ["kernel.example.test", "summary.example.test"])
-@pytest.mark.parametrize("failure", ["network", "timeout", "server", "auth", "scope", "mismatch", "malformed"])
+@pytest.mark.parametrize("failure", ["network", "timeout", "tls", "server", "auth", "scope", "mismatch", "malformed"])
 async def test_discovery_keeps_healthy_sibling_in_either_order(
     monkeypatch: pytest.MonkeyPatch, reverse: bool, failed_host: str, failure: str
 ) -> None:
@@ -299,6 +299,8 @@ async def test_discovery_keeps_healthy_sibling_in_either_order(
             raise httpx.ConnectError("offline", request=request)
         if failure == "timeout":
             raise httpx.ReadTimeout("offline", request=request)
+        if failure == "tls":
+            return httpx.Response(200, headers={"content-type": "application/json"}, stream=TLSReadFailureStream())
         if failure == "mismatch":
             manifest = summary_manifest()
             manifest["tenant_id"] = "other"
@@ -336,6 +338,40 @@ async def discovery_client(
         )
         async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://portal.test") as client:
             yield client, sources
+
+
+async def test_discovery_recovers_on_next_request_after_all_sources_fail_tls() -> None:
+    failing = True
+    streams: list[TLSReadFailureStream] = []
+
+    def respond(request: httpx.Request) -> httpx.Response:
+        if failing:
+            stream = TLSReadFailureStream()
+            streams.append(stream)
+            return httpx.Response(200, headers={"content-type": "application/json"}, stream=stream)
+        manifest = manifest_fixture() if request.url.host == "kernel.example.test" else summary_manifest()
+        return httpx.Response(200, json=manifest)
+
+    async with discovery_client(source_settings(kernel_max_retries=0), respond) as (client, _):
+        unavailable = await client.get("/api/catalog/products")
+        assert unavailable.status_code == 503
+        assert unavailable.headers["cache-control"] == "no-store"
+        assert unavailable.json() == {
+            "detail": {"code": "catalog_unavailable", "reason": "catalog_sources_unavailable"}
+        }
+        assert len(streams) == 2
+        assert all(stream.closed for stream in streams)
+
+        failing = False
+        recovered = await client.get("/api/catalog/products")
+        assert recovered.status_code == 200
+        assert recovered.headers["cache-control"] == "no-store"
+        assert recovered.json()["completeness"] == "complete"
+        assert [row["product_id"] for row in recovered.json()["products"]] == [
+            "brief_decoder",
+            "proposal_ai",
+            "synthetic_summary",
+        ]
 
 
 @pytest.mark.parametrize(

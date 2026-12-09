@@ -25,6 +25,7 @@ from apps.api.tests.support.kernel import (
     CONTRACT,
     EXPECTED_DIGEST,
     TOKEN,
+    TLSReadFailureStream,
     independent_digest,
     kernel_settings,
     manifest_fixture,
@@ -323,6 +324,27 @@ async def test_bounded_subtimeout_retries_then_safe_timeout_failure() -> None:
         assert sources.preflight.active_count == 0
     assert requests == 2
     assert TOKEN not in str(error.value)
+
+
+async def test_tls_body_failure_is_retryable_and_releases_admission() -> None:
+    streams: list[TLSReadFailureStream] = []
+
+    def respond(_: httpx.Request) -> httpx.Response:
+        assert all(stream.closed for stream in streams)
+        stream = TLSReadFailureStream()
+        streams.append(stream)
+        return httpx.Response(200, headers={"content-type": "application/json"}, stream=stream)
+
+    async with source_resources(
+        kernel_settings(kernel_max_retries=1, kernel_retry_delay_seconds=0, preflight_max_active=1),
+        kernel_transport=httpx.MockTransport(respond),
+    ) as sources:
+        async with sources.preflight.operation() as budget:
+            with pytest.raises(KernelUnavailable):
+                await sources.require_kernel().fetch_manifest(budget=budget)
+        assert len(streams) == 2
+        assert all(stream.closed for stream in streams)
+        assert sources.preflight.active_count == sources.preflight.waiting_count == 0
 
 
 @pytest.mark.parametrize("status", [401, 403])

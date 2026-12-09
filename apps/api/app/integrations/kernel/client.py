@@ -4,6 +4,7 @@ import asyncio
 import hashlib
 import json
 import re
+import ssl
 from collections.abc import AsyncIterator
 from dataclasses import dataclass
 from datetime import datetime
@@ -407,7 +408,7 @@ class PlatformKernelClient:
             raise KernelPoolTimeout() from None
         except httpx.TimeoutException:
             raise KernelTimeout() from None
-        except httpx.TransportError:
+        except (httpx.TransportError, ssl.SSLError):
             raise KernelUnavailable() from None
 
     async def aclose(self) -> None:
