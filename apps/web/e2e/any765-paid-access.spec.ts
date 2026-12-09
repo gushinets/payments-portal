@@ -38,24 +38,31 @@ async function syntheticPaidCabinet(page: Page) {
 }
 
 const a = ru.Account.products.paid;
-test("returning to the cabinet removes payment from an unselected settled purchase", async ({ page }) => {
-  const state = await syntheticPaidCabinet(page);
-  state.firstPurchase = { ...savedPurchase, state: "preparing", one_time_payment_ready: true };
-  state.paid = emptyPaidState();
-  await page.goto("/ru/account");
-  const card = page.getByRole("article").filter({ hasText: savedPurchase.product_id });
-  const pay = card.getByRole("button", { name: ru.Billing.pay });
-  await expect(pay).toBeEnabled();
-  await expect(page.getByRole("combobox", { name: ru.Billing.selectedPurchase })).toHaveValue("");
+for (const outcome of ["settled", "refunded"] as const) {
+  test(`returning to the cabinet removes payment from an unselected ${outcome} purchase`, async ({ page }, testInfo) => {
+    const state = await syntheticPaidCabinet(page);
+    state.firstPurchase = { ...savedPurchase, state: "preparing", one_time_payment_ready: true };
+    state.paid = emptyPaidState();
+    await page.goto("/ru/account");
+    const card = page.getByRole("article").filter({ hasText: savedPurchase.product_id });
+    const pay = card.getByRole("button", { name: ru.Billing.pay });
+    await expect(page.getByText(a.empty, { exact: true })).toBeVisible();
+    await expect(pay).toBeEnabled();
+    await expect(page.getByRole("combobox", { name: ru.Billing.selectedPurchase })).toHaveValue("");
 
-  state.firstPurchase = { ...savedPurchase, one_time_payment_ready: false };
-  state.paid = paidState();
-  await page.evaluate(() => window.dispatchEvent(new Event("focus")));
-  await expect(card.getByText(a.confirmed)).toBeVisible();
-  await expect(pay).toHaveCount(0);
-  await expect(card.getByText(ru.Purchase.oneTimePackage)).toBeVisible();
-  expect(state.bootstraps).toEqual([]);
-});
+    state.firstPurchase = { ...savedPurchase, one_time_payment_ready: false };
+    state.paid = outcome === "refunded" ? paidState({
+      access_revision: 2, grants: [], allowances: [], effective_until: null,
+      products: [{ product_id: savedPurchase.product_id, status: "no_paid_access", observed_at: null, effective_until: null }]
+    }) : paidState();
+    await page.evaluate(() => window.dispatchEvent(new Event("focus")));
+    await expect(card.getByText(outcome === "refunded" ? a.no_paid_access : a.confirmed)).toBeVisible();
+    await expect(pay).toHaveCount(0);
+    await expect(card.getByText(ru.Purchase.oneTimePackage)).toBeVisible();
+    expect(state.bootstraps).toEqual([]);
+    if (outcome === "refunded") await page.screenshot({ path: testInfo.outputPath("refunded-purchase.png") });
+  });
+}
 
 test("authenticated cabinet shows committed access independently per product with honest usage and accessible layout", async ({ page }, testInfo) => {
   const pageErrors: string[] = [];
