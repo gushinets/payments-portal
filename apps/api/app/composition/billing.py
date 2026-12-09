@@ -268,7 +268,7 @@ async def _verify_one_time_widget(
     from app.composition.purchase_recovery import read_purchase_customer
 
     amount = purchase.accepted.offer.one_time_amount
-    if amount is None or not purchase.one_time_payment_ready:
+    if amount is None:
         raise PurchaseRefused("purchase_not_prepared", 409)
     client = sources.require_lbx()
     await read_purchase_customer(client, customer, budget, factory=factory)

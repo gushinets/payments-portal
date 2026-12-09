@@ -67,7 +67,10 @@ A fresh database has exactly 30 application tables: ten retained
 identity/session/legal tables, fifteen original external-billing persistence
 tables, one current product-link pointer, one purchase mutex, one session
 delegation table, one backend policy guard and one code-issuance budget table.
-The Alembic chain above is linear and has one current head. Revision
+The graph has one current head. Revision `20261218_0016` joins the independent
+ANY-821 and ANY-937 migrations from `20261123_0014`. Upgrading from either branch
+applies the missing migration and retains the existing revision history.
+Revision
 `20261029_0003` belongs to ANY-709, `20261028_0005` to ANY-715 and
 `20261031_0006` to ANY-765 and `20261110_0007`/`20261110_0008`/`20261111_0009`/`20261111_0010` to ANY-766.
 Revision `20261110_0007` adds only `kernel_session_delegations`; revision

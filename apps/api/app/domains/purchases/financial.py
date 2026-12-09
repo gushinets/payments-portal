@@ -29,14 +29,22 @@ from app.domains.purchases.contracts import (
     PurchaseRefused,
     PurchaseInventoryIncomplete,
 )
+from app.domains.purchases.evidence import FINANCIAL_HINT_SCHEMA
 from app.domains.purchases.financial_points import (
-    FINANCIAL_HINT_SCHEMA,
+    original_request as original_request,
     pending_financial_request,
     proven_not_sent as proven_not_sent,
     record_receipt as record_receipt,
 )
 from app.domains.billing.purchase_resolution_audit import require_available_object
-from app.domains.purchases.preparation import record_first_binding, record_preparation_incident, require_one_time_claim, verify_binding_proof, verify_financial_worker, verify_automatic_bind
+from app.domains.purchases.preparation import (
+    record_first_binding,
+    record_preparation_incident,
+    require_one_time_claim,
+    verify_binding_proof,
+    verify_financial_worker,
+    verify_automatic_recovery,
+)
 from app.domains.purchases.service import _locked, _operation, _verify_original_consent, read_point_history
 from app.infrastructure.queries import purchases as queries
 from app.infrastructure.queries.billing_customers import customer_operation, open_customer_reviews, recovery_work
@@ -364,36 +372,6 @@ def changed_unsent_terms(factory: SessionFactory, purchase: Purchase) -> None:
         db.commit()
 
 
-def original_request(
-    factory: SessionFactory,
-    purchase: Purchase,
-    expected: FinancialOperation,
-    command: FinancialRequestDocument,
-    *,
-    resolution: ReviewResolution | None = None,
-) -> bool:
-    """Reject unproved history before discovery; recheck it at the actual bind."""
-    with factory() as db:
-        _locked(db, purchase)
-        operation = next(
-            op for op in queries.operations(db, purchase.id, lock=True) if op.create_operation_id == expected.id
-        )
-        if operation.bound_external_object_id is not None:
-            if resolution is not None:
-                raise PurchaseRefused("billing_review_stale", 409)
-            return False
-        if operation.send_fence != expected.fence:
-            raise PurchaseRefused("billing_review_stale" if resolution is not None else "purchase_pending", 409)
-        if pending_financial_request(operation, purchase) != command:
-            raise PurchaseRefused("purchase_history_unproven", 409)
-        if resolution is None and any(
-            case.reason_code != unknown_outcome_reason(operation.operation_kind)
-            for case in open_customer_reviews(db, operation.create_operation_id)
-        ):
-            raise PurchaseRefused("purchase_review_required", 409)
-        return True
-
-
 def _bind_financial(
     factory: SessionFactory,
     purchase: Purchase,
@@ -420,7 +398,7 @@ def _bind_financial(
         require_clear_late_scope(db, row)
         require_available_object(db, row.external_billing_account_id, op.operation_kind, str(provider_id))
         if work_claim is not None:
-            verify_automatic_bind(db, row, purchase, expected, op, work_claim)
+            verify_automatic_recovery(db, row, purchase, expected, op, work_claim)
         existing = queries.linked_subscription(db, purchase.id)
         if existing is not None:
             raise PurchaseRefused("purchase_review_required", 409)

@@ -7,7 +7,7 @@ acknowledgement or the caller disappears. Only original fenced point proof binds
 
 from __future__ import annotations
 
-from datetime import date, datetime
+from datetime import datetime
 from uuid import UUID, uuid4
 
 from sqlalchemy.orm import Session
@@ -40,8 +40,7 @@ from app.domains.purchases.contracts import (
     PurchaseRefused,
 )
 from app.domains.purchases.technical_terms import AcceptedTechnicalTerms
-from app.domains.purchases.evidence import accepted as accepted
-from app.domains.purchases.preparation import pending_one_time_recovery
+from app.domains.purchases.evidence import accepted as accepted, financial_dates
 from app.infrastructure.queries.billing_customers import (
     customer_operation,
     open_customer_reviews,
@@ -132,25 +131,7 @@ def read_point_history(work: BillingWorkItem | None, kind: Kind) -> FinancialPoi
 
 
 def _operation(db: Session, operation: ExternalCreateOperation, *, may_send: bool = False) -> FinancialOperation:
-    agreement_date = None
-    one_time_start_date = None
-    if operation.operation_kind == Kind.AGREEMENT and operation.recovery_hint_schema_version == "financial-create:v1":
-        try:
-            agreement_date = date.fromisoformat(operation.recovery_hint_document["request"]["create_date"])
-        except (KeyError, TypeError, ValueError):
-            raise PurchaseRefused("purchase_history_unproven", 409) from None
-    if (
-        operation.operation_kind == Kind.SUBSCRIPTION
-        and operation.recovery_hint_schema_version == "financial-create:v1"
-    ):
-        request = operation.recovery_hint_document.get("request")
-        if not isinstance(request, dict):
-            raise PurchaseRefused("purchase_history_unproven", 409)
-        if "subscription_start_date" in request:
-            try:
-                one_time_start_date = datetime.fromisoformat(request["subscription_start_date"]).date()
-            except (TypeError, ValueError):
-                raise PurchaseRefused("purchase_history_unproven", 409) from None
+    agreement_date, one_time_start_date = financial_dates(operation)
     work = recovery_work(db, operation.create_operation_id)
     candidate = work.payload_document.get("candidate_id") if work else None
     for value in (candidate, operation.bound_external_object_id):
@@ -237,6 +218,8 @@ def _snapshot(db: Session, row: PurchaseIntent) -> Purchase:
     if row.state == IntentState.FAILED_BEFORE_EXTERNAL_EFFECT:
         reason = "terms_changed"
     elif row.state == IntentState.MANUAL_REVIEW:
+        from app.domains.purchases.preparation import pending_one_time_recovery
+
         cases = [case for op in operations for case in open_customer_reviews(db, op.id)]
         reasons = {case.reason_code for case in cases}
         reason = (

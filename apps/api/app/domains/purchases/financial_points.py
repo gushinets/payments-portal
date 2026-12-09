@@ -11,11 +11,14 @@ from app.domains.billing.contracts import CustomerOpen
 from app.domains.billing.customers import lock_customer
 from app.domains.billing.financial_point import FinancialPoint, FinancialPointHistory, ProviderObjectId
 from app.domains.billing.purchase_resolution_contracts import ResolutionScope
-from app.domains.billing.work import verify_claim, verify_operation_claim
+from app.domains.billing.work import verify_claim
 from app.domains.billing.work_contracts import WorkClaim
 from app.domains.catalog.publication import SessionFactory
 from app.domains.identity.services.auth import as_utc
 from app.domains.purchases import service
+from app.domains.purchases.evidence import FINANCIAL_HINT_SCHEMA
+from app.domains.billing.operator_cases import unknown_outcome_reason
+from app.domains.billing.operator_contracts import ReviewResolution
 from app.domains.purchases.contracts import (
     FinancialOperation,
     FinancialRequestDocument,
@@ -25,7 +28,12 @@ from app.domains.purchases.contracts import (
 )
 from app.infrastructure.persistence.billing_work import ensure_recovery
 from app.infrastructure.queries import purchases as queries
-from app.infrastructure.queries.billing_customers import BillingRowLockBusy, customer_operation, recovery_work
+from app.infrastructure.queries.billing_customers import (
+    BillingRowLockBusy,
+    customer_operation,
+    open_customer_reviews,
+    recovery_work,
+)
 from app.infrastructure.queries import billing_reconciliation
 from app.models import (
     BillingWorkKind,
@@ -42,9 +50,6 @@ from app.models import (
 
 class FinancialPointBoundElsewhere(PurchaseInventoryIncomplete):
     """A provider candidate already has a permanent local owner."""
-
-
-FINANCIAL_HINT_SCHEMA = "financial-create:v1"
 
 
 @dataclass(frozen=True)
@@ -90,14 +95,9 @@ def lock_financial_recovery_source(
     ):
         raise PurchaseRefused("purchase_late_case_stale", 409)
     if work_claim is not None:
-        from app.domains.billing.background_recovery import pause_expired_recovery
+        from app.domains.purchases.preparation import verify_automatic_recovery
 
-        work = verify_operation_claim(db, work_claim, op.create_operation_id)
-        if work.enqueue_generation != work_claim.generation:
-            raise PurchaseRefused("billing_work_stale", 409)
-        if pause_expired_recovery(db, op, scope.account_id):
-            db.commit()
-            raise PurchaseRefused("billing_work_stale", 409)
+        verify_automatic_recovery(db, row, purchase, expected, op, work_claim, check_generation=True)
 
 
 def frozen_financial_request(operation: ExternalCreateOperation, purchase: Purchase) -> FinancialRequestDocument:
@@ -120,6 +120,36 @@ def pending_financial_request(operation: ExternalCreateOperation, purchase: Purc
     if operation.operation_state not in {State.POSSIBLE_SEND, State.UNKNOWN, State.MANUAL_REVIEW}:
         raise PurchaseRefused("purchase_history_unproven", 409)
     return frozen_financial_request(operation, purchase)
+
+
+def original_request(
+    factory: SessionFactory,
+    purchase: Purchase,
+    expected: FinancialOperation,
+    command: FinancialRequestDocument,
+    *,
+    resolution: ReviewResolution | None = None,
+) -> bool:
+    """Reject unproved history before discovery; recheck it at the actual bind."""
+    with factory() as db:
+        service._locked(db, purchase)
+        operation = next(
+            op for op in queries.operations(db, purchase.id, lock=True) if op.create_operation_id == expected.id
+        )
+        if operation.bound_external_object_id is not None:
+            if resolution is not None:
+                raise PurchaseRefused("billing_review_stale", 409)
+            return False
+        if operation.send_fence != expected.fence:
+            raise PurchaseRefused("billing_review_stale" if resolution is not None else "purchase_pending", 409)
+        if pending_financial_request(operation, purchase) != command:
+            raise PurchaseRefused("purchase_history_unproven", 409)
+        if resolution is None and any(
+            case.reason_code != unknown_outcome_reason(operation.operation_kind)
+            for case in open_customer_reviews(db, operation.create_operation_id)
+        ):
+            raise PurchaseRefused("purchase_review_required", 409)
+        return True
 
 
 def lock_original_customer(
@@ -203,16 +233,13 @@ def retain_original_point(
                 ):
                     raise PurchaseRefused("billing_work_stale", 409)
             else:
-                from app.domains.billing.background_recovery import pause_expired_recovery
+                from app.domains.purchases.preparation import verify_automatic_recovery
 
                 source = recovery_operation or expected
                 recovering = operations.get(source.id)
                 if recovering is None or recovering.send_fence != source.fence:
                     raise PurchaseRefused("billing_work_stale", 409)
-                verify_operation_claim(db, work_claim, source.id)
-                if pause_expired_recovery(db, recovering, purchase.account_id):
-                    db.commit()
-                    raise PurchaseRefused("billing_work_stale", 409)
+                verify_automatic_recovery(db, row, purchase, source, recovering, work_claim)
 
         if expected.bound_id is None and queries.financial_object_bound_elsewhere(db, op, point.provider_object_id):
             raise FinancialPointBoundElsewhere()

@@ -49,7 +49,6 @@ class Agreement(PrivateDto):
     is_offer: bool | None = None
     create_date: str | None = None
     close_date: str | None = None
-    agreement_link: str | None = None
     balance: ExactNumber | None = None
     credit: ExactNumber | None = None
 

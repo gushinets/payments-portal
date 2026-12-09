@@ -1,6 +1,5 @@
 """Shared original proof and binding, with a worker-only subscription repeat."""
 
-from app.composition.purchase_send import send_claimed
 from collections.abc import Awaitable, Callable
 from dataclasses import replace
 from typing import Any
@@ -17,6 +16,7 @@ from app.composition.purchase_late_objects import (
 )
 from app.composition.purchase_observation import prepared_subscription_observation
 from app.composition.purchase_offer import matches_billing_offer, require_configured_seller
+from app.composition.purchase_send import send_claimed
 from app.composition.sources import SourceResources
 from app.core.settings import Settings
 from app.domains.billing.late_purchase_cases import late_original, start_late_read
