@@ -183,7 +183,8 @@
         "deadlinePending": "El acceso se está actualizando tras un vencimiento. Inténtalo más tarde.",
         "empty": "Aún no hay acceso de pago.",
         "openProduct": "Abrir producto",
-        "launchUnavailable": "El inicio del producto no está configurado."
+        "launchUnavailable": "El inicio del producto no está configurado.",
+        "promptOptimizerLaunchHint": "Abre Prompt Optimizer desde el menú de extensiones de Chrome. Si se te pide que inicies sesión, usa la misma cuenta con la que compraste el paquete."
       },
       "usage": {
         "current": "Uso del límite actual",

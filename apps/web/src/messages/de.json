@@ -183,7 +183,8 @@
         "deadlinePending": "Der Zugriff wird nach einer Frist aktualisiert. Bitte später erneut versuchen.",
         "empty": "Es besteht noch kein bezahlter Zugriff.",
         "openProduct": "Produkt öffnen",
-        "launchUnavailable": "Der Produktstart ist nicht konfiguriert."
+        "launchUnavailable": "Der Produktstart ist nicht konfiguriert.",
+        "promptOptimizerLaunchHint": "Öffnen Sie Prompt Optimizer über das Erweiterungsmenü von Chrome. Falls eine Anmeldung erforderlich ist, verwenden Sie das Konto, mit dem Sie das Paket gekauft haben."
       },
       "usage": {
         "current": "Nutzung des aktuellen Kontingents",
