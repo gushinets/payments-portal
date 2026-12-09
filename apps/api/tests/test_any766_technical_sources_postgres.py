@@ -8,6 +8,7 @@ from pathlib import Path
 import time
 from uuid import UUID, uuid4
 
+from fastapi import FastAPI
 import httpx
 import pytest
 from sqlalchemy import select
@@ -17,6 +18,7 @@ from sqlalchemy.orm import Session, sessionmaker
 from app.composition import purchases
 from app.composition.backend_consumers import initialize_backend_consumers
 from app.composition.catalog import catalog_preview
+
 from app.composition.mapping_operator import fresh_link_evaluation
 from app.composition.sources import TechnicalSourceRefused, source_resources
 from app.core.backend_consumers import BackendConsumer
@@ -25,12 +27,17 @@ from app.domains.billing.paid_contracts import EFFECTIVE_SCHEMA, EffectiveAllowa
 from app.domains.billing.paid_cycles import CalendarEvidence
 from app.domains.billing.paid_policy import MeteringPolicy
 from app.domains.billing.paid_read import BillingRefused, read_access_snapshot
+from app.domains.catalog import router as catalog_http
+from app.domains.catalog.technical_offer import TechnicalOffer
 from app.domains.catalog.commercial_offer import CommercialScope, canonical_document, commercial_digest
 from app.domains.catalog.link_publication import publish_product_link, validate_product_link
 from app.domains.catalog.mapping_evidence import MappingRefused
 from app.domains.catalog.product_link import ProductLinkDocument
 from app.domains.purchases.contracts import AcceptedPurchase
+from app.domains.purchases import router as purchase_http
 from app.domains.purchases.router import present_purchase
+from app.http.dependencies import get_session_factory
+
 from app.models import (
     BillingProductAccessScope,
     CommercialMappingRevision,
@@ -50,6 +57,7 @@ from apps.api.tests.factories.purchase_terms import reviewed_meaning
 from apps.api.tests.support.any709_step1 import link_selection
 from apps.api.tests.support.any709_step3 import PurchaseTransport
 from apps.api.tests.support.backend_consumers import backend_consumer, second_consumer
+from apps.api.tests.support.kernel import manifest_fixture
 from apps.api.tests.test_any709_step2_postgres import TOKEN, seed
 from apps.api.tests.test_any766_technical_sources import source_settings, summary_manifest, summary_offer
 from apps.api.tests.test_paid_access_read_postgres import billing_snapshot
@@ -424,3 +432,179 @@ async def test_non_kernel_publication_purchase_send_replay_and_renewal_keep_owne
         with pytest.raises(TechnicalSourceRefused):
             await catalog_preview(sources, wrong, session_factory=factory, product_id="synthetic_summary")
     assert_snapshot_keeps_retained_owner(factory, purchase.user_id, original, second_consumer())
+
+
+@pytest.mark.parametrize("product_id", ["proposal_ai", "synthetic_summary"])
+async def test_catalog_to_purchase_survives_unrelated_backend_outage(
+    migrated_database: Engine,
+    postgres_session_factory: sessionmaker[Session],
+    monkeypatch: pytest.MonkeyPatch,
+    product_id: str,
+) -> None:
+    factory = postgres_session_factory
+    seed(factory)
+    config = source_settings(kernel_max_retries=0, paid_access_clock_skew_seconds=5)
+    new_buyer_token = "any963-new-buyer"
+    with factory() as db:
+        new_buyer, new_session = reader_identity(new_buyer_token)
+        db.add(new_buyer)
+        db.flush()
+        db.add(new_session)
+        db.commit()
+    initialize_backend_consumers(config, factory)
+    monkeypatch.setattr(catalog_http, "settings", config)
+    monkeypatch.setattr(purchase_http, "settings", config)
+
+    kernel_product = product_id == "proposal_ai"
+    owner = config.backend_consumers[0 if kernel_product else 1]
+    selected_host = "kernel.example.test" if kernel_product else "summary.example.test"
+    sibling_host = "summary.example.test" if kernel_product else "kernel.example.test"
+    technical = (
+        TechnicalOffer(
+            product_id=product_id,
+            metric_key="proposal_ai.test_generations",
+            unit="generation",
+            quantity=13,
+            quantity_mode="fixed_per_cycle",
+        )
+        if kernel_product
+        else summary_offer()
+    )
+    transport = PurchaseTransport()
+    transport.pool = migrated_database.pool
+    seen: list[str] = []
+    offline: set[str] = set()
+
+    def manifest(request: httpx.Request) -> httpx.Response:
+        host = request.url.host
+        seen.append(host)
+        if host in offline:
+            return httpx.Response(503)
+        return httpx.Response(200, json=manifest_fixture() if host == "kernel.example.test" else summary_manifest())
+
+    evaluation = await fresh_link_evaluation(
+        config,
+        selection=link_selection(product_id=product_id),
+        technical_offer=technical,
+        principal="os-euid:29001",
+        kernel_transport=httpx.MockTransport(manifest),
+        lbx_transport=httpx.MockTransport(transport.respond),
+    )
+    stored = publish_product_link(
+        factory,
+        evaluation=evaluation.document,
+        expected_previous_revision=0,
+        deadline=evaluation.deadline,
+        lock_timeout_seconds=1,
+        provider_origin=config.lbx_provider_origin,
+    ).stored
+    offline.add(sibling_host)
+    async with source_resources(
+        config, kernel_transport=httpx.MockTransport(manifest), lbx_transport=httpx.MockTransport(transport.respond)
+    ) as sources:
+        app = FastAPI()
+        app.state.sources = sources
+        app.include_router(catalog_http.router)
+        app.include_router(purchase_http.router)
+        app.dependency_overrides[get_session_factory] = lambda: factory
+        async with httpx.AsyncClient(
+            transport=httpx.ASGITransport(app=app),
+            base_url="http://portal.test",
+            headers={"Authorization": f"Bearer {TOKEN}"},
+        ) as client:
+            listing = await client.get("/api/catalog/products")
+            assert listing.status_code == 200 and listing.json()["completeness"] == "partial"
+            assert product_id in [item["product_id"] for item in listing.json()["products"]]
+            seen.clear()
+            detail_url = f"/api/catalog/products/{product_id}"
+            detail = await client.get(detail_url)
+            assert detail.status_code == 200 and detail.json()["availability"] == "CURRENT_OFFER"
+            reviewed = await client.post("/api/purchases/review", json={"product_id": product_id})
+            assert reviewed.status_code == 200
+            current = reviewed.json()
+            meaning = {
+                "product_id": product_id,
+                "revision_id": current["revision_id"],
+                "expected_fingerprint": current["expected_fingerprint"],
+                "expected_technical_terms_digest": current["expected_technical_terms_digest"],
+                "documents": [
+                    {field: doc[field] for field in ("document_version_id", "acceptance_text_hash")}
+                    for doc in current["documents"]
+                ],
+            }
+            accepted = await client.post("/api/purchase-intents", json=meaning, headers={"Idempotency-Key": "prior"})
+            assert accepted.status_code == 200
+            purchase_id = UUID(accepted.json()["purchase_intent_id"])
+            linked = await purchases.advance_purchase(
+                sources, config, factory=factory, token=TOKEN, purchase_id=purchase_id
+            )
+            assert linked.state == PurchaseIntentState.LINKED
+            assert linked.accepted.ownership == stored.document.ownership
+            assert seen and set(seen) == {selected_host}
+            assert transport.creates("/agreements") == transport.creates("/subscriptions") == 1
+
+            with factory() as db:
+                subscription = db.scalars(select(ExternalSubscription)).one()
+                allowance = materialize_allowance(db, subscription, linked.accepted, cycle(), skew_seconds=10)
+                assert allowance is not None and allowance.quantity == 13
+                effective = EffectiveState(grants=(PaidGrant(product_id=product_id),), allowances=(allowance,))
+                db.add(
+                    BillingProductAccessScope(
+                        user_id=linked.user_id,
+                        product_id=product_id,
+                        primary_subscription_id=subscription.subscription_id,
+                    )
+                )
+                db.add(
+                    PaidAccessState(
+                        tenant_id=owner.tenant_id,
+                        region=owner.region,
+                        user_id=linked.user_id,
+                        access_revision=1,
+                        effective_state_schema_version=EFFECTIVE_SCHEMA,
+                        effective_state_document=effective.model_dump(mode="json"),
+                        committed_at=datetime.now(UTC),
+                    )
+                )
+                db.commit()
+
+            new_review = await client.post(
+                "/api/purchases/review",
+                json={"product_id": product_id},
+                headers={"Authorization": f"Bearer {new_buyer_token}"},
+            )
+            assert new_review.status_code == 200 and new_review.json() == current
+            snapshot_before = read_access_snapshot(factory, config, linked.user_id, owner)
+            assert snapshot_before.revision == 1 and snapshot_before.document == effective
+            baseline = billing_snapshot(factory)
+            offline.clear()
+            offline.add(selected_host)
+
+            remaining = await client.get("/api/catalog/products")
+            assert remaining.status_code == 200 and remaining.json()["completeness"] == "partial"
+            assert product_id not in [item["product_id"] for item in remaining.json()["products"]]
+
+            seen.clear()
+            refused = await client.post(
+                "/api/purchase-intents",
+                json=meaning,
+                headers={"Idempotency-Key": "new", "Authorization": f"Bearer {new_buyer_token}"},
+            )
+            assert seen == [selected_host]
+            assert refused.status_code == 503 and refused.headers["cache-control"] == "no-store"
+            assert refused.json()["detail"]["code"] == "kernel_unavailable"
+            replay = await client.post("/api/purchase-intents", json=meaning, headers={"Idempotency-Key": "prior"})
+            assert replay.status_code == 200
+            assert replay.json()["purchase_intent_id"] == str(purchase_id)
+            assert replay.json()["accepted"] == accepted.json()["accepted"]
+            snapshot_after = read_access_snapshot(factory, config, linked.user_id, owner)
+            assert snapshot_after.revision == snapshot_before.revision
+            assert snapshot_after.document == snapshot_before.document
+            assert billing_snapshot(factory) == baseline
+            assert transport.creates("/agreements") == transport.creates("/subscriptions") == 1
+
+            offline.clear()
+            remaining = await client.get("/api/catalog/products")
+            assert remaining.json()["completeness"] == "complete"
+            assert product_id in [item["product_id"] for item in remaining.json()["products"]]
+            assert (await client.get(detail_url)).json()["availability"] == "CURRENT_OFFER"

@@ -251,3 +251,26 @@ def test_invalid_runtime_control_preserves_previous_private_file(
     assert "private-synthetic" not in str(caught.value)
     assert repo.RUNTIME_ENV.read_bytes() == previous
     assert "private-synthetic" not in repo.RUNTIME_JSON.read_text()
+
+
+def test_local_runtime_forwards_catalog_deadlines_with_environment_precedence(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    harness = tmp_path / ".harness"
+    monkeypatch.setattr(repo, "HARNESS_DIR", harness)
+    monkeypatch.setattr(repo, "RUNTIME_ENV", harness / "runtime.env")
+    monkeypatch.setattr(repo, "RUNTIME_JSON", harness / "runtime.json")
+    reader = repo.read_dotenv
+    monkeypatch.setattr(repo, "read_dotenv", lambda: reader(tmp_path / ".env"))
+    monkeypatch.delenv("CATALOG_SOURCE_TIMEOUT_SECONDS", raising=False)
+    monkeypatch.setenv("CATALOG_TOTAL_TIMEOUT_SECONDS", "0.8")
+    (tmp_path / ".env").write_text(
+        "CATALOG_SOURCE_TIMEOUT_SECONDS=1.2\nCATALOG_TOTAL_TIMEOUT_SECONDS=0.9\n", encoding="utf-8"
+    )
+
+    repo.write_runtime(repo.runtime_config(root=tmp_path))
+    forwarded = repo.read_runtime_env()
+    assert forwarded["CATALOG_SOURCE_TIMEOUT_SECONDS"] == "1.2"
+    assert forwarded["CATALOG_TOTAL_TIMEOUT_SECONDS"] == "0.8"
+    assert "CATALOG_SOURCE_TIMEOUT_SECONDS" not in repo.RUNTIME_JSON.read_text(encoding="utf-8")

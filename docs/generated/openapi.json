@@ -736,6 +736,52 @@
         "title": "BillingHealthResponse",
         "type": "object"
       },
+      "CatalogCompleteness": {
+        "enum": [
+          "complete",
+          "partial"
+        ],
+        "title": "CatalogCompleteness",
+        "type": "string"
+      },
+      "CatalogListErrorDetail": {
+        "properties": {
+          "code": {
+            "const": "catalog_unavailable",
+            "default": "catalog_unavailable",
+            "title": "Code",
+            "type": "string"
+          },
+          "reason": {
+            "$ref": "#/components/schemas/CatalogListFailureReason"
+          }
+        },
+        "required": [
+          "reason"
+        ],
+        "title": "CatalogListErrorDetail",
+        "type": "object"
+      },
+      "CatalogListErrorResponse": {
+        "properties": {
+          "detail": {
+            "$ref": "#/components/schemas/CatalogListErrorDetail"
+          }
+        },
+        "required": [
+          "detail"
+        ],
+        "title": "CatalogListErrorResponse",
+        "type": "object"
+      },
+      "CatalogListFailureReason": {
+        "enum": [
+          "kernel_not_configured",
+          "catalog_sources_unavailable"
+        ],
+        "title": "CatalogListFailureReason",
+        "type": "string"
+      },
       "CatalogMoney": {
         "properties": {
           "connection_amount": {
@@ -912,6 +958,10 @@
       },
       "CatalogProductsResponse": {
         "properties": {
+          "completeness": {
+            "$ref": "#/components/schemas/CatalogCompleteness",
+            "default": "complete"
+          },
           "products": {
             "items": {
               "$ref": "#/components/schemas/CatalogProductResponse"
@@ -3066,6 +3116,16 @@
               }
             },
             "description": "Successful Response"
+          },
+          "503": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/CatalogListErrorResponse"
+                }
+              }
+            },
+            "description": "Service Unavailable"
           }
         },
         "summary": "List Products",

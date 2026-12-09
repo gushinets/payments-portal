@@ -56,6 +56,8 @@ Start with the smallest document that matches the task.
 
 ### Implementation handoffs and references
 
+- [ANY-963 catalog isolation implementation plan](architecture/system-design/plan/2026-12-01-any-963-catalog-isolation-plan.md)
+  — proposed experimental implementation and verification handoff.
 - [ANY-946 password reset sessions implementation plan](architecture/system-design/plan/2026-12-01-any-946-password-reset-sessions-plan.md)
 
 - [ANY-709 implementation plan and delivery record](exec-plans/completed/ANY-709-implementation-plan.md)

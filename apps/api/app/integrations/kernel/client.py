@@ -4,6 +4,7 @@ import asyncio
 import hashlib
 import json
 import re
+import ssl
 from collections.abc import AsyncIterator
 from dataclasses import dataclass
 from datetime import datetime
@@ -73,6 +74,10 @@ class KernelUnavailable(KernelError):
 class KernelTimeout(KernelError):
     def __init__(self) -> None:
         super().__init__("kernel_timeout")
+
+
+class KernelPoolTimeout(KernelTimeout):
+    """The local HTTP pool could not admit the read."""
 
 
 class KernelInvalidationFailed(KernelError):
@@ -287,13 +292,20 @@ class PlatformKernelClient:
 
         await budget.run(send)
 
-    async def fetch_manifest(self, *, budget: PreflightBudget) -> CapabilityManifest:
+    async def fetch_manifest(
+        self,
+        *,
+        budget: PreflightBudget,
+        retry_pool_timeout: bool = True,
+    ) -> CapabilityManifest:
         config = self._configuration
         for attempt in range(config.kernel_max_retries + 1):
             try:
                 return await budget.run(lambda: self._read_once(budget))
-            except (KernelUnavailable, KernelTimeout):
-                if attempt == config.kernel_max_retries:
+            except (KernelUnavailable, KernelTimeout) as error:
+                if attempt == config.kernel_max_retries or (
+                    isinstance(error, KernelPoolTimeout) and not retry_pool_timeout
+                ):
                     raise
                 await budget.run(lambda: asyncio.sleep(config.kernel_retry_delay_seconds))
         raise AssertionError("unreachable retry bound")
@@ -330,7 +342,9 @@ class PlatformKernelClient:
     async def _read_once(self, budget: PreflightBudget) -> CapabilityManifest:
         config = self._configuration
         body = await self._read_body(
-            budget, MANIFEST_PATH, [("tenant_id", config.instance_tenant_id), ("region", config.instance_region)]
+            budget,
+            MANIFEST_PATH,
+            [("tenant_id", config.instance_tenant_id), ("region", config.instance_region)],
         )
         return _decode_manifest(
             body, tenant_id=config.instance_tenant_id, region=config.instance_region, provenance=self._provenance
@@ -339,12 +353,14 @@ class PlatformKernelClient:
     async def _read_body(self, budget: PreflightBudget, path: str, params: list[tuple[str, str]]) -> bytes:
         config = self._configuration
         remaining = budget.remaining_seconds()
+
         timeout = httpx.Timeout(
             connect=min(remaining, config.kernel_connect_timeout_seconds),
             read=min(remaining, config.kernel_read_timeout_seconds),
             write=min(remaining, config.kernel_connect_timeout_seconds),
             pool=min(remaining, config.kernel_connect_timeout_seconds),
         )
+
         try:
             async with self._http.stream(
                 "GET",
@@ -388,9 +404,11 @@ class PlatformKernelClient:
                 budget.check()
             budget.check()
             return bytes(body)
+        except httpx.PoolTimeout:
+            raise KernelPoolTimeout() from None
         except httpx.TimeoutException:
             raise KernelTimeout() from None
-        except httpx.TransportError:
+        except (httpx.TransportError, ssl.SSLError):
             raise KernelUnavailable() from None
 
     async def aclose(self) -> None:

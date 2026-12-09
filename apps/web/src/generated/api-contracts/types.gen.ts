@@ -428,6 +428,34 @@ export type BillingHealthResponse = {
 };
 
 /**
+ * CatalogCompleteness
+ */
+export type CatalogCompleteness = 'complete' | 'partial';
+
+/**
+ * CatalogListErrorDetail
+ */
+export type CatalogListErrorDetail = {
+    /**
+     * Code
+     */
+    code?: 'catalog_unavailable';
+    reason: CatalogListFailureReason;
+};
+
+/**
+ * CatalogListErrorResponse
+ */
+export type CatalogListErrorResponse = {
+    detail: CatalogListErrorDetail;
+};
+
+/**
+ * CatalogListFailureReason
+ */
+export type CatalogListFailureReason = 'kernel_not_configured' | 'catalog_sources_unavailable';
+
+/**
  * CatalogMoney
  */
 export type CatalogMoney = {
@@ -524,6 +552,7 @@ export type CatalogProductResponse = {
  * CatalogProductsResponse
  */
 export type CatalogProductsResponse = {
+    completeness?: CatalogCompleteness;
     /**
      * Products
      */
@@ -1804,6 +1833,15 @@ export type ListProductsApiCatalogProductsGetData = {
     query?: never;
     url: '/api/catalog/products';
 };
+
+export type ListProductsApiCatalogProductsGetErrors = {
+    /**
+     * Service Unavailable
+     */
+    503: CatalogListErrorResponse;
+};
+
+export type ListProductsApiCatalogProductsGetError = ListProductsApiCatalogProductsGetErrors[keyof ListProductsApiCatalogProductsGetErrors];
 
 export type ListProductsApiCatalogProductsGetResponses = {
     /**

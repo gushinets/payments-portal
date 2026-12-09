@@ -1,5 +1,6 @@
 import { act, fireEvent, screen, within } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { NextIntlClientProvider } from "next-intl";
 
 import { CatalogPreviewClient } from "@/features/catalog/CatalogPreviewClient";
 import { formatCatalogMoney } from "@/features/catalog/format-money";
@@ -115,6 +116,39 @@ describe("current source catalog", () => {
     expect(screen.getByRole("status")).toHaveTextContent(en.CatalogPreview.loading);
     fireEvent.click(await screen.findByRole("button", { name: en.CatalogPreview.retry }));
     expect(await screen.findByText(en.CatalogPreview.simulated)).toBeVisible();
+  });
+
+  it.each([{ products: [simulatedProduct] }, { products: [] }])(
+    "warns about a partial list without hiding healthy cards", async ({ products }) => {
+      fetchMock.mockResolvedValueOnce(Response.json({ completeness: "partial", products }));
+      renderWithIntl(<CatalogPreviewClient />, { locale: "en", messages: { CatalogPreview: en.CatalogPreview } });
+      expect(await screen.findByText("Part of the catalog is temporarily unavailable.")).toHaveAttribute("role", "status");
+      expect(screen.queryByText(en.CatalogPreview.empty)).not.toBeInTheDocument();
+      if (products.length) {
+        expect(screen.getByRole("link", { name: en.CatalogPreview.details }))
+          .toHaveAttribute("href", "/en/products/proposal_ai");
+      } else {
+        expect(screen.queryByRole("article")).not.toBeInTheDocument();
+      }
+    });
+
+  it("ignores a stale list response after navigating to a detail", async () => {
+    let finishList: (response: Response) => void = () => undefined;
+    fetchMock.mockReturnValueOnce(new Promise((resolve) => { finishList = resolve; }))
+      .mockResolvedValueOnce(Response.json({ ...simulatedProduct, product_id: "other", availability: "UNMAPPED", offer: null }));
+    const onOfferAvailability = vi.fn();
+    const view = renderWithIntl(<CatalogPreviewClient onOfferAvailability={onOfferAvailability} />, {
+      locale: "en", messages: { CatalogPreview: en.CatalogPreview }
+    });
+    view.rerender(
+      <NextIntlClientProvider locale="en" messages={{ CatalogPreview: en.CatalogPreview }}>
+        <CatalogPreviewClient productId="other" onOfferAvailability={onOfferAvailability} />
+      </NextIntlClientProvider>
+    );
+    expect(await screen.findByText("other")).toBeVisible();
+    await act(async () => finishList(Response.json({ completeness: "partial", products: [simulatedProduct] })));
+    expect(screen.queryByText("proposal_ai")).not.toBeInTheDocument();
+    expect(onOfferAvailability).not.toHaveBeenCalledWith(true);
   });
 
   it("ignores a response after unmount", async () => {
