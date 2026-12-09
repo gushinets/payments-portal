@@ -164,6 +164,7 @@ offer fingerprints use `current-terms:v3`. Old accepted snapshots and their
 stored digests remain unchanged and readable; live continuation recomputes both
 old and current offers under the new comparison. Historical approval/mapping
 formats are not rewritten. The accepted specification bodies stay intact.
+The later ANY-937 sandbox profile below adds a specific offer-admission rule.
 
 ### ANY-766 consumer-neutral target — 2026-11-10
 
@@ -187,12 +188,21 @@ movements before granting access. This path may read the scoped LBX
 payment, prepayment, charge, movement and payment-method endpoints. Widget
 and LBX retain all monetary writes, including returns.
 
+Admission for this one-time profile requires `block_to_close_days=0` on the
+selected tariff. A missing or different value refuses the live offer. This
+condition is specific to the one-time profile. Reconciliation still uses the
+concrete subscription's blocking and terminal facts.
+
 An accepted purchase can issue one immutable package for its metered item.
-The package has no commercial end or periodic refill. Finite source trust
-still bounds each Portal access projection and V3 snapshot. A confirmed full
-return blocks new paid starts. Portal retains the package ID and historical
-membership, so the execution backend keeps its existing usage and results.
-Later stale posted-payment facts cannot restore access.
+The package has no commercial end or periodic refill. An ordinarily ended
+subscription remains eligible for one-time access when a fresh read confirms
+its effective end date, an open agreement, `current_blocking=0` and the full
+original settlement without a refund. The subscription keeps its terminal
+lifecycle, and reconciliation preserves any issued package ID and quantity.
+Finite source trust still bounds each Portal access projection and V3 snapshot.
+A confirmed full return blocks new paid starts. Portal retains the package ID
+and historical membership, so the execution backend keeps its existing usage
+and results. Later stale posted-payment facts cannot restore access.
 
 This delta applies to the verified sandbox profile. Phase 0 production
 admission and end-to-end execution acceptance remain governed by their

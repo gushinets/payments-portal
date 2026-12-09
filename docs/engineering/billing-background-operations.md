@@ -23,10 +23,11 @@ requires scoped settlement evidence from the LBX ledger.
 
 LBX's `block_to_close_days` is informational lifecycle metadata under the
 [2026-11-09 decision](../architecture/decisions/0005-external-billing-boundary.md#accepted-unknown-recovery-and-lifecycle-metadata-decisions---2026-11-09).
-It is optional for current-offer admission and excluded from current material
-fingerprints. Its absence or change alone does not affect Widget admission or
-source trust. Portal uses the concrete subscription's blocking/ended facts;
-LBX owns automatic closure. Existing accepted snapshots/digests remain intact.
+It is optional for periodic offer admission and excluded from current material
+fingerprints. The [one-time LBX 043 profile](#one-time-package-checkout-on-lbx-043)
+requires an explicit zero when verifying the live offer. Portal uses the
+concrete subscription's blocking and ended facts for source trust. LBX owns
+automatic closure. Existing accepted snapshots and digests remain intact.
 
 Commercial proof is `COMPLETE_MATCH`, `COMPLETE_MISMATCH` or `INCOMPLETE`.
 Missing material effective terms, applicable policy or currency interpretation
@@ -1126,9 +1127,9 @@ must match the assigned service and accepted amount. The dedicated agreement
 must have a zero balance and exactly two movements. The credit references the
 payment ID and the debit references the charge ID, both for the accepted amount.
 Missing, extra, mismatched or unreadable movements cannot confirm paid access.
-For a confirmed full refund on 043, the original payment records the return and
-cancellation time, only the charge debit remains and the balance is negative by
-the refunded amount.
+For a confirmed full refund after settlement on 043, the original payment
+records the return and cancellation time, only the charge debit remains and the
+balance is negative by the refunded amount.
 Inspect the original agreement, payment, prepayment, subscription instance,
 assigned service and charge using the saved purchase and correlation keys.
 
@@ -1166,13 +1167,13 @@ retains the observed payment IDs, amounts and currencies. A later read showing
 the payment as posted cannot restart the assignment. The buyer can check the
 purchase status and contact support with the purchase number.
 
-To release the purchase, settle outstanding funds and pending payments in LBX,
-then close the dedicated agreement with zero balance and credit. Use the
-subscription operation and its fence from `inspect`. Select the payment review
-if present. A terms-change review also qualifies before subscription CREATE or
-after a possible CREATE with no service assignment. For a terms-change or
-deadline review after a possible CREATE, verify the returned funding and the
-original blank subscription.
+To release the purchase, verify the outcome of each payment attempt in LBX and
+the full return of any funds received. Then close the dedicated agreement with
+zero balance and credit. Use the subscription operation and its fence from
+`inspect`. Select the payment review if present. A terms-change review also
+qualifies before subscription CREATE or after a possible CREATE with no service
+assignment. For a terms-change or deadline review after a possible CREATE,
+verify the returned funding and the original blank subscription.
 
 ```bash
 .venv/bin/python scripts/repo.py billing-purchase resolve-review --user-id <portal-user-uuid> --purchase-id <purchase-intent-uuid> --resolution release-closed-agreement --case-id <case-uuid> --expected-case-digest <sha256:digest> --operation-id <subscription-operation-uuid> --expected-operation-fence <send-fence-uuid> --reason 'Closed agreement and payment outcome verified' --reference <support-reference>
@@ -1182,13 +1183,15 @@ The command uses GETs to verify the original customer, agreement, current
 inventory and ledger. An unsent subscription CREATE requires an empty
 subscription list. After a possible CREATE, the command verifies the original
 blank subscription against the saved request and retains its external ID.
-Both paths require an unsent assignment, no charges, movements or saved
-payment methods, and completed returns for every payment. Every retained
-payment requires a return matching its ID, amount and currency. After a
-possible CREATE, the hold stays in place if the funding snapshot is missing.
-Older reviews containing only payment IDs retain their hold because the
-original amount cannot be verified. Empty payment history qualifies only for
-an unfunded pre-send review. On success the audit records the agreement, any
+Both paths require an unsent assignment and empty charge, movement and saved
+payment-method lists. Every payment must be fully returned in RUB and match a
+posted prepayment by payment ID and amount. A foreign-currency return or a
+pending or unmatched prepayment leaves the hold in place. Every retained payment
+requires a return matching its ID, amount and currency. After a possible CREATE,
+the hold stays in place if the funding snapshot is missing. Older reviews
+containing only payment IDs retain their hold because the original amount cannot
+be verified. Empty payment history qualifies only for an unfunded pre-send review
+with no remaining prepayments. On success the audit records the agreement, any
 blank subscription and the verified returns. The buyer can accept the current
 offer in a new purchase. This release grants no paid access.
 Repeating the same command replays the audited result.
@@ -1245,8 +1248,13 @@ the refund and the review stays open. A repeat inventory review can make
 Use `inspect` to obtain the current case and operation fence before retrying the
 audited bind.
 
-With positive payment evidence and an ordinary subscription end, an incomplete
-read leaves the prior access bounded by its saved trust deadline.
+An ordinary subscription end can preserve access to the same package. A fresh
+read must confirm an end date on or before the current LBX billing date, an open
+agreement, `current_blocking=0` and full proof of the original settlement without
+a refund. The subscription stays ended and the package keeps its ID and quantity.
+An incomplete read at the ordinary end leaves prior access bounded by its saved
+trust deadline. PostgreSQL tests simulate this transition. The [live LBX 043 probe](evidence/ANY-937/lbx-043.md)
+covered a profile without a configured ordinary end.
 
 Apply migration `20261207_0015` before enabling one-time links on the sandbox.
 Pass `--offer-kind one_time` and `--product-name "<buyer-facing product name>"`
@@ -1254,8 +1262,10 @@ to the operator dry-run and publication. The catalog and consent use this name.
 Publish a new revision to rename the product or enable new sales on an older
 unnamed link. Each saved purchase keeps the name from its accepted revision.
 The verified LBX 043 selection uses seller 21, tariff 38, period 4 and tariff
-service 1. Set `--allowance-quantity` to the positive integer size of the
-technical package. The commercial service quantity remains one.
+service 1. The tariff must report `block_to_close_days=0`. A missing or different
+value returns `one_time_profile_unsupported`. Set `--allowance-quantity` to the
+positive integer size of the technical package. The commercial service quantity
+remains one.
 See [product linking](ANY-709-billing-runbook.md#cli-execution-and-product-linking)
 for the operator command and the revision guard.
 
