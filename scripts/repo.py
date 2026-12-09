@@ -3613,10 +3613,23 @@ def summarize_trivy_report(
     )
 
 
+def trivy_result_layers(result: dict[str, Any]) -> Iterable[dict[str, Any]]:
+    """Docker history can accompany image findings and package inventory in Trivy v2."""
+    for section in (*TRIVY_FINDING_LISTS, "Packages", "CustomResources"):
+        for record in result.get(section, []):
+            if "Layer" in record:
+                layer = record["Layer"]
+                if not isinstance(layer, dict):
+                    raise HarnessError("Invalid Trivy result layer")
+                yield layer
+
+
 def redact_trivy_report(path: Path) -> int:
     report = read_trivy_report(path)
     redacted_secrets = 0
     for result in report.get("Results", []):
+        for layer in trivy_result_layers(result):
+            layer.pop("CreatedBy", None)
         for secret in result.get("Secrets", []):
             secret.pop("Match", None)
             secret.pop("Code", None)

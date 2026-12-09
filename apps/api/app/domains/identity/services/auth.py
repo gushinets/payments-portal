@@ -34,6 +34,7 @@ from app.infrastructure.queries.identity import (
     get_active_user_for_auth_session,
     get_auth_session_by_token_hash,
     get_user_by_normalized_email,
+    lock_active_user_by_id_and_scope,
 )
 from app.models import AuthSession, User, UserStatus
 
@@ -262,24 +263,41 @@ def login_user(
         region=normalize_region(region),
         email_normalized=normalize_email(email),
     )
-    if user is None or user.password_hash is None or not verify_password(password, user.password_hash):
+    if user is None:
+        raise InvalidCredentialsError()
+    verified_hash = user.password_hash
+    if verified_hash is None or not verify_password(password, verified_hash):
         raise InvalidCredentialsError()
 
-    user.last_login_at = utc_now()
-    db.add(user)
-    token, token_hash, expires_at = make_session_token()
-    auth_session = AuthSession(
-        tenant_id=user.tenant_id,
-        region=user.region,
-        user_id=user.id,
-        token_hash=token_hash,
-        expires_at=expires_at,
-        ip=client_ip,
-        user_agent=user_agent,
-    )
-    db.add(auth_session)
-    result = _authentication_result(user=user, token=token)
-    db.commit()
+    try:
+        # Reset takes the same lock before changing the hash and revoking sessions.
+        user = lock_active_user_by_id_and_scope(
+            db,
+            user_id=user.id,
+            tenant_id=user.tenant_id,
+            region=user.region,
+        )
+        if user is None or user.password_hash != verified_hash:
+            raise InvalidCredentialsError()
+
+        user.last_login_at = utc_now()
+        db.add(user)
+        token, token_hash, expires_at = make_session_token()
+        auth_session = AuthSession(
+            tenant_id=user.tenant_id,
+            region=user.region,
+            user_id=user.id,
+            token_hash=token_hash,
+            expires_at=expires_at,
+            ip=client_ip,
+            user_agent=user_agent,
+        )
+        db.add(auth_session)
+        result = _authentication_result(user=user, token=token)
+        db.commit()
+    except Exception:
+        db.rollback()
+        raise
     return result
 
 

@@ -872,10 +872,15 @@ is new-operation admission, not historical access revocation.
   Operator primary selection uses complete relevant product inventory; financial
   CREATE admission and other original-resolution checks retain their existing
   customer-wide inventory requirements.
-  Timely candidate point-read failures keep only their affected products
-  incomplete and do not skip final discovery verification. Shared budget,
-  authorization/scope and discovery failures remain global; any incomplete
-  candidate still prevents customer-wide financial CREATE admission.
+  Timely object-local point-read failures mark the affected products incomplete
+  and allow the scan to continue to the final listing. When an unknown lifecycle
+  has been scoped to one product, independent customer-wide incompleteness in
+  the same attempt blocks first-primary selection for all products, even when
+  both listings have identical identities. PLAN-1 covers a separate candidate
+  whose point response returns a tariff that differs from the listing.
+  Shared budget, authorization/scope and discovery failures remain global.
+  Any incomplete candidate still prevents customer-wide financial CREATE
+  admission. [PLAN-1 acceptance case](../exec-plans/completed/ANY-947-implementation-plan.md#focused-acceptance)
 - [Paid writer](../../apps/api/app/domains/billing/paid_access.py)
   `commit_paid_state()` is the sole whole-user semantic writer. Callers acquire
   the canonical user lock first, then customer/original purchase/operations and
