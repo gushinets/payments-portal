@@ -25,13 +25,16 @@ export function useAccountPurchases(enabled: boolean, onSessionRefused: OnBillin
   const [observed, setObserved] = useState(() => new Map<string, ObservedStatus>());
   const [cursor, setCursor] = useState<string | null>(null);
   const [state, setState] = useState<ReadState>({ status: enabled ? "loading" : "ready" });
-  const [access, setAccess] = useState<{ revision: number; receivedAt: number; products: Set<string> }>();
+  const [access, setAccess] = useState<{ revision: number; receivedAt: number; initialProducts?: Set<string> }>();
   const latestAccess = useRef(access);
   const observeAccess = useCallback((data: PaidAccessResponse) => {
-    if (latestAccess.current?.revision === data.access_revision) return;
-    const products = new Set(data.grants.map((grant) => grant.product_id));
-    for (const product of data.products) if (product.status === "confirmed") products.add(product.product_id);
-    latestAccess.current = { revision: data.access_revision, receivedAt: performance.now(), products };
+    const previous = latestAccess.current;
+    if (previous?.revision === data.access_revision) return;
+    const initialProducts = previous ? undefined : new Set([
+      ...data.grants.map((grant) => grant.product_id),
+      ...data.products.filter(({ status }) => status !== "unavailable").map(({ product_id }) => product_id),
+    ]);
+    latestAccess.current = { revision: data.access_revision, receivedAt: performance.now(), initialProducts };
     setAccess(latestAccess.current);
   }, []);
   const busy = useRef(false);
@@ -120,16 +123,19 @@ export function useAccountPurchases(enabled: boolean, onSessionRefused: OnBillin
     });
   }, []);
 
-  // Paid access is product-scoped. Only a subsequent purchase read can confirm this action.
-  const needsList = access !== undefined && listed.entries.some(({ purchase, read }) =>
-    purchase.one_time_payment_ready && access.products.has(purchase.product_id) && read.accessRevision !== access.revision);
+  function needsPaymentCheck(purchase: PurchaseSummary, read: ReadWindow): boolean {
+    // A new account revision can follow both a grant and a refund between reads.
+    return purchase.one_time_payment_ready === true && access !== undefined && read.accessRevision !== access.revision &&
+      (access.initialProducts === undefined || access.initialProducts.has(purchase.product_id));
+  }
+
+  const needsList = listed.entries.some(({ purchase, read }) => needsPaymentCheck(purchase, read));
   useEffect(() => {
     if (needsList) fetchPage(undefined, true);
   }, [needsList, access, fetchPage]);
 
   function withPaymentCheck(purchase: CabinetPurchase, read: ReadWindow): CabinetPurchase {
-    return purchase.one_time_payment_ready && access?.products.has(purchase.product_id) && read.accessRevision !== access.revision
-      ? { ...purchase, checking: true } : purchase;
+    return needsPaymentCheck(purchase, read) ? { ...purchase, checking: true } : purchase;
   }
 
   // Overlapping reads can sample the database in either order. The selected

@@ -936,18 +936,22 @@ it.each([false, true])("refreshes an unselected one-time card across loaded page
 });
 
 it.each([
-  { trigger: "focus", thisPurchaseSettled: true },
-  { trigger: "manual", thisPurchaseSettled: true },
-  { trigger: "focus", thisPurchaseSettled: false },
-])("rechecks an unselected payment action on $trigger (this purchase settled: $thisPurchaseSettled)", async ({ trigger, thisPurchaseSettled }) => {
+  { trigger: "focus", thisPurchaseSettled: true, refunded: false },
+  { trigger: "manual", thisPurchaseSettled: true, refunded: false },
+  { trigger: "focus", thisPurchaseSettled: false, refunded: false },
+  { trigger: "focus", thisPurchaseSettled: true, refunded: true },
+])("rechecks an unselected payment action on $trigger (settled: $thisPurchaseSettled, refunded: $refunded)", async ({ trigger, thisPurchaseSettled, refunded }) => {
   const payable = { ...first, state: "preparing", one_time_payment_ready: true };
   const linked = { ...first, state: "linked", one_time_payment_ready: false };
   let funded = false;
   let refreshing = false;
   let finishList!: () => void;
+  const updatedAccess = refunded
+    ? paidState({ access_revision: 2, grants: [], allowances: [], products: [], effective_until: null })
+    : paidState();
   const originalFetch = fetcher.getMockImplementation()!;
   fetcher.mockImplementation(async (input, init) => {
-    if (new URL(String(input)).pathname === "/api/paid-access") return json(funded ? paidState() : emptyPaidState());
+    if (new URL(String(input)).pathname === "/api/paid-access") return json(funded ? updatedAccess : emptyPaidState());
     return originalFetch(input, init);
   });
   list.mockImplementation(async () => {
@@ -967,9 +971,9 @@ it.each([
   } else {
     fireEvent.click(screen.getByRole("button", { name: ru.Account.products.paid.refresh }));
   }
-  expect(await card.findByText(ru.Account.products.paid.confirmed)).toBeVisible();
-  expect(card.queryByRole("button", { name: ru.Billing.pay })).not.toBeInTheDocument();
+  if (!refunded) expect(await card.findByText(ru.Account.products.paid.confirmed)).toBeVisible();
   await waitFor(() => expect(finishList).toBeDefined());
+  expect(card.queryByRole("button", { name: ru.Billing.pay })).not.toBeInTheDocument();
   await act(async () => { finishList(); });
   if (thisPurchaseSettled) {
     expect(await card.findByText(ru.Purchase.oneTimePackage)).toBeVisible();
