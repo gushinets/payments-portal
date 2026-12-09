@@ -322,6 +322,7 @@ class SharedCheckout:
         "lost_bind_lease",
         "late_blank_deadline_during_bind",
         "price_before_assignment",
+        "price_before_assignment_without_saved_funding",
         "price_before_assignment_then_deadline",
         "price_at_create_deadline",
         "price_unsupported",
@@ -1217,7 +1218,15 @@ async def test_one_time_provisioning_recovers_or_parks(
             changed_price = 0 if scenario == "price_unsupported" else 11
             transport.subscription_receipt = scenario in {"deadline", "completed_deadline", "scope_at_deadline"}
             if not before_create:
-                await tick()
+                with monkeypatch.context() as legacy:
+                    if scenario == "price_before_assignment_without_saved_funding":
+                        claim_financial = financial.claim_financial
+
+                        def claim_without_funding(*args: Any, **kwargs: Any) -> FinancialOperation:
+                            return claim_financial(*args, **(kwargs | {"funding": None}))
+
+                        legacy.setattr(financial, "claim_financial", claim_without_funding)
+                    await tick()
                 assert transport.creates("/subscriptions") == 1 and transport.assignment_count == 0
             if scenario in {"deadline", "completed_deadline", "uncertain_assignment"}:
                 if scenario == "uncertain_assignment":
@@ -1404,6 +1413,21 @@ async def test_one_time_provisioning_recovers_or_parks(
             await tick()
             assert transport.assignment_count == 0
             assert transport.creates("/subscriptions") == int(not before_create)
+            if scenario == "price_before_assignment_without_saved_funding":
+                with factory() as db:
+                    operation = db.get(ExternalCreateOperation, op.id)
+                    assert "funding" not in operation.recovery_hint_document
+                transport.agreements[0]["close_date"] = DAY.isoformat()
+                transport.funding = "returned"
+                transport.returned_amount = AMOUNT
+                request = closed_checkout_request(current)
+                with pytest.raises(BillingRefused, match="billing_review_proof_incomplete"):
+                    await resolve_review(sources, config, factory=factory, request=request, principal="os-euid:29001")
+                assert service.read_purchase(factory, purchase.user_id, purchase.id).held
+                with factory() as db:
+                    assert db.get(ManualReviewCase, request.case_id).case_state == "open"
+                    assert db.scalar(select(PurchasedAllowance)) is None
+                return
             if price_with_deadline or scenario == "price_before_assignment":
                 for name in ("services", "prices"):
                     transport.offer.replace(name, '"price":10', f'"price":{changed_price}')
