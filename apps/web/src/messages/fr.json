@@ -183,7 +183,8 @@
         "deadlinePending": "L’accès est en cours de mise à jour après une échéance. Réessayez bientôt.",
         "empty": "Aucun accès payant pour le moment.",
         "openProduct": "Ouvrir le produit",
-        "launchUnavailable": "Le lancement du produit n’est pas configuré."
+        "launchUnavailable": "Le lancement du produit n’est pas configuré.",
+        "promptOptimizerLaunchHint": "Ouvrez Prompt Optimizer depuis le menu des extensions de Chrome. Si vous devez vous connecter, utilisez le compte avec lequel vous avez acheté le forfait."
       },
       "usage": {
         "current": "Utilisation du quota actuel",

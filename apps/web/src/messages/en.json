@@ -183,7 +183,8 @@
         "deadlinePending": "Access is being updated after a deadline. Try again shortly.",
         "empty": "There is no paid access yet.",
         "openProduct": "Open product",
-        "launchUnavailable": "Product launch is not configured."
+        "launchUnavailable": "Product launch is not configured.",
+        "promptOptimizerLaunchHint": "Open Prompt Optimizer from the Chrome extensions menu. If prompted to sign in, use the same account you used to buy the package."
       },
       "usage": {
         "current": "Current allowance usage",
