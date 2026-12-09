@@ -54,16 +54,10 @@ def release_closed_checkout(factory: SessionFactory, resolution: ReviewResolutio
         ):
             raise PurchaseRefused("billing_review_proof_incomplete", 409)
         funding = (target.recovery_hint_document or {}).get("funding")
+        if resolution.saved_request is not None and funding is None:
+            raise PurchaseRefused("billing_review_proof_incomplete", 409)
         if funding is not None:
             recorded = [*recorded, funding]
-        if proof.subscription_id is not None:
-            # Before funding snapshots were retained, CREATE still required the exact accepted price.
-            if not any(
-                payment.amount == purchase.accepted.offer.one_time_amount
-                and payment.currency == purchase.accepted.offer.money.currency
-                for payment in proof.returned_payments
-            ):
-                raise PurchaseRefused("billing_review_proof_incomplete", 409)
         try:
             matched = all(CheckoutPayment.model_validate(entry) in proof.returned_payments for entry in recorded)
         except ValidationError:

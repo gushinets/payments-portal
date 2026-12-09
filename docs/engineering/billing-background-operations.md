@@ -1183,13 +1183,14 @@ inventory and ledger. An unsent subscription CREATE requires an empty
 subscription list. After a possible CREATE, the command verifies the original
 blank subscription against the saved request and retains its external ID.
 Both paths require an unsent assignment, no charges, movements or saved
-payment methods, and completed returns for every payment. Each return must
-match the retained payment ID, amount and currency, including the funding
-recorded at CREATE. Older reviews containing only payment IDs retain their
-hold because the original amount cannot be verified. Empty payment history
-qualifies only for an unfunded pre-send review. On success the audit records
-the agreement, any blank subscription and the verified returns. The buyer can
-accept the current offer in a new purchase. This release grants no paid access.
+payment methods, and completed returns for every payment. Every retained
+payment requires a return matching its ID, amount and currency. After a
+possible CREATE, the hold stays in place if the funding snapshot is missing.
+Older reviews containing only payment IDs retain their hold because the
+original amount cannot be verified. Empty payment history qualifies only for
+an unfunded pre-send review. On success the audit records the agreement, any
+blank subscription and the verified returns. The buyer can accept the current
+offer in a new purchase. This release grants no paid access.
 Repeating the same command replays the audited result.
 
 At the original subscription CREATE deadline, automatic discovery pauses if
