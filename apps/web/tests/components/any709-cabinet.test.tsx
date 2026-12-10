@@ -3,7 +3,7 @@ import { NextIntlClientProvider } from "next-intl";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { AccountBilling } from "@/features/billing";
 import { requestPaymentOpening } from "@/features/billing/payment-opening";
-import type { AccountPurchaseResponse } from "@/generated/api-contracts/types.gen";
+import type { AccountPurchaseResponse, PaidAccessResponse } from "@/generated/api-contracts/types.gen";
 import ru from "@/messages/ru.json";
 import pt from "@/messages/pt.json";
 import { sessionChangedEvent, sessionStorageKey } from "@/shared/api/auth";
@@ -933,6 +933,70 @@ it.each([false, true])("refreshes an unselected one-time card across loaded page
   await card.findByText(ru.Purchase.oneTimePackage);
   expect(card.queryByRole("button", { name: ru.Billing.pay })).not.toBeInTheDocument();
   expect(screen.getByRole("heading", { name: second.product_id })).toBeVisible();
+});
+
+it.each([false, true])("refreshes an unselected one-time card after settlement (fully refunded before next read: %s)", async (fullyRefunded) => {
+  const pending: AccountPurchaseResponse = {
+    ...first,
+    product_id: "prompt_optimizer",
+    state: "preparing",
+    one_time_payment_ready: false,
+  };
+  const linked: AccountPurchaseResponse = { ...pending, state: "linked" };
+  const updatedAccess: PaidAccessResponse = fullyRefunded
+    ? {
+        ...emptyPaidState(),
+        // Revision 1 granted access. The next read sees revision 2 after the refund.
+        access_revision: 2,
+        products: [{
+          product_id: pending.product_id,
+          status: "no_paid_access",
+          observed_at: new Date().toISOString(),
+          effective_until: null,
+        }],
+      }
+    : paidState({
+        grants: [{ product_id: pending.product_id, valid_until: null }],
+        allowances: [{
+          allowance_id: "77777777-7777-4777-8777-777777777777",
+          product_id: pending.product_id,
+          metric_key: "prompt_optimizer.improvements",
+          unit: "improvement",
+          quantity: 100,
+          provenance: "SIMULATED",
+        }],
+        products: [],
+      });
+  let settled = false;
+  const originalFetch = fetcher.getMockImplementation()!;
+  fetcher.mockImplementation(async (input, init) => {
+    if (new URL(String(input)).pathname === "/api/paid-access") return json(settled ? updatedAccess : emptyPaidState());
+    return originalFetch(input, init);
+  });
+  list.mockImplementation(async () => json({ purchases: [settled ? linked : pending, second], next_cursor: null }));
+
+  renderCabinet();
+  const card = within((await screen.findByRole("heading", { name: pending.product_id })).closest("article")!);
+  expect(await card.findByText(ru.Account.products.paid.unavailable)).toBeVisible();
+  expect(selector()).toHaveValue("");
+  expect(card.getByText(ru.Account.products.pending)).toBeVisible();
+  expect(card.getByRole("link", { name: ru.Purchase.continue })).toBeVisible();
+
+  settled = true;
+  fireEvent.focus(window);
+
+  const hint = ru.Account.products.paid.promptOptimizerLaunchHint;
+  if (fullyRefunded) {
+    expect(await card.findByText(ru.Account.products.paid.no_paid_access)).toBeVisible();
+    expect(card.queryByText(hint)).not.toBeInTheDocument();
+  } else {
+    expect(await card.findByText(hint)).toBeVisible();
+  }
+  expect(await card.findByText(ru.Purchase.oneTimePackage)).toBeVisible();
+  expect(card.queryByText(ru.Account.products.pending)).not.toBeInTheDocument();
+  expect(card.queryByRole("link", { name: ru.Purchase.continue })).not.toBeInTheDocument();
+  expect(screen.getByRole("heading", { name: second.product_id })).toBeVisible();
+  expect(status).not.toHaveBeenCalled();
 });
 
 it.each([

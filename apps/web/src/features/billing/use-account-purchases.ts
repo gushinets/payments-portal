@@ -25,16 +25,26 @@ export function useAccountPurchases(enabled: boolean, onSessionRefused: OnBillin
   const [observed, setObserved] = useState(() => new Map<string, ObservedStatus>());
   const [cursor, setCursor] = useState<string | null>(null);
   const [state, setState] = useState<ReadState>({ status: enabled ? "loading" : "ready" });
-  const [access, setAccess] = useState<{ revision: number; receivedAt: number; initialProducts?: Set<string> }>();
+  const [access, setAccess] = useState<{
+    revision: number;
+    receivedAt: number;
+    firstRead: boolean;
+    productsWithAccessEvidence: Set<string>;
+  }>();
   const latestAccess = useRef(access);
   const observeAccess = useCallback((data: PaidAccessResponse) => {
     const previous = latestAccess.current;
     if (previous?.revision === data.access_revision) return;
-    const initialProducts = previous ? undefined : new Set([
-      ...data.grants.map((grant) => grant.product_id),
+    const productsWithAccessEvidence = new Set([
+      ...data.grants.map(({ product_id }) => product_id),
       ...data.products.filter(({ status }) => status !== "unavailable").map(({ product_id }) => product_id),
     ]);
-    latestAccess.current = { revision: data.access_revision, receivedAt: performance.now(), initialProducts };
+    latestAccess.current = {
+      revision: data.access_revision,
+      receivedAt: performance.now(),
+      firstRead: previous === undefined,
+      productsWithAccessEvidence,
+    };
     setAccess(latestAccess.current);
   }, []);
   const busy = useRef(false);
@@ -124,9 +134,13 @@ export function useAccountPurchases(enabled: boolean, onSessionRefused: OnBillin
   }, []);
 
   function needsPaymentCheck(purchase: PurchaseSummary, read: ReadWindow): boolean {
+    if (!access || read.accessRevision === access.revision) return false;
+    const hasProductEvidence = access.productsWithAccessEvidence.has(purchase.product_id);
+    if (purchase.one_time_payment_ready === false) {
+      return purchase.state !== "linked" && hasProductEvidence;
+    }
     // A new account revision can follow both a grant and a refund between reads.
-    return purchase.one_time_payment_ready === true && access !== undefined && read.accessRevision !== access.revision &&
-      (access.initialProducts === undefined || access.initialProducts.has(purchase.product_id));
+    return purchase.one_time_payment_ready === true && (!access.firstRead || hasProductEvidence);
   }
 
   const needsList = listed.entries.some(({ purchase, read }) => needsPaymentCheck(purchase, read));
