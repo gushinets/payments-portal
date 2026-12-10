@@ -52,7 +52,7 @@ from app.integrations.lbx.reconciliation import MAX_RELEVANT_SUBSCRIPTIONS, time
 from app.models import ExternalCreateOperationKind as Kind
 
 _MAX_UNRELATED_HISTORY_SECONDS = 1.0
-type ObserveBoundPoint = Callable[[Subscription, datetime, datetime], Awaitable[None]]
+type ObserveBoundPoint = Callable[[str, Subscription, datetime, datetime], Awaitable[None]]
 
 
 async def read_inventory_listing(
@@ -310,14 +310,14 @@ async def _retain_listed_late_subscription(
     )
     check = LateSubscriptionCheck.UNPROVEN
     exact_pair = point is not None and point.agreement_id == agreement_id
-    if point is not None and point.subscription_id == subscription_id:
+    if point is not None and (candidate.bound or point.subscription_id == subscription_id):
         point_at = await delegate(read_source_time, factory)
         if candidate.bound:
             assert reconcile_bound is not None
             # The same authenticated point can contradict the canonical binding
             # independently of whether it answers this historical LIST hint.
-            await reconcile_bound(point, witness.started_at, point_at)
-            if not exact_pair:
+            await reconcile_bound(provider_id, point, witness.started_at, point_at)
+            if not exact_pair or point.subscription_id != subscription_id:
                 result.mark_historical_unavailable(candidate)
                 return None
         owners = result.owners if exact_pair else None

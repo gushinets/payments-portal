@@ -30,9 +30,10 @@ from app.core import database
 from app.core.settings import Settings
 from app.domains.billing.contracts import BillingRefused
 from app.domains.billing.discovery import DISCOVERY_SCHEMA, primary_review
+from app.domains.billing.financial_point import FinancialPoint, FinancialPointFact as Fact
 from app.domains.billing.late_inventory_rechecks import pending_rechecks
 from app.domains.billing.late_object_contracts import LATE_CASE_SCHEMA, LateCaseInspection, LateClosureRequest, LateRead
-from app.domains.billing.late_purchase_cases import start_late_read
+from app.domains.billing.late_purchase_cases import late_owner, record_late_point, start_late_read
 from app.domains.billing.operator_contracts import ResolutionRequest
 from app.domains.billing.purchase_resolution_audit import require_available_object
 from app.domains.billing.reconciliation import read_source_time
@@ -61,10 +62,12 @@ from app.models import (
     BillingStateObservationKind,
     BillingWorkItem,
     BillingWorkState,
+    ExternalBillingCustomer,
     ExternalCreateOperationKind as Kind,
     ExternalCreateOperationState as State,
     ExternalSubscription,
     ManualReviewCase,
+    PurchaseIntent,
     PurchaseIntentState as Intent,
 )
 from apps.api.tests.factories.billing_operator import resolution_request
@@ -162,6 +165,88 @@ def cases_for(factory: sessionmaker[Session], purchase: Purchase) -> list[LateCa
         LateCaseInspection.model_validate(case)
         for case in inspect_evidence(factory, step1_settings(), purchase.user_id, purchase.id)["late_cases"]
     ]
+
+
+async def test_inspect_returns_local_evidence_during_billing_connection_conflict(
+    background_scenario: tuple,
+    postgres_session_factory: sessionmaker[Session],
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    transport, _, purchase = background_scenario
+    factory, config = postgres_session_factory, step1_settings()
+    purchase = synthetic_prepare(factory, transport, purchase, uncertain=False)
+    arguments = ["inspect", "--user-id", str(purchase.user_id), "--purchase-id", str(purchase.id)]
+    monkeypatch.setattr(database, "SessionLocal", factory)
+    monkeypatch.setattr(billing_purchases, "Settings", lambda: config)
+    monkeypatch.setattr(billing_purchases, "resolve_operator_principal", lambda: PRINCIPAL)
+    assert await run_in_threadpool(billing_purchases.main, arguments) == 0
+    before = json.loads(capsys.readouterr().out)
+
+    with factory() as db:
+        db.add(
+            ExternalBillingCustomer(
+                external_billing_account_id="conflicting-test-account",
+                user_id=purchase.user_id,
+                billing_customer_key="conflicting-test-customer",
+                provider_origin=config.lbx_provider_origin,
+            )
+        )
+        db.commit()
+
+    status = await run_in_threadpool(billing_purchases.main, arguments)
+    output = capsys.readouterr()
+    assert status == 0, output.err
+    evidence = json.loads(output.out)
+    assert evidence["operations"] == before["operations"]
+    assert evidence["work"] == before["work"]
+    assert evidence["terminal_resolution"] == {"error": "billing_connection_conflict"}
+    assert evidence["late_cases"] == []
+    assert evidence["late_cases_truncated"] is False
+
+
+async def test_inspect_returns_actionable_late_cases_at_capacity(
+    background_scenario: tuple, postgres_session_factory: sessionmaker[Session]
+) -> None:
+    transport, _, purchase = background_scenario
+    factory, config = postgres_session_factory, step1_settings()
+    purchase = synthetic_prepare(factory, transport, purchase, uncertain=False)
+    resolve_terminal_fixture(factory, config, purchase, transport)
+    customer = service.customer_for_purchase(factory, config, purchase)
+    with factory() as db:
+        owner = late_owner(db, db.get(PurchaseIntent, purchase.id))
+    agreement_id = purchase.operations[0].bound_id
+    assert owner is not None and agreement_id is not None
+
+    for provider_id in map(str, range(2000, 2101)):
+        witness = start_late_read(factory, purchase.account_id, Kind.SUBSCRIPTION, provider_id, customer.customer_id)
+        record_late_point(
+            factory,
+            owner,
+            customer,
+            witness,
+            FinancialPoint(
+                kind=Kind.SUBSCRIPTION,
+                provider_object_id=provider_id,
+                fact=Fact.SUBSCRIPTION_NON_ENDED,
+                point_read_at=read_source_time(factory),
+            ),
+            observed_agreement_id=agreement_id,
+        )
+
+    evidence = inspect_evidence(factory, config, purchase.user_id, purchase.id)
+    assert evidence["late_cases_truncated"] is True
+    assert len(evidence["late_cases"]) == 100
+    first = LateCaseInspection.model_validate(evidence["late_cases"][0])
+    assert first.evidence.point.provider_object_id == "2000"
+    close_late_case(factory, config, closure_request(factory, purchase, first), PRINCIPAL)
+
+    remaining = inspect_evidence(factory, config, purchase.user_id, purchase.id)
+    assert remaining["late_cases_truncated"] is False
+    assert len(remaining["late_cases"]) == 100
+    assert {case["evidence"]["point"]["provider_object_id"] for case in remaining["late_cases"]} == {
+        str(provider_id) for provider_id in range(2001, 2101)
+    }
 
 
 def closure_request(factory: sessionmaker[Session], original: Purchase, case: LateCaseInspection) -> LateClosureRequest:
@@ -752,12 +837,14 @@ def serve_replacement_tariff(transport: PurchaseTransport, monkeypatch: pytest.M
 
 @pytest.mark.parametrize("background", [False, True], ids=["explicit-recovery", "automatic-recovery"])
 @pytest.mark.parametrize("kind", [Kind.SUBSCRIPTION, Kind.AGREEMENT])
+@pytest.mark.parametrize("alternate_id", [False, True], ids=["retired-id", "new-id-with-original-number"])
 async def test_held_receipt_recovery_preserves_late_object_after_list_omission(
     background_scenario: tuple,
     postgres_session_factory: sessionmaker[Session],
     monkeypatch: pytest.MonkeyPatch,
     background: bool,
     kind: Kind,
+    alternate_id: bool,
 ) -> None:
     transport, sources, original = background_scenario
     factory, config = postgres_session_factory, step1_settings()
@@ -776,15 +863,19 @@ async def test_held_receipt_recovery_preserves_late_object_after_list_omission(
         uncertain_subscription=kind == Kind.SUBSCRIPTION,
     )
     recovery = next(op for op in sibling.operations if op.kind == kind)
+    agreement = transport.agreements[0]
+    sibling_agreement = transport.agreements[-1]
+    if alternate_id:
+        agreement = {**agreement, "agreement_id": 1456}
+        transport.agreements.append(agreement)
     if kind == Kind.AGREEMENT:
-        agreement = transport.agreements[0]
         agreement["close_date"] = None
         provider_id = agreement["agreement_id"]
         omitted = transport.subscriptions[0]["subscription_id"]
     else:
         observed = transport.subscriptions[-1]
-        observed.update(agreement_id=456, state=-2)
-        transport.agreements[-1]["close_date"] = None
+        observed.update(agreement_id=agreement["agreement_id"], state=-2)
+        sibling_agreement["close_date"] = None
         provider_id = omitted = observed["subscription_id"]
     assert financial.record_receipt(factory, sibling, replace(recovery, may_send=True), provider_id)
     discover = sources.require_lbx().discover_subscriptions
@@ -2117,11 +2208,13 @@ async def test_new_agreement_id_with_exact_original_number_blocks_replacement_af
 
 
 @pytest.mark.parametrize("visible_only_on_repeat", [False, True], ids=["first-list", "repeat-list"])
+@pytest.mark.parametrize("new_subscription", [False, True], ids=["reviewed-pair", "new-subscription"])
 async def test_closed_number_matched_pair_requires_an_exact_recheck_after_a_live_list_hint(
     background_scenario: tuple,
     postgres_session_factory: sessionmaker[Session],
     monkeypatch: pytest.MonkeyPatch,
     visible_only_on_repeat: bool,
+    new_subscription: bool,
 ) -> None:
     factory = postgres_session_factory
     transport, sources, original = background_scenario
@@ -2151,6 +2244,11 @@ async def test_closed_number_matched_pair_requires_an_exact_recheck_after_a_live
     subscription["state"] = 3
     for case in cases:
         close_late_case(factory, config, closure_request(factory, original, case), PRINCIPAL)
+
+    if new_subscription:
+        subscription_id += 1
+        subscription = {**subscription, "subscription_id": subscription_id}
+        transport.subscriptions.append(subscription)
 
     client = sources.require_lbx()
     discover, get_subscription = client.discover_subscriptions, client.get_subscription
@@ -2190,6 +2288,17 @@ async def test_closed_number_matched_pair_requires_an_exact_recheck_after_a_live
     assert [hint.pair for hint in pending_rechecks(factory, customer)] == [(subscription_id, agreement_id)]
     assert (transport.creates("/agreements"), transport.creates("/subscriptions")) == (0, 0)
     assert cases_for(factory, original) == []
+
+    if new_subscription:
+        subscription["state"] = 2
+        for _ in range(2):
+            with pytest.raises(PurchaseRefused, match="purchase_late_object_review_required"):
+                await advance()
+        (case,) = cases_for(factory, original)
+        assert case.evidence.point.provider_object_id == str(subscription_id)
+        assert pending_rechecks(factory, customer) == ()
+        assert (transport.creates("/agreements"), transport.creates("/subscriptions")) == (0, 0)
+        return
 
     ready = await advance()
     assert ready.state == Intent.LINKED
@@ -2311,12 +2420,14 @@ async def test_closed_late_pair_with_bound_subscription_requires_exact_recheck(
         pytest.param(False, "superseded", id="superseded-canonical-read"),
     ],
 )
+@pytest.mark.parametrize("different_body_id", [False, True], ids=["matching-body-id", "different-body-id"])
 async def test_deferred_bound_point_reconciles_conflict_and_reopens_late_cases(
     background_scenario: tuple,
     postgres_session_factory: sessionmaker[Session],
     monkeypatch: pytest.MonkeyPatch,
     alternate_agreement: bool,
     entry_point: str,
+    different_body_id: bool,
 ) -> None:
     factory = postgres_session_factory
     original, sibling, scenario = terminal_with_active_sibling(background_scenario, factory)
@@ -2381,7 +2492,9 @@ async def test_deferred_bound_point_reconciles_conflict_and_reopens_late_cases(
             # Only the deferred GET sees the conflict. A subsequent GET would see the original binding.
             deferred = list_reads == 2 and len(observed_points) == 2
             if deferred:
-                point = point.model_copy(update={"agreement_id": historical_id})
+                point = point.model_copy(
+                    update={"agreement_id": historical_id, "subscription_id": 1568 if different_body_id else bound_id}
+                )
             observed_points.append((list_reads, point.agreement_id))
             if deferred and entry_point == "superseded":
                 newer = await reconciliation.reconcile_subscription(
@@ -2411,7 +2524,11 @@ async def test_deferred_bound_point_reconciles_conflict_and_reopens_late_cases(
     if entry_point == "superseded":
         expected_points.append((2, canonical_id))
     assert observed_points == expected_points
-    assert {case.evidence.point.kind for case in cases_for(factory, original)} == {Kind.AGREEMENT, Kind.SUBSCRIPTION}
+    case_kinds = {case.evidence.point.kind for case in cases_for(factory, original)}
+    if different_body_id:
+        assert Kind.SUBSCRIPTION not in case_kinds
+    else:
+        assert case_kinds == {Kind.AGREEMENT, Kind.SUBSCRIPTION}
     saved = service.read_purchase(factory, sibling.user_id, sibling.id)
     assert tuple(op.bound_id for op in saved.operations) == tuple(op.bound_id for op in sibling.operations)
     grants = effective(factory)[1]["grants"]

@@ -61,6 +61,7 @@ class InventoryBindings:
 
     async def reconcile_deferred(
         self,
+        provider_id: str,
         point: Subscription,
         started: datetime,
         finished: datetime,
@@ -72,7 +73,6 @@ class InventoryBindings:
         delegate: Callable[..., Awaitable[Any]],
         work_claim: WorkClaim | None,
     ) -> None:
-        provider_id = str(point.subscription_id)
         purchase = self.versions[self.bindings[provider_id].id]
         try:
             if purchase.id == reuse_id and reconcile_reused_point is not None:
@@ -114,8 +114,6 @@ async def reconcile_bound_point_conflict(
     after: ReconciliationResult | None = None,
 ) -> ReconciliationResult | None:
     """Use only the definitive relationship mismatch from the exact point GET."""
-    if str(point.subscription_id) != subject.provider_subscription_id:
-        return None
     identity, reasons = subscription_identity(subject, None, None, point)
     if identity != IdentityProof.CONFLICT:
         return None

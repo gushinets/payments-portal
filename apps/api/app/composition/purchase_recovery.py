@@ -258,6 +258,7 @@ async def recover_one(
                 delegate=delegate,
                 source=FinancialRecoverySubject(purchase, operation, str(provider_id)),
                 work_claim=work_claim,
+                lookup_account_id=purchase.account_id,
             )
         return point
 

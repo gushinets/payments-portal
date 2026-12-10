@@ -303,17 +303,16 @@ def _product_cases(account: str, user: UUID, customer: UUID, product: str) -> Se
 
 def inspect_late_cases(
     db: Session, account: str, user: UUID, customer: UUID, product: str
-) -> tuple[LateCaseInspection, ...]:
+) -> tuple[tuple[LateCaseInspection, ...], bool]:
     query = _product_cases(account, user, customer, product)
     cases = list(db.scalars(query.order_by(ManualReviewCase.created_at, ManualReviewCase.review_case_id).limit(101)))
-    if len(cases) > 100:
-        raise PurchaseRefused("purchase_late_case_history_unproven", 409)
-    return tuple(
+    page = tuple(
         LateCaseInspection(
             case_id=case.review_case_id, expected_case_digest=case_digest(case), evidence=read_case(case)
         )
-        for case in cases
+        for case in cases[:100]
     )
+    return page, len(cases) > 100
 
 
 def late_scope_blocked(db: Session, account: str, user: UUID, customer: UUID, product: str) -> bool:

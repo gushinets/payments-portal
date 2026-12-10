@@ -109,10 +109,10 @@ def has_pending_rechecks(row: BillingWorkItem) -> bool:
     return any(item.pending for item in _rechecks(row))
 
 
-def reviewed_late_subscription_owners(
+def reviewed_late_relationship_owners(
     factory: SessionFactory, customer_id: UUID, candidates: set[tuple[str, str]]
-) -> dict[tuple[str, str], LateOwner]:
-    """Attribute exact pairs from point-backed cases, including audited closures."""
+) -> dict[tuple[Kind, str, str], LateOwner]:
+    """Read point-backed subscription pairs and agreement identities, including audited closures."""
     if not candidates:
         return {}
     with factory() as db:
@@ -120,15 +120,20 @@ def reviewed_late_subscription_owners(
         if customer is None:
             return {}
         account, user_id = customer.external_billing_account_id, customer.user_id
-        pairs = tuple((object_reference(account, Kind.SUBSCRIPTION, sub), agreement) for sub, agreement in candidates)
+        relationships = {(Kind.SUBSCRIPTION, sub, agreement) for sub, agreement in candidates} | {
+            (Kind.AGREEMENT, agreement, agreement) for _, agreement in candidates
+        }
+        pairs = tuple(
+            (object_reference(account, kind, provider_id), agreement) for kind, provider_id, agreement in relationships
+        )
         query = queries.case_scope(LATE_CASE_SCOPE, LATE_CASE_SCHEMA, references=tuple(ref for ref, _ in pairs))
         query = queries.case_customer(query, account, user_id, customer_id)
-        owners: dict[tuple[str, str], LateOwner] = {}
+        owners: dict[tuple[Kind, str, str], LateOwner] = {}
         loaded: dict[UUID, LateOwner | None] = {}
-        opened: set[tuple[str, str]] = set()
+        opened: set[tuple[Kind, str, str]] = set()
         for case in db.scalars(queries.exact_relationship_cases(query, pairs)):
             evidence = read_case(case)
-            pair = (evidence.point.provider_object_id, evidence.agreement_id)
+            key = (evidence.point.kind, evidence.point.provider_object_id, evidence.agreement_id)
             purchase_id = evidence.scope.purchase_id
             if purchase_id not in loaded:
                 row = purchases.owned(db, user_id, purchase_id)
@@ -136,23 +141,30 @@ def reviewed_late_subscription_owners(
             owner = loaded[purchase_id]
             if (
                 owner is None
+                or key not in relationships
                 or (evidence.scope, evidence.purchase_audit_id) != (owner.scope, owner.audit_id)
-                or owners.get(pair, owner) != owner
+                or owners.get(key, owner) != owner
             ):
                 raise PurchaseRefused("purchase_late_case_history_unproven", 409)
             if case.case_state == CaseState.RESOLVED:
                 terminal = closure_audit(case, evidence).request.evidence.point
-                if not isinstance(terminal, LateTerminalSubscription) or (
+                if (
+                    terminal.kind,
                     terminal.provider_object_id,
-                    terminal.agreement_id,
                     terminal.provider_customer_id,
-                ) != (*pair, owner.agreement.provider_customer_id):
+                ) != (
+                    evidence.point.kind,
+                    evidence.point.provider_object_id,
+                    owner.agreement.provider_customer_id,
+                ) or (
+                    isinstance(terminal, LateTerminalSubscription) and terminal.agreement_id != evidence.agreement_id
+                ):
                     raise PurchaseRefused("purchase_late_case_history_unproven", 409)
-            elif pair in opened:
+            elif key in opened:
                 raise PurchaseRefused("purchase_late_case_history_unproven", 409)
             else:
-                opened.add(pair)
-            owners[pair] = owner
+                opened.add(key)
+            owners[key] = owner
         return owners
 
 

@@ -128,7 +128,7 @@ async def retain_open_late_agreement(
     work_claim: WorkClaim | None = None,
 ) -> None:
     """Record an exact open point, resolving the historical owner when needed."""
-    if read.witness is None or read.point_at is None:
+    if read.witness is None or read.point_at is None or financial.agreement_is_closed(read.point):
         return
     agreement = read.point
     agreement_id = str(agreement.agreement_id)
@@ -136,7 +136,11 @@ async def retain_open_late_agreement(
         key = (Kind.AGREEMENT, agreement_id)
         owners = await delegate(late_owners, factory, customer.customer_id, {key})
         owner = owners.get(key)
-    if owner is None or not _original_agreement(agreement, owner, customer) or financial.agreement_is_closed(agreement):
+        if owner is None and agreement.agreement_number:
+            owner = await delegate(
+                late_owner_by_agreement_number, factory, customer.customer_id, agreement.agreement_number
+            )
+    if owner is None or not _original_agreement(agreement, owner, customer):
         return
     await delegate(
         record_late_point,

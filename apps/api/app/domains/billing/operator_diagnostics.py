@@ -3,6 +3,7 @@
 from uuid import UUID
 
 from app.core.settings import Settings
+from app.domains.billing.contracts import BillingRefused
 from app.domains.billing.late_purchase_cases import inspect_late_cases
 from app.domains.billing.operator_review import case_digest, digest
 from app.domains.billing.purchase_resolution_audit import purchase_audit
@@ -89,12 +90,16 @@ def inspect_evidence(factory: SessionFactory, configuration: Settings, user_id: 
             else:
                 snapshot = resolution_state(db, configuration, row, lock=False).snapshot.model_dump(mode="json")
                 terminal_resolution = {"expected_digest": digest(snapshot), **snapshot}
-        except PurchaseRefused as error:
+        except BillingRefused as error:
+            if error.code == "billing_connection_conflict":
+                in_current_account = False
+            elif not isinstance(error, PurchaseRefused):
+                raise
             terminal_resolution = {"error": error.code}
-        late_cases = (
+        late_cases, late_cases_truncated = (
             inspect_late_cases(db, purchase.account_id, purchase.user_id, purchase.customer_id, row.product_id)
             if in_current_account
-            else ()
+            else ((), False)
         )
         return {
             "purchase_intent_id": str(purchase.id),
@@ -103,6 +108,7 @@ def inspect_evidence(factory: SessionFactory, configuration: Settings, user_id: 
             "scope_held": purchase.held,
             "terminal_resolution": terminal_resolution,
             "late_cases": [case.model_dump(mode="json") for case in late_cases],
+            "late_cases_truncated": late_cases_truncated,
             "operations": [
                 {
                     "create_operation_id": str(op.id),

@@ -13,7 +13,7 @@ from app.domains.billing.contracts import CustomerOpen
 from app.domains.billing.late_inventory_rechecks import (
     LateSubscriptionRecheck,
     register_rechecks,
-    reviewed_late_subscription_owners,
+    reviewed_late_relationship_owners,
 )
 from app.domains.billing.late_purchase_cases import (
     LateOwner,
@@ -133,7 +133,7 @@ def accept_listing(
     keys = {key for sub, agreement in pairs for key in ((Kind.SUBSCRIPTION, sub), (Kind.AGREEMENT, agreement))}
     recheck_pairs = {pair for pair, row in by_pair.items() if subscription_list_signals_non_ended(row)}
     owners, order = observed_late_owners(factory, customer.customer_id, keys, ordered=bool(recheck_pairs))
-    reviewed = reviewed_late_subscription_owners(
+    reviewed = reviewed_late_relationship_owners(
         factory,
         customer.customer_id,
         {
@@ -149,9 +149,14 @@ def accept_listing(
         subscription_id, agreement_id = pair
         sub = owners.get((Kind.SUBSCRIPTION, subscription_id))
         agreement = owners.get((Kind.AGREEMENT, agreement_id))
-        reviewed_owner = reviewed.get(pair)
+        reviewed_owner = reviewed.get((Kind.SUBSCRIPTION, subscription_id, agreement_id))
+        reviewed_agreement = reviewed.get((Kind.AGREEMENT, agreement_id, agreement_id))
+        if reviewed_owner is None and sub in (None, reviewed_agreement):
+            # The earlier agreement point scopes the LIST hint. The new
+            # subscription still needs an exact point before it can open a case.
+            reviewed_owner = reviewed_agreement
         if reviewed_owner is not None:
-            if sub not in (None, reviewed_owner) or agreement not in (None, reviewed_owner):
+            if any(item not in (None, reviewed_owner) for item in (sub, agreement, reviewed_agreement)):
                 raise PurchaseInventoryIncomplete()
             agreement = reviewed_owner
         owner = agreement or sub

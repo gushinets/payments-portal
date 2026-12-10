@@ -717,6 +717,8 @@ Before closing ingress or stopping workers, verify that the target for
    source systems. Use only sanitized references in the file and CLI flags.
    Read the fresh `terminal_resolution.expected_digest` or matching
    `late_cases[].expected_case_digest` from local inspect while still quiesced.
+   When `late_cases_truncated` is true, close the visible cases and inspect
+   again for the remaining cases. Inspect shows the oldest 100 open cases first.
 5. Run the appropriate local command and stay quiesced through commit.
 
    ```bash
