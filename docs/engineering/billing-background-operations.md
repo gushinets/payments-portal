@@ -460,11 +460,15 @@ purchase owner to check its saved state. See the
 The enrolled worker looks for the original operation while the outcome is
 uncertain. If recovery binds an open agreement while the purchase is
 `awaiting_external_result` and the subscription operation is PENDING or
-PROVEN_NOT_SENT, the purchase returns to `preparing`. The buyer can explicitly
-continue. That advance checks admission again before sending the subscription.
+PROVEN_NOT_SENT, the purchase returns to `preparing`. For a periodic purchase,
+the buyer can select **Continue**. That `advance` checks admission again before
+sending the subscription CREATE. For a one-time purchase, `advance` prepares
+or recovers the dedicated agreement for Widget payment. The `one_time_purchase`
+worker verifies funding before sending the subscription CREATE.
 If an in-flight advance receives a successful agreement CREATE reply for the
 same provider ID that the original operation already bound, it uses the saved
-binding and proceeds through the usual subscription admission checks.
+binding. A periodic advance then proceeds through the usual subscription
+admission checks.
 Recovery requires the original saved command, possible-send history and fresh
 proof of ownership and effective terms. The recovery worker skips operations
 with a committed binding. If another caller binds an operation during ordinary
@@ -1121,9 +1125,11 @@ lists the inherited `paid_access_*` and usage-specific `503` codes and recovery.
 
 The `one_time_purchase` worker follows the dedicated agreement from Widget
 credit to one-time charge. A closed Widget with no payment leaves the same
-purchase available to resume. To confirm a paid package, the posted Widget
-prepayment must identify the original payment, and the single service charge
-must match the assigned service and accepted amount. The dedicated agreement
+purchase available to resume. Funding and settlement both require exactly one
+row in the agreement's `/payments` response. Returned payments count toward
+that total. To confirm a paid package, the posted Widget prepayment must
+identify the original payment. The single service charge must match the
+assigned service and accepted amount. The dedicated agreement
 must have a zero balance and exactly two movements. The credit references the
 payment ID and the debit references the charge ID, both for the accepted amount.
 Missing, extra, mismatched or unreadable movements cannot confirm paid access.
