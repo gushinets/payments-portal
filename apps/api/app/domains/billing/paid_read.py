@@ -342,7 +342,7 @@ def read_paid_access(factory: SessionFactory, configuration: Settings, token: st
         state.require_current(now, MeteringPolicy.for_environment(configuration.app_env))
         products = []
         for product in visible:
-            _, sub, observation, _ = sources.get(product, (None, None, None, None))
+            purchase, sub, observation, binding = sources.get(product, (None, None, None, None))
             scope = scopes.get(product)
             proof = _retained_proof(observation)
             if product in granted:
@@ -352,7 +352,26 @@ def read_paid_access(factory: SessionFactory, configuration: Settings, token: st
             else:
                 status = ProductPaidStatus.UNAVAILABLE
             activation_check = None
-            if candidate := candidates.get(product):
+            if (
+                status == ProductPaidStatus.UNAVAILABLE
+                and purchase is not None
+                and purchase.state == PurchaseIntentState.LINKED
+                and binding == Binding.BOUND
+                and sub is not None
+                and sub.commercial_access_status == Commercial.ELIGIBLE
+                and (scope is None or scope.primary_subscription_id is None)
+                and (
+                    (
+                        sub.financial_access_status == Financial.UNVERIFIED
+                        and as_utc(sub.last_authoritative_read_at) + SOURCE_TRUST > now
+                    )
+                    or (sub.financial_access_status == Financial.ALLOWED and as_utc(sub.projection_valid_until) > now)
+                )
+                and accepted(purchase).offer.one_time_amount is not None
+            ):
+                # One-time binding and the first paid projection are separate worker commits.
+                activation_check = ActivationCheckStatus.CHECKING
+            elif candidate := candidates.get(product):
                 purchase_id, pending = candidate
                 active_block = pending.lifecycle_status == Lifecycle.ACTIVE and (
                     pending.financial_access_status == Financial.BLOCKED

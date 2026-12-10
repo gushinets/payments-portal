@@ -9,7 +9,8 @@ import { newRequestId, reportBillingSessionRefusal, safeRequestId, type OnBillin
 type ReadState = { status: "loading" | "ready" } | { status: "error"; requestId: string; after?: string; refresh?: boolean };
 type PurchaseSummary = Pick<AccountPurchaseResponse, "purchase_intent_id" | "product_id" | "state" | "one_time_payment_ready">;
 type CabinetPurchase = PurchaseSummary & Partial<Pick<PurchaseIntentResponse, "reason">> & { checking?: true };
-type ReadWindow = { startedAt: number; finishedAt: number; accessRevision?: number };
+type AccessRead = { receivedAt: number; initialProductEvidence?: Set<string> };
+type ReadWindow = { startedAt: number; finishedAt: number; accessRead?: AccessRead };
 type ObservedStatus = PurchaseSummary & Pick<PurchaseIntentResponse, "scope_held" | "reason"> & { read: ReadWindow };
 type Inventory = {
   entries: { purchase: PurchaseSummary; read: ReadWindow }[];
@@ -25,25 +26,15 @@ export function useAccountPurchases(enabled: boolean, onSessionRefused: OnBillin
   const [observed, setObserved] = useState(() => new Map<string, ObservedStatus>());
   const [cursor, setCursor] = useState<string | null>(null);
   const [state, setState] = useState<ReadState>({ status: enabled ? "loading" : "ready" });
-  const [access, setAccess] = useState<{
-    revision: number;
-    receivedAt: number;
-    firstRead: boolean;
-    productsWithAccessEvidence: Set<string>;
-  }>();
+  const [access, setAccess] = useState<AccessRead>();
   const latestAccess = useRef(access);
   const observeAccess = useCallback((data: PaidAccessResponse) => {
-    const previous = latestAccess.current;
-    if (previous?.revision === data.access_revision) return;
-    const productsWithAccessEvidence = new Set([
-      ...data.grants.map(({ product_id }) => product_id),
-      ...data.products.filter(({ status }) => status !== "unavailable").map(({ product_id }) => product_id),
-    ]);
     latestAccess.current = {
-      revision: data.access_revision,
       receivedAt: performance.now(),
-      firstRead: previous === undefined,
-      productsWithAccessEvidence,
+      initialProductEvidence: latestAccess.current ? undefined : new Set([
+        ...data.grants.map(({ product_id }) => product_id),
+        ...data.products.filter(({ status }) => status !== "unavailable").map(({ product_id }) => product_id),
+      ]),
     };
     setAccess(latestAccess.current);
   }, []);
@@ -63,10 +54,10 @@ export function useAccountPurchases(enabled: boolean, onSessionRefused: OnBillin
       const entries: Inventory["entries"] = [];
       const pages = refresh ? loadedPages.current : 1;
       for (let page = 0; page < pages; page++) {
-        const accessRevision = latestAccess.current?.revision;
+        const accessRead = latestAccess.current;
         const startedAt = performance.now();
         const result = await accountPurchases(operation.token, requestId, cursor);
-        const read = { startedAt, finishedAt: performance.now(), accessRevision };
+        const read = { startedAt, finishedAt: performance.now(), accessRead };
         entries.push(...result.purchases.map((purchase) => ({ purchase, read })));
         cursor = result.next_cursor ?? undefined;
         if (!cursor || !operation.isCurrent()) return { entries, cursor, pages: page + 1 };
@@ -124,7 +115,7 @@ export function useAccountPurchases(enabled: boolean, onSessionRefused: OnBillin
   const applyStatus = useCallback(({ purchase_intent_id, product_id, state, reason, scope_held, one_time_payment_ready }: PurchaseIntentResponse, readStartedAt: number) => {
     const access = latestAccess.current;
     const read = { startedAt: readStartedAt, finishedAt: performance.now(),
-      accessRevision: access && readStartedAt > access.receivedAt ? access.revision : undefined };
+      accessRead: access && readStartedAt > access.receivedAt ? access : undefined };
     setObserved((previous) => {
       const current = previous.get(purchase_intent_id);
       // A released intent cannot regain its hold. Keep proof of release even across in-flight reads.
@@ -134,19 +125,18 @@ export function useAccountPurchases(enabled: boolean, onSessionRefused: OnBillin
   }, []);
 
   function needsPaymentCheck(purchase: PurchaseSummary, read: ReadWindow): boolean {
-    if (!access || read.accessRevision === access.revision) return false;
-    const hasProductEvidence = access.productsWithAccessEvidence.has(purchase.product_id);
-    if (purchase.one_time_payment_ready === false) {
-      return purchase.state !== "linked" && hasProductEvidence;
-    }
-    // A new account revision can follow both a grant and a refund between reads.
-    return purchase.one_time_payment_ready === true && (!access.firstRead || hasProductEvidence);
+    if (
+      !access || read.accessRead === access ||
+      typeof purchase.one_time_payment_ready !== "boolean" || purchase.state === "linked"
+    ) return false;
+    // Funding and a return before the first grant can change the purchase without changing paid rights.
+    return !access.initialProductEvidence || access.initialProductEvidence.has(purchase.product_id);
   }
 
   const needsList = listed.entries.some(({ purchase, read }) => needsPaymentCheck(purchase, read));
   useEffect(() => {
-    if (needsList) fetchPage(undefined, true);
-  }, [needsList, access, fetchPage]);
+    if (needsList && state.status === "ready") fetchPage(undefined, true);
+  }, [needsList, access, fetchPage, state.status]);
 
   function withPaymentCheck(purchase: CabinetPurchase, read: ReadWindow): CabinetPurchase {
     return needsPaymentCheck(purchase, read) ? { ...purchase, checking: true } : purchase;
@@ -160,7 +150,7 @@ export function useAccountPurchases(enabled: boolean, onSessionRefused: OnBillin
     if (!status.scope_held) return [];
     if (readFollows(read, status.read)) return [withPaymentCheck(purchase, read)];
     if (purchase.state === status.state && purchase.one_time_payment_ready === status.one_time_payment_ready) {
-      return [withPaymentCheck(status, access && read.accessRevision === access.revision ? read : status.read)];
+      return [withPaymentCheck(status, access && read.accessRead === access ? read : status.read)];
     }
     if (readFollows(status.read, read)) return [withPaymentCheck(status, status.read)];
     return [{ ...status, checking: true }];

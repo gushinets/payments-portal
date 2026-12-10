@@ -935,7 +935,11 @@ it.each([false, true])("refreshes an unselected one-time card across loaded page
   expect(screen.getByRole("heading", { name: second.product_id })).toBeVisible();
 });
 
-it.each([false, true])("refreshes an unselected one-time card after settlement (fully refunded before next read: %s)", async (fullyRefunded) => {
+it.each([
+  { fullyRefunded: false, revision: 1 },
+  { fullyRefunded: true, revision: 2 },
+  { fullyRefunded: true, revision: 0 },
+])("refreshes an unselected one-time card after settlement (refund: $fullyRefunded, revision: $revision)", async ({ fullyRefunded, revision }) => {
   const pending: AccountPurchaseResponse = {
     ...first,
     product_id: "prompt_optimizer",
@@ -946,8 +950,8 @@ it.each([false, true])("refreshes an unselected one-time card after settlement (
   const updatedAccess: PaidAccessResponse = fullyRefunded
     ? {
         ...emptyPaidState(),
-        // Revision 1 granted access. The next read sees revision 2 after the refund.
-        access_revision: 2,
+        // A return before the first grant leaves the effective access revision at zero.
+        access_revision: revision,
         products: [{
           product_id: pending.product_id,
           status: "no_paid_access",
@@ -996,6 +1000,27 @@ it.each([false, true])("refreshes an unselected one-time card after settlement (
   expect(card.queryByText(ru.Account.products.pending)).not.toBeInTheDocument();
   expect(card.queryByRole("link", { name: ru.Purchase.continue })).not.toBeInTheDocument();
   expect(screen.getByRole("heading", { name: second.product_id })).toBeVisible();
+  expect(status).not.toHaveBeenCalled();
+});
+
+it("removes an unselected payment action when funding advances the purchase without a paid access change", async () => {
+  const payable = { ...first, state: "preparing", one_time_payment_ready: true };
+  const pending = { ...payable, one_time_payment_ready: false };
+  let funded = false;
+  list.mockImplementation(async () => json({ purchases: [funded ? pending : payable, second], next_cursor: null }));
+
+  renderCabinet();
+  const card = within((await screen.findByRole("heading", { name: first.product_id })).closest("article")!);
+  expect(await card.findByText(ru.Account.products.paid.unavailable)).toBeVisible();
+  expect(card.getByRole("button", { name: ru.Billing.pay })).toBeEnabled();
+  expect(selector()).toHaveValue("");
+
+  funded = true;
+  fireEvent.focus(window);
+
+  await card.findByRole("link", { name: ru.Purchase.continue });
+  expect(list).toHaveBeenCalledTimes(2);
+  expect(card.queryByRole("button", { name: ru.Billing.pay })).not.toBeInTheDocument();
   expect(status).not.toHaveBeenCalled();
 });
 

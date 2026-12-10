@@ -32,7 +32,13 @@ from app.composition.reconciliation import reconcile_subscription
 from app.composition.sources import source_resources
 from app.domains.billing import work
 from app.domains.billing.background_recovery import hint_inventory, repair_batch
-from app.domains.billing.paid_read import read_access_snapshot, read_committed_state
+from app.domains.billing.paid_read import (
+    ActivationCheckStatus,
+    ProductPaidStatus,
+    read_access_snapshot,
+    read_committed_state,
+    read_paid_access,
+)
 from app.domains.billing.contracts import BillingRefused
 from app.domains.billing.reconciliation_contracts import CommercialProof, SubscriptionProof
 from app.domains.billing.operator_diagnostics import inspect_evidence
@@ -306,6 +312,7 @@ class SharedCheckout:
     "scenario",
     [
         "deadline",
+        "first_allowance_pending",
         "completed_deadline",
         "price_before_create",
         "price_before_widget",
@@ -724,6 +731,27 @@ async def test_one_time_provisioning_recovers_or_parks(
                 set_create_deadline_past()
                 assert await worker.tick(WorkLane.LOCAL)
                 assert service.read_purchase(factory, purchase.user_id, purchase.id).state == "manual_review"
+
+            if scenario == "first_allowance_pending":
+                for _ in range(3):
+                    await tick()
+                assert service.read_purchase(factory, purchase.user_id, purchase.id).state == "linked"
+                paid = read_paid_access(factory, config, TOKEN)
+                assert not paid.document.grants and not paid.document.allowances
+                assert len(paid.products) == 1
+                assert paid.products[0].status == ProductPaidStatus.UNAVAILABLE
+                assert paid.products[0].activation_check == ActivationCheckStatus.CHECKING
+                await reconcile_subscription(
+                    sources.require_lbx(),
+                    sources.billing,
+                    config,
+                    factory=factory,
+                    subscription_id=service.linked_subscription_id(factory, purchase),
+                )
+                paid = read_paid_access(factory, config, TOKEN)
+                assert not paid.document.grants and not paid.document.allowances
+                assert paid.products[0].activation_check == ActivationCheckStatus.CHECKING
+                return
 
             if scenario == "expired_during_unrecorded_bind":
                 await tick()
@@ -1806,6 +1834,9 @@ async def test_widget_purchase_recovers_once_and_refund_survives_stale_read(
             await process(BillingWorkKind.CUSTOMER_INVENTORY)
             snapshot = read_access_snapshot(factory, config, purchase.user_id, owner)
             assert not snapshot.document.allowances and not snapshot.document.grants
+            paid = read_paid_access(factory, config, TOKEN)
+            assert paid.products[0].status == ProductPaidStatus.ABSENT
+            assert paid.products[0].activation_check is None
             assert transport.creates("/subscriptions") == transport.assignment_count == 1
             return
         await process(BillingWorkKind.ONE_TIME_PURCHASE)
@@ -1824,6 +1855,9 @@ async def test_widget_purchase_recovers_once_and_refund_survives_stale_read(
         await process(BillingWorkKind.CUSTOMER_INVENTORY)
         acquired = committed()
         assert acquired.revision == 1 and acquired.document.grants[0].valid_until is None
+        paid = read_paid_access(factory, config, TOKEN)
+        assert paid.products[0].status == ProductPaidStatus.CONFIRMED
+        assert paid.products[0].activation_check is None
         allowance = acquired.document.allowances[0]
         assert allowance.quantity == 7 and allowance.cycle is None
         snapshot = read_access_snapshot(factory, config, purchase.user_id, owner)
