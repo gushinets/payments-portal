@@ -534,21 +534,35 @@ separately through shared authoritative reconciliation and complete inventory.
 `inspect` is local/read-only. `recover` reads LBX with GET requests and writes
 fenced, point-proven bindings and review state in Portal. It preserves the
 purchase hold.
-Financial CREATEs and Widget credentials require their respective explicit
+First financial sends and Widget credentials require their respective explicit
 foreground actions. If another caller binds the subscription during recovery,
 the losing attempt uses ordinary subscription reconciliation. That path records
 observations and can update the paid-access projection under the standard
 source-proof and admission rules. Use request IDs and safe stored HTTP/LBX facts.
 Do not publish raw responses or credentials.
 
-Possible-send commits immutable request/key, fence, first `unknown_since + 2h`
-and coalesced work before financial POST. A timeout, 500/error, malformed success,
-crash, lost commit acknowledgement, empty discovery or expiry never permits
-another financial CREATE. UNKNOWN is GET-only and keeps its hold. Overdue work
-enters review; point proof may resolve deadline escalation, not a known conflict.
-Advance, worker and operator share `composition/purchase_recovery.py`: saved
-original command/key, possible-send history, original dedicated agreement and
-fresh ownership/applicable effective terms must be proved before first binding.
+The possible-send claim commits the immutable request and key, the send fence,
+the original two-hour deadline and coalesced work before the financial POST.
+An uncertain agreement CREATE and explicit recovery use GET only. Under
+[ADR 0005's ANY-821 decision](../architecture/decisions/0005-external-billing-boundary.md#any-821-subscription-create-recovery-after-timeout-or-connection-loss---2026-12-10),
+the automatic worker may repeat `POST /subscriptions` after a recorded timeout
+or connection loss for the latest possibly dispatched attempt. It requires a
+fresh, successful, complete empty GET filtered by `user_id`, `agreement_id`
+and the original `outer_id`. The worker sends the same frozen request once
+under its current lease and a new send fence, after rechecking the held purchase,
+current LBX terms and inventory. Omit the start date from both requests.
+Each further qualifying interruption requires a fresh lookup in the same active
+window. An ambiguous result follows the existing review path. An incomplete
+read or an unrecorded send outcome leaves recovery pending.
+
+Advance, worker and operator share the original-operation binder in
+`composition/purchase_recovery.py`. First binding requires the saved command,
+possible-send history, dedicated agreement, and fresh ownership and applicable
+effective-term proof. The purchase stays held while the outcome is unknown.
+At expiry, automatic recovery pauses and a Sentry alert provides the local
+`inspect-operation` command. Its output gives the purchase's `inspect` and
+`recover` commands. Fresh point proof can resolve a deadline-only review.
+Known conflicts require the audited resolution path.
 The operator collects each required point once and reuses the normalized proof
 for the existing authorization/bind/audit transaction.
 
@@ -563,13 +577,15 @@ reads them, including those placed in review. See the
 [recovery guide](billing-background-operations.md#enrollment-cadence-and-recovery)
 for concurrent binding and audited resolution.
 
-Only completed typed `LbxCreateNotSent` evidence permits a later explicit advance
-of the same operation/request with a fresh fence. Its fixed active +2h deadline
-is stored on `billing_work_items.active_recovery_deadline_at`; the original
-operation history is immutable. Existing NULL work deadlines fall back to the
-original deadline. GETs/scheduling do not extend either window; no retry occurs
-within that advance. Do not roll back to an older binary while such a send is
-unresolved. Caller cancellation does not create no-send proof or clear a lease.
+After completed typed `LbxCreateNotSent` evidence for the original send, a later
+explicit advance can send the same operation and request with a fresh fence and
+its own fixed two-hour window. Portal stores the current window on
+`billing_work_items.active_recovery_deadline_at`. Legacy NULL deadlines use the
+original deadline. Reads, scheduling and automatic subscription repeats keep
+the existing deadline. Proven non-dispatch of an automatic repeat leaves the
+preceding possible send and its uncertainty intact. Caller cancellation leaves
+the lease and existing evidence intact. Keep a compatible binary while a
+continuation send remains unresolved.
 
 A temporary/incomplete payment recheck refuses that credential while retaining
 linked preparation for later fresh proof. Known owner/seller/term conflicts stay
@@ -659,7 +675,10 @@ Before closing ingress or stopping workers, verify that the target for
    - For `resolve-purchase`, check `terminal_resolution.operations` and
      `terminal_resolution.subscription` in `inspect`. Use `not_sent` only with
      durable evidence that the request was never dispatched or that transport
-     definitively proved no send. A saved binding, receipt, point history or
+   definitively proved no send for the original operation. A successful empty
+   worker lookup permits a qualifying subscription repeat within its active
+   window. An empty lookup or a proven unsent repeat leaves the original
+   uncertainty intact for maintenance. A saved binding, receipt, point history or
      linked subscription rules out `not_sent`. This includes a non-ended
      subscription verified on the dedicated agreement at the accepted terms
      before the first subscription CREATE. The retained point continues to
@@ -920,14 +939,14 @@ transitions. Reuse these owners when changing either path:
   per customer or financial intent/kind. Scope hold is `(user_id, product_id)`.
   Keep original-key cause evidence, narrow read recovery, strict final/send
   admission, all distinct review causes and immutable accepted history together.
-- `app.composition.billing.recover_customer` and
-  `app.composition.purchases.recover_financial` perform GET-only recovery;
-  customer escalation retains `escalate_overdue_customers`. Financial escalation
+- Explicit customer and financial recovery use GET only. Customer escalation
+  retains `escalate_overdue_customers`. Financial escalation
   uses durable `external_create_deadline` claim/apply through
   `domains/billing/background_recovery.py`; the unused financial scanner/query
   are removed. Reuse coalesced `external_create_recovery` work and active
-  deadlines, retaining source/recovery capacity separation. The embedded GET-only worker has isolated normal/urgent
-  capacity; see [background operations](billing-background-operations.md).
+  deadlines. The embedded worker keeps separate normal and urgent capacity
+  and owns the scoped subscription-repeat path. See
+  [background operations](billing-background-operations.md#enrollment-cadence-and-recovery).
 - `prepared-subscription:v1` observations are `preparation_only` /
   `not_paid_verified` or `source_negative`, with `paid_verified=false`; no
   positive trust is extended. They contain redacted original-proof evidence.

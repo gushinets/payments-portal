@@ -18,8 +18,8 @@ The current Portal combines public discovery, product detail, account/auth and
 an owned-purchase cabinet. ANY-709 implements direct product links, live current
 offers, accepted-purchase preparation and recovery, and one shared Widget for
 account viewing and verified payment. The Portal remains pre-production.
-ANY-715 supplies embedded lifecycle polling and GET-only
-recovery/inventory. ANY-765 adds local paid grants/allowances, semantic revisions,
+ANY-715 supplies embedded lifecycle polling, original-operation recovery and
+customer inventory. ANY-765 adds local paid grants/allowances, semantic revisions,
 an invalidation outbox, autonomous expiry and authenticated cabinet reads.
 ANY-766 Step 5 adds configured-source allowance derivation. Step 12 now serves
 authenticated consumer-filtered V3 snapshots and enforces independent policy/access
@@ -89,16 +89,22 @@ matching proof establishes finite source trust; incomplete attempts cannot
 renew it, and owned negative/conflict evidence reduces usability immediately.
 Preparation writes initial facts only; bound subscriptions use the claimed
 path. Original-operation recovery is shared by advance, worker and operator,
-including terminal originals, with one transactional binder and no financial
-replay. Initial binding can retain a negative but creates no positive trust.
+including terminal originals, through one transactional binder. Initial binding
+can retain a negative and establishes zero positive trust.
 ANY-765 selects primaries through complete relevant inventory and atomically
 commits paid state, semantic revision, causal audit and pending invalidation.
 The existing embedded worker owns atomic enrollment, bounded execution,
-provider-free expiry, GET-only uncertain-create recovery and bounded customer
-inventory. Fixed two-hour deadlines pause automatic UNKNOWN recovery while
-retaining explicit GET-only exits. Permanent operation
-keys, original accepted proof and customer send leases remain authoritative;
-no background CREATE or cross-product adoption is permitted. The ANY-715 MVP
+provider-free expiry, uncertain-create recovery and bounded customer inventory.
+Explicit recovery and uncertain agreement recovery use GET only. The
+[ANY-821 exception](docs/architecture/decisions/0005-external-billing-boundary.md#any-821-subscription-create-recovery-after-timeout-or-connection-loss---2026-12-10)
+allows the current automatic recovery owner to repeat the original subscription
+CREATE after a recorded timeout or connection loss and a fresh, complete empty
+lookup by customer, agreement and original `outer_id`. Each repeat keeps the
+original operation and request and uses a new send fence within the same fixed
+two-hour window. At expiry the worker pauses and reports the unresolved case,
+and explicit GET-only recovery remains available. Permanent operation keys,
+accepted proof and customer send leases remain authoritative. Bindings stay
+scoped to the original purchase and product. The ANY-715 MVP
 rebuild is polling-only: `/api/billing/lbx/webhook` has no route or enablement
 configuration. Existing inbox tables/history remain, but this build neither
 receives nor processes receipts. Shared scoped inventory uses permanent
@@ -196,13 +202,13 @@ post-I/O session checks precede each no-store JWT response. See the runbook and
 
 ANY-709 Step 3 adds authenticated review/confirm/current/status/advance APIs,
 `billing_purchase_scope_holds`, permanent agreement/subscription operations and
-GET-only recovery. Acceptance atomically rechecks the current link and required
-legal versions after source I/O. The shared customer ensure remains the sole
+explicit GET-only recovery. Acceptance atomically rechecks the current link and
+required legal versions after source I/O. The shared customer ensure remains the sole
 customer CREATE path. Financial possible-send claims permanently retain their
-original request and first-send +2h history; neither empty discovery nor elapsed
-time permits another POST. Only completed no-send proof permits a later explicit
-send with a new fence and its own nonrenewable +2h window on the recovery work
-item. Point proof of the original customer/seller/agreement
+original request and first-send +2h history. Completed no-send proof permits a
+later explicit send with a new fence and its own nonrenewable +2h window on the
+recovery work item. Automatic subscription repeats use the active window
+described above. Point proof of the original customer/seller/agreement
 and effective subscription terms gates the existing bootstrap's optional payment
 presentation. Its initial subscription projection is `unverified` financially,
 with no paid-trust interval, grant or access-primary selection.
