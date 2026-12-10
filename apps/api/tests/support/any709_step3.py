@@ -120,7 +120,8 @@ class PurchaseTransport:
                 else [
                     row
                     for row in self.subscriptions
-                    if "agreement_id" not in body or row["agreement_id"] == body["agreement_id"]
+                    if ("agreement_id" not in body or row["agreement_id"] == body["agreement_id"])
+                    and ("outer_id" not in body or row.get("outer_id") == body["outer_id"])
                 ]
             )
         if path.startswith("/subscriptions/"):

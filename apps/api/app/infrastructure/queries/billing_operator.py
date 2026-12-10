@@ -21,6 +21,7 @@ from app.models import (
     ExternalSubscription,
     ManualReviewCase,
     PurchaseIntent,
+    PurchaseIntentState,
 )
 
 
@@ -282,6 +283,20 @@ def completed_by_agreement_number(
                 ExternalCreateOperation.request_correlation_key == number,
             )
             .limit(2)
+        )
+    )
+
+
+def terminal_purchase_products(db: Session, customer_id: UUID, products: set[str]) -> set[str]:
+    return set(
+        db.scalars(
+            select(PurchaseIntent.product_id)
+            .where(
+                PurchaseIntent.customer_id == customer_id,
+                PurchaseIntent.product_id.in_(products),
+                PurchaseIntent.state == PurchaseIntentState.RESOLVED_EXTERNAL_TERMINAL,
+            )
+            .distinct()
         )
     )
 

@@ -9,6 +9,7 @@ from starlette.concurrency import run_in_threadpool
 
 from app.composition import purchase_inventory_history as inventory_history
 from app.composition.purchase_inventory_bindings import BoundPointReconciler, InventoryBindings
+from app.composition.purchase_inventory_listing import LateListing, ordinary_ineligible
 from app.composition.purchase_late_objects import (
     CanonicalPointObserver,
     InventorySubscriptionRead,
@@ -95,7 +96,7 @@ async def collect_inventory(
     scope_state = await delegate(scope_versions, factory, initial[0]) if initial else {}
     candidates = {purchase.accepted.selection.product_id: [] for purchase in initial}
     product_complete = dict.fromkeys(candidates, True)
-    late = inventory_history.LateListing()
+    late = LateListing()
     conflicts, pending = set(), set()
     complete, localized_unknown_lifecycle = True, False
     bindings = {
@@ -400,7 +401,7 @@ async def collect_inventory(
             if unbound_listing_changed or review_point_only:
                 continue
             try:
-                ineligible = inventory_history.ordinary_ineligible(read.point, point, initial, known=known, owner=owner)
+                ineligible = ordinary_ineligible(read.point, point, initial, known=known, owner=owner)
             except LbxResponseInvalid:
                 await inventory_history.retain_historical_inventory(
                     client,

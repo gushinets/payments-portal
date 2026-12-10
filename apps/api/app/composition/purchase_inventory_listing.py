@@ -1,20 +1,36 @@
 """Identify exactly which resolved purchase owns a customer LIST relationship."""
 
-from collections.abc import Collection
+from collections.abc import Awaitable, Callable, Collection
 from dataclasses import dataclass, field
+from typing import Any, NamedTuple
 
+from app.composition.purchase_late_objects import (
+    LateAgreementRead,
+    read_inventory_agreement,
+    retain_open_late_agreement,
+)
 from app.domains.billing.contracts import CustomerOpen
 from app.domains.billing.late_inventory_rechecks import (
     LateSubscriptionRecheck,
     register_rechecks,
     reviewed_late_subscription_owners,
 )
-from app.domains.billing.late_purchase_cases import LateOwner, observed_late_owners
+from app.domains.billing.late_purchase_cases import (
+    LateOwner,
+    late_owner_by_agreement_number,
+    observed_late_owners,
+    products_with_terminal_history,
+)
+from app.domains.billing.work_contracts import WorkClaim
 from app.domains.catalog.publication import SessionFactory
-from app.domains.purchases.contracts import PurchaseInventoryIncomplete
-from app.integrations.lbx.financial import Subscription
+from app.domains.purchases.contracts import Purchase, PurchaseInventoryIncomplete
+from app.infrastructure.preflight import PreflightBudget, PreflightCleanupPending, PreflightDeadlineExceeded
+from app.integrations.lbx.client import LbxServerClient
+from app.integrations.lbx.errors import LbxResponseInvalid
+from app.integrations.lbx.financial import Agreement, Subscription, agreement_is_closed, subscription_lifecycle
 from app.integrations.lbx.financial_points import subscription_list_signals_non_ended
-from app.models import ExternalCreateOperationKind as Kind
+from app.integrations.lbx.reconciliation import MAX_RELEVANT_SUBSCRIPTIONS
+from app.models import ExternalCreateOperationKind as Kind, ExternalSubscriptionLifecycleStatus as Lifecycle
 
 
 @dataclass(frozen=True)
@@ -32,6 +48,75 @@ class AttributedListing:
     pending: set[tuple[int, int]] = field(default_factory=set)
     bound_hints: set[str] = field(default_factory=set)
     owners: dict[tuple[Kind, str], LateOwner] = field(default_factory=dict)
+
+
+@dataclass
+class LateListing:
+    verified: bool = False
+    bound_hints: set[str] = field(default_factory=set)
+    handled_ids: set[str] = field(default_factory=set)
+    incomplete_products: set[str] = field(default_factory=set)
+    historical_products: dict[tuple[int, int], str] = field(default_factory=dict)
+    historical_reads: dict[tuple[int, int], ListedLateSubscription] = field(default_factory=dict)
+    early_unproven_points: list[Subscription] = field(default_factory=list)
+    owners: dict[tuple[Kind, str], LateOwner] = field(default_factory=dict)
+    pending: set[tuple[int, int]] = field(default_factory=set)
+    historical_slots: int = MAX_RELEVANT_SUBSCRIPTIONS
+    active_products: set[str] = field(default_factory=set)
+
+    def include(self, listing: AttributedListing) -> None:
+        self.owners.update(listing.owners)
+        self.bound_hints.update(listing.bound_hints)
+        self.pending.update(listing.pending)
+
+    def mark_historical_unavailable(self, candidate: ListedLateSubscription) -> None:
+        product = candidate.owner.scope.product_id
+        self.incomplete_products.add(product)
+        if candidate.confirmed_pair:
+            if candidate.row is not None and not candidate.bound:
+                self.handled_ids.add(str(candidate.pair[0]))
+            self.historical_products[candidate.pair] = product
+
+
+class InventoryListing(NamedTuple):
+    rows: tuple[Subscription, ...]
+    relevant: dict[str, Subscription | None]
+    late: LateListing
+
+
+def ordinary_ineligible(
+    agreement: Agreement,
+    point: Subscription,
+    purchases: tuple[Purchase, ...],
+    *,
+    known: Purchase | None,
+    owner: Purchase | None,
+) -> bool | None:
+    """Return None when a verified unbound point has an unknown lifecycle scoped to one product."""
+    if agreement_is_closed(agreement):
+        return True
+    try:
+        return subscription_lifecycle(point)[0] == Lifecycle.ENDED
+    except LbxResponseInvalid:
+        tariff_products = {
+            purchase.accepted.selection.product_id
+            for purchase in purchases
+            if purchase.accepted.selection.tariff_id == point.tariff_id
+        }
+        if (
+            known is not None
+            or len(tariff_products) != 1
+            or (owner is not None and owner.accepted.selection.product_id not in tariff_products)
+        ):
+            raise
+        return None
+
+
+def listed_ended(row: Subscription) -> bool:
+    try:
+        return subscription_lifecycle(row)[0] == Lifecycle.ENDED
+    except LbxResponseInvalid:
+        return False
 
 
 def accept_listing(
@@ -111,3 +196,62 @@ def accept_listing(
     if signals:
         result.pending = register_rechecks(factory, customer, pending=tuple(signals))
     return result
+
+
+async def match_unattributed_agreements(
+    client: LbxServerClient,
+    factory: SessionFactory,
+    customer: CustomerOpen,
+    rows: tuple[Subscription, ...],
+    account_id: str,
+    products: set[str],
+    *,
+    budget: PreflightBudget,
+    delegate: Callable[..., Awaitable[Any]],
+    work_claim: WorkClaim | None,
+) -> tuple[list[tuple[ListedLateSubscription, LateAgreementRead]], set[str]]:
+    """Check unfamiliar LIST relationships against audited agreement numbers."""
+    if not rows or not products:
+        return [], set()
+    products = await delegate(products_with_terminal_history, factory, customer.customer_id, products)
+    if not products:
+        return [], set()
+    groups: dict[int, list[Subscription]] = {}
+    for row in rows[:MAX_RELEVANT_SUBSCRIPTIONS]:
+        groups.setdefault(row.agreement_id, []).append(row)
+    incomplete = set(products) if len(rows) > MAX_RELEVANT_SUBSCRIPTIONS else set()
+    candidates = []
+    for index, (agreement_id, subscriptions) in enumerate(groups.items()):
+        try:
+            with budget.share_remaining(len(groups) - index + 1):
+                await budget.wait_for_idle()
+                read = await read_inventory_agreement(
+                    client, factory, customer, agreement_id, account_id=account_id, budget=budget, delegate=delegate
+                )
+        except (PreflightDeadlineExceeded, PreflightCleanupPending):
+            incomplete.update(products)
+            continue
+        if read is None or read.point.agreement_id != agreement_id or not read.point.agreement_number:
+            incomplete.update(products)
+            continue
+        owner = await delegate(
+            late_owner_by_agreement_number, factory, customer.customer_id, read.point.agreement_number
+        )
+        if owner is None or owner.scope.product_id not in products:
+            continue
+        try:
+            await retain_open_late_agreement(
+                factory, customer, read, delegate=delegate, owner=owner, work_claim=work_claim
+            )
+        except LbxResponseInvalid:
+            incomplete.add(owner.scope.product_id)
+        # The agreement point has already been handled. Each subscription still
+        # needs its own exact read and original-relationship proof.
+        candidates.extend(
+            (
+                ListedLateSubscription(row, owner, False, (row.subscription_id, agreement_id), False),
+                LateAgreementRead(read.point),
+            )
+            for row in subscriptions
+        )
+    return candidates, incomplete

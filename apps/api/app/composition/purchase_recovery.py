@@ -1,4 +1,4 @@
-"""One GET-only original-operation proof and transactional binding path."""
+"""Original-operation proof, binding and worker-owned subscription replay."""
 
 from collections.abc import Awaitable, Callable
 from dataclasses import replace
@@ -8,6 +8,14 @@ from uuid import UUID
 
 from starlette.concurrency import run_in_threadpool
 
+from app.composition.purchase_financial_source import (
+    ClosedBoundAgreement as ClosedBoundAgreement,
+    find_financial as find_financial,
+    financial_failure_facts as financial_failure_facts,
+    original_command as original_command,
+    subscription_command,
+    subscription_send_interruption as subscription_send_interruption,
+)
 from app.composition.purchase_late_objects import (
     LateAgreementRead,
     recover_late_original,
@@ -15,7 +23,9 @@ from app.composition.purchase_late_objects import (
     retain_open_late_agreement,
 )
 from app.composition.purchase_observation import prepared_subscription_observation
+from app.composition.purchase_offer import original_lbx_terms_match, require_configured_seller
 from app.composition.sources import SourceResources
+from app.core.errors import AppError
 from app.core.settings import Settings
 from app.domains.billing.late_purchase_cases import late_original, start_late_read
 from app.domains.billing.reconciliation import read_source_time
@@ -28,155 +38,26 @@ from app.domains.billing.operator_review import digest
 from app.domains.billing.reconciliation_contracts import CommercialProof, IdentityProof, SubscriptionCandidateSubject
 from app.domains.catalog.publication import SessionFactory
 from app.domains.purchases import financial, service
-from app.domains.purchases.contracts import FinancialOperation, FinancialRequestDocument, Purchase, PurchaseRefused
+from app.domains.purchases.contracts import (
+    EmptySubscriptionLookup,
+    FinancialOperation,
+    Purchase,
+    PurchaseRefused,
+)
 from app.domains.purchases.financial_points import (
     FinancialPointBoundElsewhere,
     FinancialRecoverySubject,
     retain_original_point,
 )
 from app.infrastructure.preflight import PreflightBudget
-from app.integrations.lbx.client import LbxServerClient
-from app.integrations.lbx.errors import LbxError, LbxScopeMismatch, LbxResponseInvalid
+from app.integrations.lbx.errors import LbxCreateNotSent, LbxError, LbxScopeMismatch, LbxResponseInvalid
 from app.integrations.lbx.financial import (
-    Agreement,
-    NewAgreement,
-    NewSubscription,
     Subscription,
     agreement_is_closed,
-    prove_agreement,
-    prove_effective_terms,
 )
 from app.integrations.lbx.financial_points import is_non_ended_original_subscription
 from app.integrations.lbx.reconciliation import normalize_subscription, timely_point
 from app.models import ExternalCreateOperationKind as Kind, ExternalCreateOperationState as State
-
-
-class ClosedBoundAgreement(PurchaseRefused):
-    """The exact bound agreement stopped preparation before subscription dispatch."""
-
-    def __init__(self) -> None:
-        super().__init__("purchase_not_prepared", 409)
-
-
-def original_command(
-    purchase: Purchase, operation: FinancialOperation, customer: CustomerOpen
-) -> FinancialRequestDocument:
-    if operation.kind == Kind.AGREEMENT:
-        if operation.agreement_create_date is None:
-            raise PurchaseRefused("purchase_history_unproven", 409)
-        return NewAgreement(
-            user_id=int(customer.provider_id),
-            organization_id=purchase.accepted.seller_id,
-            agreement_number=operation.key,
-            create_date=operation.agreement_create_date,
-        ).request_document()
-    agreement = next(op for op in purchase.operations if op.kind == Kind.AGREEMENT)
-    if agreement.state != State.BOUND or agreement.bound_id is None:
-        raise PurchaseRefused("purchase_pending", 409)
-    selection = purchase.accepted.selection
-    return NewSubscription(
-        agreement_id=int(agreement.bound_id),
-        tariff_id=selection.tariff_id,
-        period_id=selection.period_id,
-        tariff_service_id=selection.tariff_service_id,
-        quantity=selection.quantity,
-        outer_id=operation.key,
-    ).request_document()
-
-
-async def find_financial(
-    client: LbxServerClient,
-    purchase: Purchase,
-    operation: FinancialOperation,
-    customer: CustomerOpen,
-    *,
-    budget: PreflightBudget,
-    require_discovery: bool = False,
-    retain_agreement: Callable[[str, Fact, datetime | None], Awaitable[FinancialPoint]] | None = None,
-    read_agreement: Callable[[int], Awaitable[LateAgreementRead]] | None = None,
-    read_subscription: Callable[[int], Awaitable[Subscription]] | None = None,
-) -> tuple[int, Agreement, Subscription | None] | None:
-    """Discovery selects candidates; neither a receipt nor a listing binds them."""
-    if operation.bound_id is not None:
-        return None
-    saved = operation.candidate_id
-    if operation.kind == Kind.AGREEMENT:
-        ids = (
-            (int(saved),)
-            if saved and not require_discovery
-            else await timely_point(
-                lambda: client.discover_agreements(
-                    user_id=int(customer.provider_id), number=operation.key, budget=budget
-                ),
-                budget,
-            )
-        )
-        if len(ids) > 1 or (require_discovery and saved and ids != (int(saved),)):
-            raise LbxScopeMismatch()
-        if not ids:
-            return None
-        read = (
-            await read_agreement(ids[0])
-            if read_agreement is not None
-            else LateAgreementRead(
-                await timely_point(lambda: client.get_agreement(agreement_id=ids[0], budget=budget), budget)
-            )
-        )
-        agreement = read.point
-        prove_agreement(
-            agreement, user_id=int(customer.provider_id), seller_id=purchase.accepted.seller_id, number=operation.key
-        )
-        if (
-            operation.agreement_create_date is not None
-            and agreement.create_date != operation.agreement_create_date.isoformat()
-        ):
-            raise LbxResponseInvalid()
-        if not agreement_is_closed(agreement) and retain_agreement is not None and operation.agreement_create_date:
-            await retain_agreement(str(ids[0]), Fact.AGREEMENT_OPEN, read.point_at)
-        return ids[0], agreement, None
-    agreement_op = next(op for op in purchase.operations if op.kind == Kind.AGREEMENT)
-    if agreement_op.bound_id is None:
-        raise PurchaseRefused("purchase_pending", 409)
-    agreement_id = int(agreement_op.bound_id)
-    agreement = await timely_point(lambda: client.get_agreement(agreement_id=agreement_id, budget=budget), budget)
-    prove_agreement(
-        agreement, user_id=int(customer.provider_id), seller_id=purchase.accepted.seller_id, number=agreement_op.key
-    )
-    closed = agreement_is_closed(agreement)
-    if closed and operation.state in {State.PENDING, State.PROVEN_NOT_SENT}:
-        raise ClosedBoundAgreement()
-    if (
-        not closed
-        and retain_agreement is not None
-        and agreement_op.agreement_create_date is not None
-        and agreement.create_date == agreement_op.agreement_create_date.isoformat()
-    ):
-        await retain_agreement(str(agreement_id), Fact.AGREEMENT_OPEN, None)
-    rows = await timely_point(
-        lambda: client.discover_subscriptions(
-            user_id=int(customer.provider_id), agreement_id=agreement_id, budget=budget
-        ),
-        budget,
-    )
-    ids = tuple(row.subscription_id for row in rows)
-    if saved:
-        if any(value != int(saved) for value in ids) or (require_discovery and ids != (int(saved),)):
-            raise LbxScopeMismatch()
-        ids = (int(saved),)
-    if len(ids) > 1:
-        raise LbxScopeMismatch()
-    if not ids:
-        return None
-    point = (
-        await read_subscription(ids[0])
-        if read_subscription is not None
-        else await timely_point(lambda: client.get_subscription(subscription_id=ids[0], budget=budget), budget)
-    )
-    if operation.state in {State.PENDING, State.PROVEN_NOT_SENT}:
-        prove_effective_terms(
-            point, agreement_id=agreement_id, selection=purchase.accepted.selection, offer=purchase.accepted.offer
-        )
-    return ids[0], agreement, point
 
 
 async def retain_financial_point(
@@ -212,6 +93,89 @@ async def retain_financial_point(
     return point
 
 
+async def _replay_subscription(
+    sources: SourceResources,
+    configuration: Settings,
+    purchase: Purchase,
+    operation: FinancialOperation,
+    customer: CustomerOpen,
+    lookup: EmptySubscriptionLookup,
+    factory: SessionFactory,
+    *,
+    work_claim: WorkClaim,
+    budget: PreflightBudget,
+    delegate: Callable[..., Awaitable[Any]],
+) -> bool:
+    from app.composition.purchase_inventory import collect_inventory
+
+    require_configured_seller(configuration)
+    if purchase.accepted.seller_id != int(
+        configuration.lbx_seller_organization_id
+    ) or not await original_lbx_terms_match(sources, configuration, purchase, budget=budget):
+        await delegate(financial.changed_unsent_terms, factory, purchase, work_claim=work_claim)
+        return False
+    client = sources.require_lbx()
+    inventory = await collect_inventory(
+        client,
+        sources.billing,
+        configuration,
+        factory=factory,
+        customer=customer,
+        expected=purchase,
+        budget=budget,
+        delegate=delegate,
+    )
+    command = subscription_command(purchase, operation)
+    await client.prepare_customer_create(budget=budget)
+    replay = await delegate(
+        financial.claim_subscription_replay,
+        factory,
+        purchase,
+        operation,
+        lookup,
+        command.request_document(),
+        inventory,
+        work_claim,
+    )
+    if replay is None:
+        return False
+    budget.limit_deadline(
+        replay.monotonic_deadline, max_cleanup_seconds=configuration.preflight_cleanup_timeout_seconds
+    )
+    try:
+        provider_id = await client.create_subscription(command, budget=budget)
+    except AppError as error:
+        await delegate(
+            financial.financial_pending,
+            factory,
+            purchase,
+            replay.operation,
+            work_claim=work_claim,
+            failure_facts=financial_failure_facts(error),
+            subscription_interruption=subscription_send_interruption(error),
+            replay_not_sent=isinstance(error, LbxCreateNotSent),
+        )
+        return False
+    recorded = await delegate(
+        financial.record_receipt, factory, purchase, replay.operation, provider_id, work_claim=work_claim
+    )
+    if not recorded:
+        return True
+    current = await delegate(service.read_purchase, factory, purchase.user_id, purchase.id)
+    saved = next(op for op in current.operations if op.id == operation.id)
+    return await recover_one(
+        sources,
+        configuration,
+        current,
+        saved,
+        customer,
+        factory,
+        budget=budget,
+        work_claim=work_claim,
+        delegate=delegate,
+    )
+
+
 async def recover_one(
     sources: SourceResources,
     configuration: Settings,
@@ -233,6 +197,13 @@ async def recover_one(
     client = sources.require_lbx()
     started = await delegate(read_source_time, factory)
     agreement_op = next(op for op in purchase.operations if op.kind == Kind.AGREEMENT)
+    exact_subscription = (
+        work_claim is not None
+        and resolution is None
+        and operation.can_replay_subscription
+        and operation.candidate_id is None
+        and operation.point_history is None
+    )
 
     async def retain_point(provider_id: str, fact: Fact, point_read_at: datetime | None = None) -> FinancialPoint:
         try:
@@ -308,6 +279,7 @@ async def recover_one(
             customer,
             budget=budget,
             require_discovery=resolution is not None,
+            exact_subscription=exact_subscription,
             retain_agreement=retain_point,
             read_agreement=read_agreement,
             read_subscription=read_subscription,
@@ -315,6 +287,20 @@ async def recover_one(
         if found is None:
             if resolution is not None:
                 raise PurchaseRefused("billing_review_proof_incomplete", 409)
+            if exact_subscription and work_claim is not None and agreement_op.bound_id is not None:
+                lookup = EmptySubscriptionLookup(customer.provider_id, agreement_op.bound_id, operation.key)
+                return await _replay_subscription(
+                    sources,
+                    configuration,
+                    purchase,
+                    operation,
+                    customer,
+                    lookup,
+                    factory,
+                    work_claim=work_claim,
+                    budget=budget,
+                    delegate=delegate,
+                )
             await delegate(financial.financial_pending, factory, purchase, operation, work_claim=work_claim)
             return False
         provider_id, agreement, point = found
@@ -407,7 +393,6 @@ async def recover_one(
     except LbxError as error:
         if resolution is not None:
             raise
-        facts = error.response_facts
         await delegate(
             financial.financial_pending,
             factory,
@@ -415,12 +400,7 @@ async def recover_one(
             operation,
             work_claim=work_claim,
             conflict=isinstance(error, LbxScopeMismatch),
-            failure_facts={
-                "code": error.code,
-                "http_status": facts.http_status if facts else None,
-                "lbx_code": facts.lbx_code if facts else None,
-                "reason": facts.reason if facts else "unknown",
-            },
+            failure_facts=financial_failure_facts(error),
         )
         return False
 
@@ -456,7 +436,7 @@ async def recover_financial(
     budget: PreflightBudget | None = None,
     delegate: Callable[..., Awaitable[Any]] = run_in_threadpool,
 ) -> Purchase:
-    """GET-only; completed recovery jobs do not re-observe bound subscriptions."""
+    """Recover the original. Only the current worker may replay a subscription."""
     from app.composition.reconciliation import _budget
     from app.composition.purchases import _connection
 

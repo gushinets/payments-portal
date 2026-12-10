@@ -42,6 +42,39 @@ def anyio_backend() -> str:
     return "asyncio"
 
 
+@pytest.mark.parametrize("wrong_outer_id", [False, True])
+async def test_subscription_discovery_scopes_outer_id(wrong_outer_id: bool) -> None:
+    def respond(request: httpx.Request) -> httpx.Response:
+        if request.url.path == f"{API_PATH}/auth":
+            return fixture_response("auth")
+        assert request.method == "GET" and request.url.path == f"{API_PATH}/subscriptions"
+        assert json.loads(request.content) == {"user_id": 345, "agreement_id": 456, "outer_id": "original"}
+        return httpx.Response(
+            200,
+            json={
+                "code": 200,
+                "response": [
+                    {
+                        "subscription_id": 567,
+                        "agreement_id": 456,
+                        "tariff_id": 701,
+                        "outer_id": "foreign" if wrong_outer_id else "original",
+                    }
+                ],
+            },
+        )
+
+    async with lbx_source(httpx.MockTransport(respond)) as (client, owner), owner.operation() as budget:
+        if wrong_outer_id:
+            with pytest.raises(LbxScopeMismatch):
+                await client.discover_subscriptions(user_id=345, agreement_id=456, outer_id="original", budget=budget)
+        else:
+            rows = await client.discover_subscriptions(
+                user_id=345, agreement_id=456, outer_id="original", budget=budget
+            )
+            assert [row.subscription_id for row in rows] == [567]
+
+
 @pytest.mark.parametrize("capacity", [0, -1])
 def test_lbx_client_rejects_nonpositive_http_capacity(capacity: int) -> None:
     with pytest.raises(ValueError, match="capacity must be positive"):

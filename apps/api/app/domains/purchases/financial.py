@@ -1,4 +1,4 @@
-"""Financial claims retain identity; only fenced proven-not-sent attempts may resume."""
+"""Financial send claims and recovery evidence for an immutable purchase request."""
 
 from __future__ import annotations
 
@@ -29,6 +29,13 @@ from app.domains.purchases.contracts import (
     PreparedSubscriptionObservation,
     Purchase,
     PurchaseRefused,
+    SubscriptionSendInterruption,
+)
+from app.domains.purchases.financial_dispatch import (
+    claim_subscription_replay as claim_subscription_replay,
+    owned_replay_work,
+    record_receipt as record_receipt,
+    retain_subscription_send_outcome,
 )
 from app.domains.purchases.financial_points import (
     BOUND_FROM_SEND_FENCE,
@@ -38,7 +45,12 @@ from app.domains.purchases.financial_points import (
 )
 from app.domains.billing.purchase_resolution_audit import require_available_object
 from app.domains.purchases.preparation import record_first_binding, record_preparation_incident
-from app.domains.purchases.service import _locked, _operation, _verify_original_consent, read_point_history
+from app.domains.purchases.service import (
+    _locked,
+    _operation,
+    _verify_original_consent,
+    read_point_history,
+)
 from app.infrastructure.queries import purchases as queries
 from app.infrastructure.queries.billing_customers import (
     customer_operation,
@@ -202,30 +214,6 @@ def proven_not_sent(factory: SessionFactory, purchase: Purchase, expected: Finan
         db.commit()
 
 
-def record_receipt(factory: SessionFactory, purchase: Purchase, expected: FinancialOperation, provider_id: int) -> bool:
-    """Store the receipt candidate, or return False if that object is already bound."""
-    if type(provider_id) is not int or not 0 < provider_id < 10**20:
-        raise ValueError("invalid provider receipt")
-    candidate_id = str(provider_id)
-    with factory() as db:
-        _locked(db, purchase)
-        op = next(op for op in queries.operations(db, purchase.id, lock=True) if op.create_operation_id == expected.id)
-        if expected.may_send and op.operation_state == State.BOUND and op.bound_external_object_id == candidate_id:
-            return False
-        if (
-            op.send_fence != expected.fence
-            or not expected.may_send
-            or op.operation_state not in {State.POSSIBLE_SEND, State.UNKNOWN}
-        ):
-            raise PurchaseRefused("purchase_pending", 409)
-        work = recovery_work(db, op.create_operation_id)
-        if work is None or work.payload_document.get("candidate_id") not in {None, candidate_id}:
-            raise PurchaseRefused("purchase_review_required", 409)
-        work.payload_document = {**work.payload_document, "candidate_id": candidate_id}
-        db.commit()
-        return True
-
-
 def _review(db: Session, row: PurchaseIntent, operation: ExternalCreateOperation, reason: str) -> None:
     if not any(case.reason_code == reason for case in open_customer_reviews(db, operation.create_operation_id)):
         db.add(
@@ -260,6 +248,8 @@ def financial_pending(
     conflict: bool = False,
     failure_facts: FinancialFailureFacts | None = None,
     work_claim: WorkClaim | None = None,
+    subscription_interruption: SubscriptionSendInterruption | None = None,
+    replay_not_sent: bool = False,
 ) -> None:
     with factory() as db:
         row = _locked(db, purchase)
@@ -284,6 +274,13 @@ def financial_pending(
             # payment opening still requires complete fresh point proof.
             row.state = IntentState.AWAITING_EXTERNAL_RESULT
             row.state_updated_at = utc_now()
+        from app.domains.billing.paid_access import reduce_paid_access
+
+        reduce_paid_access(db, row.user_id)
+        if work_claim is not None:
+            from app.domains.billing.work import verify_operation_claim
+
+            work = verify_operation_claim(db, work_claim, expected.id)
         if work and op.operation_state == State.BOUND:
             work.work_state = "pending"
             work.next_attempt_at = utc_now()
@@ -291,17 +288,14 @@ def financial_pending(
             work.payload_document = {**work.payload_document, "last_failure": failure_facts}
         elif failure_facts and failure_facts.get("code") == PreparationIncident.INVENTORY_INCOMPLETE:
             record_preparation_incident(db, op, PreparationIncident.INVENTORY_INCOMPLETE)
-        from app.domains.billing.paid_access import reduce_paid_access
-
-        reduce_paid_access(db, row.user_id)
-        if work_claim is not None:
-            from app.domains.billing.work import verify_operation_claim
-
-            verify_operation_claim(db, work_claim, expected.id)
+        if work is not None and expected.may_send and op.operation_state == State.UNKNOWN:
+            retain_subscription_send_outcome(
+                work, op, subscription_interruption, replay_not_sent=replay_not_sent and work_claim is not None
+            )
         db.commit()
 
 
-def changed_unsent_terms(factory: SessionFactory, purchase: Purchase) -> None:
+def changed_unsent_terms(factory: SessionFactory, purchase: Purchase, *, work_claim: WorkClaim | None = None) -> None:
     with factory() as db:
         row = _locked(db, purchase)
         operations = queries.operations(db, purchase.id, lock=True)
@@ -322,6 +316,8 @@ def changed_unsent_terms(factory: SessionFactory, purchase: Purchase) -> None:
             for op in current
         ):
             target = next(op for op in operations if op.operation_kind == Kind.SUBSCRIPTION)
+            if work_claim is not None:
+                owned_replay_work(db, work_claim, target)
             _review(db, row, target, ACCEPTED_TERMS_CHANGED_AFTER_PREPARATION)
         else:
             row.state = IntentState.FAILED_BEFORE_EXTERNAL_EFFECT

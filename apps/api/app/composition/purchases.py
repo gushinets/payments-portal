@@ -1,4 +1,4 @@
-"""Bounded outer I/O for purchase preparation and GET-only financial recovery."""
+"""Bounded outer I/O for purchase preparation and explicit financial recovery."""
 
 from __future__ import annotations
 
@@ -13,10 +13,12 @@ from app.composition.purchase_offer import live_original, require_configured_sel
 from app.composition.purchase_terms import current_technical_terms
 from app.composition.purchase_recovery import (
     ClosedBoundAgreement,
+    financial_failure_facts,
     recover_financial as recover_financial,
     find_financial as _find_financial,
     recover_one as _recover_one,
     retain_financial_point,
+    subscription_send_interruption,
 )
 from app.composition.sources import SourceResources
 from app.composition.reconciliation import reconcile_bound_purchase
@@ -52,7 +54,6 @@ from app.integrations.lbx.current_offer import current_billing_date
 from app.integrations.lbx.errors import (
     LbxAttemptsExhausted,
     LbxCreateNotSent,
-    LbxError,
     LbxRateLimited,
     LbxScopeMismatch,
     LbxTimeout,
@@ -288,22 +289,15 @@ async def _prepare(
                 await run_in_threadpool(financial.proven_not_sent, factory, purchase, operation)
                 break  # Resume only on another explicit advance; never retry this attempt.
             except AppError as error:
-                # HTTP 500, malformed replies and timeouts remain GET-only recovery.
-                facts = error.response_facts if isinstance(error, LbxError) else None
                 await run_in_threadpool(
                     financial.financial_pending,
                     factory,
                     purchase,
                     operation,
-                    failure_facts={
-                        "code": error.code,
-                        "http_status": facts.http_status if facts else None,
-                        "lbx_code": facts.lbx_code if facts else None,
-                        "reason": facts.reason if facts else "unknown",
-                    },
+                    failure_facts=financial_failure_facts(error),
+                    subscription_interruption=subscription_send_interruption(error),
                 )
-                # The possible-send claim already enrolled GET-only recovery.
-                # Return the saved state so the worker can discover a late reply.
+                # The possible-send claim already enrolled worker recovery.
                 break
             if not receipt_recorded:
                 continue  # Another binder already proved this operation; the next step reloads the purchase.

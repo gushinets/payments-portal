@@ -203,6 +203,11 @@ def late_owner_by_agreement_number(factory: SessionFactory, customer_id: UUID, n
         return late_owner(db, rows[0]) if rows else None
 
 
+def products_with_terminal_history(factory: SessionFactory, customer_id: UUID, products: set[str]) -> set[str]:
+    with factory() as db:
+        return queries.terminal_purchase_products(db, customer_id, products)
+
+
 def read_case(case: ManualReviewCase) -> LateCaseEvidence:
     try:
         evidence = LateCaseEvidence.model_validate(case.evidence_document)

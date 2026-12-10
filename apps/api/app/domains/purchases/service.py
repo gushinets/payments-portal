@@ -37,6 +37,7 @@ from app.domains.purchases.contracts import (
     Purchase,
     PurchaseMeaning,
     PurchaseRefused,
+    SubscriptionReplayEvidence,
 )
 from app.domains.purchases.technical_terms import AcceptedTechnicalTerms
 from app.domains.purchases.evidence import accepted as accepted
@@ -187,6 +188,9 @@ def _operation(db: Session, operation: ExternalCreateOperation, *, may_send: boo
             }
             else "unknown",
         )
+    replay = None
+    if work is not None and (operation.operation_kind, operation.operation_state) == (Kind.SUBSCRIPTION, State.UNKNOWN):
+        replay = SubscriptionReplayEvidence.from_work_payload(work.payload_document)
     return FinancialOperation(
         operation.create_operation_id,
         operation.operation_kind,
@@ -204,6 +208,7 @@ def _operation(db: Session, operation: ExternalCreateOperation, *, may_send: boo
         and operation.bound_external_object_id is not None
         and queries.closed_original_agreement(db, operation.purchase_intent_id, operation.bound_external_object_id),
         point_history=read_point_history(work, operation.operation_kind),
+        can_replay_subscription=replay is not None and replay.applies_to(operation.send_fence),
     )
 
 

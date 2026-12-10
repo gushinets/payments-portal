@@ -57,6 +57,7 @@ class Subscription(PrivateDto):
     subscription_id: Id
     agreement_id: Id
     tariff_id: Id
+    outer_id: str | None = None
     period_id: Id | None = None
     period_type: int | None = None
     period_length: int | None = None
