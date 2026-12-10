@@ -61,7 +61,9 @@ projection tables remain inert. Dated delivery evidence belongs to
   manual operator input alone never grants paid access.
 
 These are cross-cutting constraints. Purchase preparation, embedded polling,
-GET-only recovery, audited operations and local paid derivation are implemented;
+audited operations and local paid derivation are implemented. The recovery worker
+can repeat a qualifying subscription CREATE within the active deadline under
+the [ANY-821 decision](architecture/decisions/0005-external-billing-boundary.md#any-821-subscription-create-recovery-after-timeout-or-connection-loss---2026-12-10).
 Kernel invalidation delivery has focused local PostgreSQL and paired HTTP/browser
 evidence from ANY-766 Step 16; the broader matrix and live acceptance remain deferred.
 The MVP has no webhook receiver or
@@ -252,8 +254,9 @@ ANY-715 Step 1 shared reconciliation uses short database-time fenced claims and
 apply transactions around one bounded four-point source read set. Incomplete
 attempts never renew finite source trust; owned blocks/conflicts reduce usability
 without depending on complete unrelated commercial fields. Preparation cannot
-overwrite monitored facts. Steps 2–3 execute it in the bounded embedded worker, with separate provider-free
-trust/create deadlines, urgent GET-only recovery and bounded customer inventory.
+overwrite monitored facts. Steps 2–3 execute it in the bounded embedded worker,
+with separate provider-free trust/create deadlines, urgent create recovery and
+bounded customer inventory.
 Local contention preserves original send authority; retries and source outages
 never move financial UNKNOWN deadlines or convert completed no-send evidence. See the
 [billing operations runbook](engineering/billing-background-operations.md).

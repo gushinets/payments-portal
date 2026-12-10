@@ -306,10 +306,12 @@ pending. A completed typed no-send result may persist `proven_not_sent`; a later
 explicit advance claims the same immutable request/key/history with a fresh fence
 and reused work item. Its new send has an independent two-hour active recovery
 deadline on that work item; the original operation deadline stays immutable.
-UNKNOWN, empty GET and deadline expiry never authorize this
-transition or a replay. Customer retry semantics remain separate. ANY-715 runs
-GET-only background recovery and local deadlines through its embedded worker;
-background execution never acquires CREATE authority.
+For uncertain subscription CREATE, the embedded recovery worker can repeat
+the frozen request under the scoped
+[ANY-821 exception](decisions/0005-external-billing-boundary.md#any-821-subscription-create-recovery-after-timeout-or-connection-loss---2026-12-10).
+The repeat advances the send fence and retains the active recovery deadline.
+Agreement and explicit financial recovery use GET only. Customer retry semantics
+remain separate.
 
 `billing_purchase_scope_holds` has `(user_id, product_id)` as its primary key,
 a unique intent and a composite FK to its exact purchase scope. A linked unpaid
@@ -436,23 +438,28 @@ material belongs here, and receipt state never grants access.
 
 `billing_work_items` stores work/scope/state fields as plain text, bounded typed
 payloads, priority, due time, attempt count, paired lease owner/expiry and nullable
-`active_recovery_deadline_at` for the current financial send. This active deadline
-is independent of mutable retry scheduling and changes only in the locked,
-fenced financial send claim; GET recovery never renews it. It
+`active_recovery_deadline_at` for the current financial recovery window. This
+deadline is independent of retry scheduling. An explicit continuation after
+proven no-send sets a new window in the locked send claim. GET recovery and
+automatic subscription repeats keep the active deadline. It
 is scheduling state, not commercial or access authority. The implemented
 worker selects fixed work meanings; text storage does not make these decisions
 semantically open. ANY-715 Step 2 adds
 nonnegative `enqueue_generation`, nullable `last_attempt_started_at` and a partial
 unique `(work_kind, coalescing_key)` index for subscription reconciliation/trust
 expiry, enrollment sweep and the reserved inventory/create-deadline kinds.
-ANY-715 Step 3 reuses permanent create-operation recovery keys for urgent GET
-work and separate account/operation `external_create_deadline` keys for local
+ANY-715 Step 3 reuses permanent create-operation recovery keys for urgent
+recovery work and separate account/operation `external_create_deadline` keys for local
 fixed two-hour escalation. Customer inventory coalesces by account/local customer,
 while subscriptions retain account/local subscription keys. Recovery receipts,
 original request/date/fences and customer active-send leases keep their existing
 storage identity. Step 3 needs no additional table or migration beyond the
 Step 2 worker migration `20261028_0005`. Inventory observations use
 `customer-inventory:v1`; conflicts never grant access or rewrite bindings.
+For ANY-821, the existing recovery payload's `subscription_replay` field stores
+typed POST interruption evidence tied to the send fence. GET failures can update
+`last_failure` while the POST evidence remains available. A proven unsent repeat
+preserves the preceding possible-send evidence and records the unsent repeat fence.
 
 The pre-existing create-recovery index and customer-send lease identity remain
 unchanged. Claims use paired finite ownership; completion preserves newer enqueue

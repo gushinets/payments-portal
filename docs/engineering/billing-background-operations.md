@@ -460,17 +460,18 @@ stays GET-only even after the task finishes. HTTP rejections and malformed
 replies also leave the operation on the discovery path.
 
 The worker searches with `GET /subscriptions` using `user_id`, `agreement_id`
-and the original `outer_id`. A candidate on the dedicated agreement can still
-bind on its accepted terms when the correlation hint changes. The worker can
-repeat the frozen `POST /subscriptions` once after a successful complete empty
-exact lookup and confirmation that the dedicated agreement has no candidate.
-Both requests omit the start date. LBX ignores `Idempotency-Key` for subscription
-creation. Before sending, the worker checks the live LBX terms and current
-inventory. The claim transaction rechecks the original hold, receipt and point
-history, agreement, late cases and pending rechecks, lease and generation,
-send fence and active deadline. Each repeat gets a new send fence and retains
-the active deadline. If a repeat is proven unsent, the preceding POST's
-uncertainty remains. Any further repeat requires another fresh owned search.
+and the original `outer_id`. It also searches the same customer and dedicated
+agreement without `outer_id`. A candidate on that agreement can still bind on
+its accepted terms when the correlation hint changes. To repeat the frozen
+`POST /subscriptions` once, both searches must complete successfully and return
+no candidates. The searches and the repeat omit the start date. LBX ignores
+`Idempotency-Key` for subscription creation. Before sending, the worker checks
+the live LBX terms and current inventory. The claim transaction rechecks the
+original hold, receipt and point history, agreement, late cases and pending
+rechecks, lease and generation, send fence and active deadline. Each repeat
+gets a new send fence and retains the active deadline. If a repeat is proven
+unsent, the preceding POST's uncertainty remains. Any further repeat requires
+fresh searches by the current recovery owner.
 
 Advance, worker and operator use the same original-operation collector and
 transactional binder. When advance completes after an ambiguous financial
@@ -535,8 +536,8 @@ product scope does not prevent cleanup. Escalating an unresolved financial
 operation still requires its original hold.
 
 Customer creation keeps its separate explicit-open retry policy. An active
-customer-send: lease excludes competing recovery. Background execution never
-creates customers, agreements, subscriptions, payments or renewals.
+customer-send lease excludes competing recovery. The bounded ANY-821
+subscription repeat described above is the worker's only outbound CREATE.
 A `billing_busy` / PostgreSQL `55P03` refusal is local contention: retry the same
 work without changing send authority, deadlines or holds. Use
 `last_error_classification` to distinguish local contention from source errors.

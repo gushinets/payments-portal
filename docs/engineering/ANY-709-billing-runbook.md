@@ -546,12 +546,16 @@ the original two-hour deadline and coalesced work before the financial POST.
 An uncertain agreement CREATE and explicit recovery use GET only. Under
 [ADR 0005's ANY-821 decision](../architecture/decisions/0005-external-billing-boundary.md#any-821-subscription-create-recovery-after-timeout-or-connection-loss---2026-12-10),
 the automatic worker may repeat `POST /subscriptions` after a recorded timeout
-or connection loss for the latest possibly dispatched attempt. It requires a
-fresh, successful, complete empty GET filtered by `user_id`, `agreement_id`
-and the original `outer_id`. The worker sends the same frozen request once
-under its current lease and a new send fence, after rechecking the held purchase,
-current LBX terms and inventory. Omit the start date from both requests.
-Each further qualifying interruption requires a fresh lookup in the same active
+or connection loss for the latest possibly dispatched attempt. It makes two
+fresh `GET /subscriptions` searches. The first uses `user_id`, `agreement_id`
+and the original `outer_id`. The second uses only `user_id` and `agreement_id`,
+so a subscription on the dedicated agreement can be found even if its
+`outer_id` differs. Both searches must complete successfully and return no
+candidates for the worker to repeat the frozen request. Before sending, the
+worker rechecks the held purchase, current LBX terms and inventory, then sends
+once under its current lease and a new send fence. The searches and the repeat
+omit the start date.
+Each further qualifying interruption requires fresh searches in the same active
 window. An ambiguous result follows the existing review path. An incomplete
 read or an unrecorded send outcome leaves recovery pending.
 
@@ -627,15 +631,17 @@ Before closing ingress or stopping workers, verify that the target for
      non-ended (including waiting), inventory keeps its ID for an exact GET
      even if later LISTs omit it. While the check is pending, the replacement
      can report `purchase_inventory_incomplete` with an empty `late_cases` list
-     in `inspect`. Let the `customer_inventory` worker retry, or run
-     `billing-purchase recover` with the original resolved purchase ID.
-     `recover` can recheck up to 20 distinct subscription IDs from the terminal
-     audit and late-case history combined. With more than 20, it returns
-     `purchase_inventory_incomplete` before any subscription GET. Let
-     `customer_inventory` handle further rechecks in that case. If LBX times
-     out on an exact subscription GET while the scan budget remains, `recover`
-     exits with `purchase_inventory_incomplete` and lists the incomplete checks
-     in `detail.incomplete_subscription_ids`. Any cases recorded during the run
+     in `inspect`. Let the `customer_inventory` worker retry. For objects in
+     the terminal audit or late-case history, the operator can also run
+     `billing-purchase recover` with the original resolved purchase ID. After
+     the original agreement GET, `recover` allows at most 20 additional point
+     reads, counting both subscription IDs and alternate agreement IDs. If the
+     history exceeds this limit, it returns `purchase_inventory_incomplete`
+     before any subscription GET. Let `customer_inventory` handle further
+     rechecks in that case. If LBX times out on an exact subscription GET while
+     the scan budget remains, `recover` exits with `purchase_inventory_incomplete`
+     and lists the incomplete checks in `detail.incomplete_subscription_ids`.
+     Any cases recorded during the run
      stay saved. A GET that verifies this subscription is `ENDED` on the original
      agreement for the original customer clears pending observations accepted
      before it began.
@@ -643,6 +649,13 @@ Before closing ingress or stopping workers, verify that the target for
      also qualifies for a bounded exact GET. If the relationship is still
      unproven, the affected product's inventory can be incomplete with no open
      case or saved subscription recheck. Let `customer_inventory` retry discovery.
+   - If a saved LIST hint points to a different agreement than the exact
+     subscription GET, inventory checks the actual agreement. An unknown
+     subscription status on another historical agreement keeps the check pending
+     even if later LISTs omit the subscription. `inspect` can still show an
+     empty `late_cases` list. Let `customer_inventory` retry the saved check.
+     If the exact point proves that the subscription is live, inventory records
+     the case against its actual historical agreement before clearing the hint.
    - If an exact GET proves a late object is live, `inspect` lists the open
      case in `late_cases` for the affected product, including a case owned by an
      earlier purchase. A later `ENDED` GET leaves an open case in place. Use
