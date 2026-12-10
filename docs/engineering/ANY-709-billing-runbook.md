@@ -292,9 +292,13 @@ Ordinary production commercial flags remain disabled until sales approval;
 these examples authorize neither real associations nor enablement.
 
 ANY-766 Step 11 metered publications use `product-link-v4` in the existing
-immutable mapping table.
-Its selected identity includes the fixed-per-cycle technical offer, LBX selection
-and source provenance. Fresh selected-offer LBX reads, OS principal, product CAS,
+immutable mapping table. Its selected identity includes the technical offer,
+LBX selection and source provenance. Periodic offers use `fixed_per_cycle`.
+The [one-time LBX 043 profile](billing-background-operations.md#one-time-package-checkout-on-lbx-043)
+uses `fixed_per_purchase`. Pass `--offer-kind one_time` and
+`--product-name "<buyer-facing product name>"` when running `dry-run` and `publish`
+for that profile.
+Fresh selected-offer LBX reads, OS principal, product CAS,
 history and uncertain-commit recovery remain required. Unrelated manifest/version
 changes do not create a new selected identity. New buyer acceptance pins
 `purchased-technical-terms:v3` inside `accepted-purchase:v4`, including explicit

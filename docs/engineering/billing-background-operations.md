@@ -1252,9 +1252,15 @@ An ordinary subscription end can preserve access to the same package. A fresh
 read must confirm an end date on or before the current LBX billing date, an open
 agreement, `current_blocking=0` and full proof of the original settlement without
 a refund. The subscription stays ended and the package keeps its ID and quantity.
-An incomplete read at the ordinary end leaves prior access bounded by its saved
-trust deadline. PostgreSQL tests simulate this transition. The [live LBX 043 probe](evidence/ANY-937/lbx-043.md)
-covered a profile without a configured ordinary end.
+
+For an active subscription (`state=2`), `current_blocking=1` blocks new paid
+starts. For an ended subscription (`state=3`) on an open agreement, the same flag
+by itself leaves access evidence inconclusive. A confirmed refund still blocks
+access. An inconclusive read can preserve prior access only up to its saved
+trust deadline. Renewing trust requires an unblocked read with matching settlement.
+PostgreSQL tests simulate the ordinary end. The
+[live LBX 043 probe](evidence/ANY-937/lbx-043.md) covered a profile without a
+configured ordinary end.
 
 Apply migration `20261207_0015` before enabling one-time links on the sandbox.
 Pass `--offer-kind one_time` and `--product-name "<buyer-facing product name>"`

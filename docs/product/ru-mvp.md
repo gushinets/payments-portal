@@ -175,6 +175,11 @@ documents remain drafts.
    commits a reduction. Preparation and Widget callbacks never confirm access.
    No product-execution URL, plan badge or usage progress is invented.
 
+   Once Portal confirms paid access for Prompt Optimizer, its card under
+   **My products** tells the buyer to open Prompt Optimizer from Chrome's
+   extensions menu. If the extension asks the buyer to sign in, they use the
+   same account they used to buy the package.
+
    For a purchase eligible for first activation, ANY-897 shows “Checking
    activation” during the saved window and while the accelerated reconciliation
    or the linked first-primary inventory attempt is running. The cabinet also
