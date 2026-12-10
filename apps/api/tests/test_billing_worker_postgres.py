@@ -9,6 +9,7 @@ from concurrent.futures import ThreadPoolExecutor
 from dataclasses import replace
 from datetime import UTC, date, datetime, timedelta
 from threading import Event
+from types import SimpleNamespace
 from uuid import UUID, uuid4
 
 import pytest
@@ -19,7 +20,7 @@ from app.composition.purchase_observation import prepared_subscription_observati
 from app.composition.reconciliation import reconcile_subscription
 from app.domains.billing import reconciliation, work
 from app.domains.billing.contracts import BillingRefused
-from app.domains.billing.reconciliation_contracts import ReconciliationSubject
+from app.domains.billing.reconciliation_contracts import ReconciliationResult, ReconciliationSubject, SubscriptionProof
 from app.domains.billing.reconciliation_evidence import LockedReconciliation
 from app.domains.billing.work_contracts import WorkClaim, WorkLane
 from app.domains.catalog.link_publication import publish_product_link
@@ -1042,26 +1043,30 @@ async def test_billing_worker_on_time_proof_keeps_delayed_apply_owned(
     monkeypatch: pytest.MonkeyPatch,
     cancel: bool,
 ) -> None:
-    from threading import Event
+    from typing import Any
+
     from app.composition import reconciliation
-    from app.infrastructure.preflight import PreflightCleanupPending
+    from app.infrastructure import preflight
 
     transport, sources, _ = scenario
     factory = postgres_session_factory
     activate(transport)
     before = subs(factory)[0].latest_observation_id
-    entered, release = Event(), Event()
+    entered, release = asyncio.Event(), Event()
+    loop = asyncio.get_running_loop()
     apply = reconciliation.apply_reconciliation
 
-    def delayed(*args: object, **kwargs: object) -> UUID:
-        entered.set()
+    def delayed(
+        factory: sessionmaker[Session], subject: ReconciliationSubject, proof: SubscriptionProof, **kwargs: Any
+    ) -> ReconciliationResult:
+        loop.call_soon_threadsafe(entered.set)
         assert release.wait(5)
-        return apply(*args, **kwargs)
+        assert proof.complete, proof.reasons
+        return apply(factory, subject, proof, **kwargs)
 
     monkeypatch.setattr(reconciliation, "apply_reconciliation", delayed)
     worker = BillingWorker(
         step1_settings(
-            billing_worker_io_timeout_seconds=0.3,
             preflight_cleanup_timeout_seconds=0.01,
             billing_worker_urgent_concurrency=1,
         ),
@@ -1070,12 +1075,11 @@ async def test_billing_worker_on_time_proof_keeps_delayed_apply_owned(
     )
     task = asyncio.create_task(worker.tick(WorkLane.URGENT))
     try:
-        async with asyncio.timeout(2):
-            while not entered.is_set():
-                await asyncio.sleep(0.005)
-        # The read completed in budget. Its short fenced transaction has the
-        # existing 30s apply margin, independent of the source deadline.
-        await asyncio.sleep(0.35)
+        async with asyncio.timeout(5):
+            await entered.wait()
+        # Advance the source clock while the database apply still owns its lease.
+        io_timeout = worker.configuration.billing_worker_io_timeout_seconds
+        monkeypatch.setattr(preflight, "time", SimpleNamespace(monotonic=lambda: time.monotonic() + io_timeout))
         assert not task.done() and worker.db_limiters[WorkLane.URGENT].borrowed_tokens == 1
         assert subs(factory)[0].latest_observation_id == before
         if cancel:
@@ -1083,7 +1087,7 @@ async def test_billing_worker_on_time_proof_keeps_delayed_apply_owned(
             with pytest.raises(asyncio.CancelledError):
                 await task
             assert worker.cleanup_pending == 1
-            with pytest.raises(PreflightCleanupPending):
+            with pytest.raises(preflight.PreflightCleanupPending):
                 await worker.aclose()
         else:
             assert worker.admissions[WorkLane.URGENT].active_count == 1
