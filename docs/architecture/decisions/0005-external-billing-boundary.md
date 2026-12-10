@@ -133,6 +133,8 @@ durable pause of automatic original-operation discovery, with an actionable
 Sentry notification. The pause survives repair/restart and revokes an in-flight
 automatic queue claim. The original operation, evidence and held scope remain;
 an empty/failed GET or elapsed time never permits another financial CREATE.
+The [dated ANY-821 decision](#any-821-subscription-create-recovery-after-timeout-or-connection-loss---2026-12-10)
+supersedes this prohibition for a qualifying subscription retry.
 For an escalated paused customer, an explicit opening is also GET-only; C3
 cannot rearm that paused operation from an empty listing. Its pre-pause policy
 and provider uniqueness assumption are otherwise retained.
@@ -148,6 +150,8 @@ proven original. Precise precedence: these rules narrow the September common
 UNKNOWN section's continued automatic discovery after escalation and clarify
 ANY-715's late-object acceptance condition. No arbitrary rebind, unknown-hold
 release, repeat financial POST or paid-access grant is authorized.
+The [dated ANY-821 decision](#any-821-subscription-create-recovery-after-timeout-or-connection-loss---2026-12-10)
+defines the sole exception to the repeat financial POST restriction.
 
 The owner also treats LBX `block_to_close_days` as informational lifecycle
 metadata. LBX owns how long a financially blocked subscription remains before
@@ -164,6 +168,45 @@ offer fingerprints use `current-terms:v3`. Old accepted snapshots and their
 stored digests remain unchanged and readable; live continuation recomputes both
 old and current offers under the new comparison. Historical approval/mapping
 formats are not rewritten. The accepted specification bodies stay intact.
+
+### ANY-821 subscription CREATE recovery after timeout or connection loss - 2026-12-10
+
+Accepted target behavior pending implementation. The owner accepts the LBX
+support answer that a successful empty search after a subscription CREATE
+timeout or connection loss permits an immediate retry. LBX also confirmed
+that subscription creation ignores `Idempotency-Key`. The provider answer
+and scope of the decision are recorded in [ANY-821 Part 2](https://linear.app/paveldik/issue/ANY-821/implement-quiesced-audited-resolution-for-purchases-stuck-in-unknown).
+
+On LBX 043, seven subscriptions configured to activate on sufficient balance
+returned `3000-01-01 00:00:00` while waiting for payment. The test covered
+omitted, null, past, current, and future dates in the create request. A search
+by the three identifiers without a date filter found each subscription.
+Calendar date ranges around the supplied dates hid subscriptions that
+existed. This establishes the lookup behavior on the stand. The retry
+guarantee comes from the LBX support answer. [LBX Swagger 043](https://043.lbxbilling.ru/swagger/swagger.json)
+
+During the current active two-hour automatic recovery window, the current
+recovery work owner may repeat the same frozen `POST /subscriptions` once
+after a fresh, successful and complete empty search scoped to `user_id`,
+`agreement_id` and the original `outer_id`. Omit the start date from both
+the CREATE and the search. The worker must have durable evidence that the
+preceding possibly dispatched attempt timed out or lost its connection.
+Claim each repeat under the current operation fence and work ownership.
+C4 gives an explicit continuation after a proven no-send its own active
+window. An automatic repeat does not extend the active deadline. A further
+qualifying failure requires a fresh search within that window. A unique match
+goes through the existing proof and binding path.
+Failed or incomplete searches keep the outcome pending. Ambiguous or
+conflicting results follow the existing review path.
+
+The exception applies only to automatic subscription CREATE recovery.
+Agreement CREATE and explicit user or operator recovery continue through
+GET-only discovery after an uncertain send. Customer CREATE follows its
+own recovery rules. At expiry, the worker pauses and sends the existing
+Sentry alert. Each replay retains the original request, accepted terms,
+financial operation identity, hold and audit history. Audited hold release
+and late-case closure require their own proof. Paid-access authority and
+production acceptance follow the existing rules.
 
 ### ANY-766 consumer-neutral target — 2026-11-10
 
