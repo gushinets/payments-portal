@@ -7,6 +7,7 @@ from typing import Any, NamedTuple
 
 from app.composition.purchase_late_objects import (
     LateAgreementRead,
+    LateSubscriptionCheck,
     read_inventory_agreement,
     retain_late_subscription,
     retain_open_late_agreement,
@@ -241,7 +242,7 @@ async def disprove_listed_relationship(
         return False
     # A different agreement may itself belong to completed history. Retain that
     # evidence independently before covering the LIST hint.
-    await retain_late_subscription(
+    check = await retain_late_subscription(
         client,
         factory,
         customer,
@@ -253,6 +254,17 @@ async def disprove_listed_relationship(
         work_claim=work_claim,
         agreement_read=agreement,
     )
+    if check is LateSubscriptionCheck.NO_HISTORICAL_OWNER:
+        # Audited cases can also tie a noncanonical agreement ID to its original.
+        if await delegate(
+            reviewed_late_relationship_owners,
+            factory,
+            customer.customer_id,
+            {(str(point.subscription_id), str(point.agreement_id))},
+        ):
+            return False
+    elif check is not LateSubscriptionCheck.PROVEN:
+        return False
     return await delegate(
         acknowledge_point_recheck,
         factory,

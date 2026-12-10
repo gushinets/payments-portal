@@ -2400,6 +2400,96 @@ async def test_stale_list_hint_clears_after_proving_a_different_agreement(
     assert {grant["product_id"] for grant in effective(factory)[1]["grants"]} == {"brief_decoder"}
 
 
+@pytest.mark.parametrize("state", [None, 2, 3], ids=["unknown-until-retry", "active", "ended"])
+async def test_stale_list_hint_keeps_unresolved_late_subscription_on_another_agreement(
+    background_scenario: tuple,
+    postgres_session_factory: sessionmaker[Session],
+    monkeypatch: pytest.MonkeyPatch,
+    state: int | None,
+) -> None:
+    factory = postgres_session_factory
+    transport, sources, original = background_scenario
+    config = step1_settings()
+    original = synthetic_prepare(factory, transport, original, uncertain=False)
+    resolve_terminal_fixture(factory, config, original, transport)
+    replacement = await accept(sources, factory, key="replace-after-shifted-late-subscription")
+    listed_agreement_id, actual_agreement_id = 1456, 2456
+    listed_agreement = {**transport.agreements[0], "agreement_id": listed_agreement_id, "close_date": None}
+    actual_agreement = {**transport.agreements[0], "agreement_id": actual_agreement_id}
+    previous = {**transport.subscriptions[0], "subscription_id": 1567, "agreement_id": listed_agreement_id, "state": 2}
+    transport.agreements.extend((listed_agreement, actual_agreement))
+    transport.subscriptions.append(previous)
+
+    async def advance() -> Purchase:
+        return await advance_purchase(sources, config, factory=factory, token=TOKEN, purchase_id=replacement.id)
+
+    with pytest.raises(PurchaseRefused, match="purchase_late_object_review_required"):
+        await advance()
+    cases = cases_for(factory, original)
+    assert {case.evidence.point.kind for case in cases} == {Kind.AGREEMENT, Kind.SUBSCRIPTION}
+    listed_agreement["close_date"] = read_source_time(factory).date().isoformat()
+    previous["state"] = 3
+    for case in cases:
+        close_late_case(factory, config, closure_request(factory, original, case), PRINCIPAL)
+
+    subscription_id = 1568
+    actual = {**previous, "subscription_id": subscription_id, "agreement_id": actual_agreement_id, "state": state}
+    transport.subscriptions.append(actual)
+    client = sources.require_lbx()
+    discover = client.discover_subscriptions
+    customer_lists = 0
+
+    async def one_stale_list(**kwargs: object) -> tuple[Subscription, ...]:
+        nonlocal customer_lists
+        rows = await discover(**kwargs)
+        if kwargs.get("agreement_id") is not None:
+            return rows
+        customer_lists += 1
+        return tuple(
+            row.model_copy(update={"agreement_id": listed_agreement_id, "state": 2})
+            if row.subscription_id == subscription_id
+            else row
+            for row in rows
+            if row.subscription_id != previous["subscription_id"]
+            and (row.subscription_id != subscription_id or customer_lists == 2)
+        )
+
+    monkeypatch.setattr(client, "discover_subscriptions", one_stale_list)
+    transport.requests.clear()
+    with pytest.raises(PurchaseRefused):
+        await advance()
+    assert customer_lists == 2
+    assert any(request.url.path.endswith(f"/subscriptions/{subscription_id}") for request in transport.requests)
+    assert any(request.url.path.endswith(f"/agreements/{actual_agreement_id}") for request in transport.requests)
+    assert (transport.creates("/agreements"), transport.creates("/subscriptions")) == (0, 0)
+    customer = service.customer_for_purchase(factory, config, replacement)
+
+    if state is None:
+        assert [hint.pair for hint in pending_rechecks(factory, customer)] == [(subscription_id, listed_agreement_id)]
+        assert cases_for(factory, original) == []
+        with pytest.raises(PurchaseInventoryIncomplete):
+            await advance()
+        assert (transport.creates("/agreements"), transport.creates("/subscriptions")) == (0, 0)
+        actual["state"] = 2
+        with pytest.raises(PurchaseRefused):
+            await advance()
+        assert pending_rechecks(factory, customer) == ()
+
+    if state == 3:
+        assert (await advance()).state == Intent.LINKED
+        assert cases_for(factory, original) == []
+        assert (transport.creates("/agreements"), transport.creates("/subscriptions")) == (1, 1)
+    else:
+        assert {
+            (case.evidence.point.provider_object_id, case.evidence.agreement_id)
+            for case in cases_for(factory, original)
+        } == {(str(subscription_id), str(actual_agreement_id))}
+        with pytest.raises(PurchaseRefused, match="purchase_late_object_review_required"):
+            await advance()
+        assert (transport.creates("/agreements"), transport.creates("/subscriptions")) == (0, 0)
+    assert pending_rechecks(factory, customer) == ()
+
+
 @pytest.mark.parametrize("alternate_agreement", [False, True], ids=["original-id", "new-id-from-number"])
 @pytest.mark.parametrize("visible_on_repeat", [False, True], ids=["first-list", "repeat-list"])
 async def test_closed_late_pair_with_bound_subscription_requires_exact_recheck(

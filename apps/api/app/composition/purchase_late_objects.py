@@ -11,6 +11,7 @@ from app.domains.billing.financial_point import FinancialPoint, FinancialPointFa
 from app.domains.billing.late_inventory_rechecks import acknowledge_point_recheck
 from app.domains.billing.late_object_contracts import LateRead
 from app.domains.billing.late_purchase_cases import (
+    MAX_LATE_AGREEMENT_NUMBER_LENGTH,
     LateOwner,
     late_owner_by_agreement_number,
     late_owners,
@@ -87,6 +88,7 @@ def compare_inventory_lists(
 
 class LateSubscriptionCheck(StrEnum):
     PROVEN = "proven"
+    NO_HISTORICAL_OWNER = "no_historical_owner"
     UNPROVEN = "unproven"
     AGREEMENT_UNAVAILABLE = "agreement_unavailable"
 
@@ -201,10 +203,16 @@ async def retain_late_subscription(
         agreement_at = await delegate(read_source_time, factory)
     if str(agreement.agreement_id) != agreement_id:
         return LateSubscriptionCheck.UNPROVEN
-    if owner is None and agreement.agreement_number:
-        owner = await delegate(
-            late_owner_by_agreement_number, factory, customer.customer_id, agreement.agreement_number
-        )
+    number = agreement.agreement_number
+    if owner is None and number and len(number) <= MAX_LATE_AGREEMENT_NUMBER_LENGTH and number == number.strip():
+        owner = await delegate(late_owner_by_agreement_number, factory, customer.customer_id, number)
+        if (
+            owner is None
+            and subscription_owner is None
+            and agreement.user_id == int(customer.provider_id)
+            and agreement.is_offer is False
+        ):
+            return LateSubscriptionCheck.NO_HISTORICAL_OWNER
     if owner is None or not _original_agreement(agreement, owner, customer):
         return LateSubscriptionCheck.UNPROVEN
     lifecycle = None

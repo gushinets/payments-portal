@@ -171,7 +171,7 @@ formats are not rewritten. The accepted specification bodies stay intact.
 
 ### ANY-821 subscription CREATE recovery after timeout or connection loss - 2026-12-10
 
-Accepted target behavior pending implementation. The owner accepts the LBX
+Implemented in the automatic recovery worker. The owner accepts the LBX
 support answer that a successful empty search after a subscription CREATE
 timeout or connection loss permits an immediate retry. LBX also confirmed
 that subscription creation ignores `Idempotency-Key`. The provider answer

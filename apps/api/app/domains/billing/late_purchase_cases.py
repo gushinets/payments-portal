@@ -60,6 +60,7 @@ from app.models import (
 from app.models.enums import ManualReviewCaseState as CaseState, RESOLVED_PURCHASE_STATES
 
 LATE_OBJECT_BLOCKED = "purchase_late_object_review_required"
+MAX_LATE_AGREEMENT_NUMBER_LENGTH = 100
 PROVIDER_OBJECT_ID = TypeAdapter(ProviderObjectId)
 
 
@@ -189,7 +190,7 @@ def observed_late_owners(
 
 
 def late_owner_by_agreement_number(factory: SessionFactory, customer_id: UUID, number: str) -> LateOwner | None:
-    if len(number) > 100:
+    if len(number) > MAX_LATE_AGREEMENT_NUMBER_LENGTH:
         return None
     with factory() as db:
         customer = db.get(ExternalBillingCustomer, customer_id)
