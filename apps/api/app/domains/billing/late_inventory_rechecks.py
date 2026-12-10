@@ -1,6 +1,7 @@
 """Exact subscription rechecks retained by the customer inventory job."""
 
 from datetime import datetime
+from itertools import chain
 from uuid import UUID
 
 from pydantic import TypeAdapter, ValidationError
@@ -55,6 +56,7 @@ class LateSubscriptionRecheck(ResolutionModel):
     subscription_id: ProviderObjectId
     listed_order: PositiveId | None = None
     checked_order: PositiveId | None = None
+    relationship_proven: bool | None = None
     # Legacy payloads used database wall time or just a revision.
     listed_at: ExactTime | None = None
     checked_before: ExactTime | None = None
@@ -63,6 +65,13 @@ class LateSubscriptionRecheck(ResolutionModel):
     @property
     def pair(self) -> tuple[int, int]:
         return int(self.subscription_id), int(self.agreement_id)
+
+    @property
+    def has_proven_relationship(self) -> bool:
+        if self.relationship_proven is not None:
+            return self.relationship_proven
+        # Legacy acknowledgements required proof of the exact pair.
+        return self.checked_order is not None or self.checked_before is not None
 
     @property
     def pending(self) -> bool:
@@ -126,14 +135,22 @@ def reviewed_late_relationship_owners(
         pairs = tuple(
             (object_reference(account, kind, provider_id), agreement) for kind, provider_id, agreement in relationships
         )
-        query = queries.case_scope(LATE_CASE_SCOPE, LATE_CASE_SCHEMA, references=tuple(ref for ref, _ in pairs))
-        query = queries.case_customer(query, account, user_id, customer_id)
+        query = queries.case_customer(
+            queries.case_scope(LATE_CASE_SCOPE, LATE_CASE_SCHEMA), account, user_id, customer_id
+        )
+        exact = db.scalars(queries.exact_relationship_cases(query, pairs))
+        agreements = db.scalars(
+            queries.subscription_cases_by_agreement(query, {agreement for _, agreement in candidates})
+        )
+        cases = {case.review_case_id: case for case in chain(exact, agreements)}
         owners: dict[tuple[Kind, str, str], LateOwner] = {}
         loaded: dict[UUID, LateOwner | None] = {}
         opened: set[tuple[Kind, str, str]] = set()
-        for case in db.scalars(queries.exact_relationship_cases(query, pairs)):
+        for case in cases.values():
             evidence = read_case(case)
             key = (evidence.point.kind, evidence.point.provider_object_id, evidence.agreement_id)
+            agreement_key = (Kind.AGREEMENT, evidence.agreement_id, evidence.agreement_id)
+            attributed = {key, agreement_key} & relationships
             purchase_id = evidence.scope.purchase_id
             if purchase_id not in loaded:
                 row = purchases.owned(db, user_id, purchase_id)
@@ -141,9 +158,9 @@ def reviewed_late_relationship_owners(
             owner = loaded[purchase_id]
             if (
                 owner is None
-                or key not in relationships
+                or not attributed
                 or (evidence.scope, evidence.purchase_audit_id) != (owner.scope, owner.audit_id)
-                or owners.get(key, owner) != owner
+                or any(owners.get(attribution, owner) != owner for attribution in attributed)
             ):
                 raise PurchaseRefused("purchase_late_case_history_unproven", 409)
             if case.case_state == CaseState.RESOLVED:
@@ -164,7 +181,7 @@ def reviewed_late_relationship_owners(
                 raise PurchaseRefused("purchase_late_case_history_unproven", 409)
             else:
                 opened.add(key)
-            owners[key] = owner
+            owners.update(dict.fromkeys(attributed, owner))
         return owners
 
 
@@ -221,7 +238,13 @@ def register_rechecks(
                     continue
             if has_open_subscription_case(db, hint.scope, hint.subscription_id):
                 continue
-            retained[hint.pair] = hint.model_copy(update={"checked_order": current.checked_order if current else None})
+            retained[hint.pair] = hint.model_copy(
+                update={
+                    "checked_order": current.checked_order if current else None,
+                    "relationship_proven": hint.has_proven_relationship
+                    or bool(current and current.has_proven_relationship),
+                }
+            )
             wake |= current is None or not current.pending or not job.priority
         if wake and job.work_state != BillingWorkState.RUNNING:
             hint_inventory(db, bound)
@@ -231,9 +254,16 @@ def register_rechecks(
 
 
 def acknowledge_recheck(
-    db: Session, bound: ExternalBillingCustomer, owner: LateOwner, agreement_id: str, subscription_id: str, order: int
-) -> None:
-    """Caller holds the business locks and has proved this exact relationship."""
+    db: Session,
+    bound: ExternalBillingCustomer,
+    owner: LateOwner,
+    agreement_id: str,
+    subscription_id: str,
+    order: int,
+    *,
+    relationship_proven: bool = True,
+) -> bool:
+    """Cover LISTs through this exact read under the business locks."""
     job = _existing_job(db, bound)
     retained = {item.pair: item for item in _rechecks(job)}
     proof = LateSubscriptionRecheck(
@@ -242,19 +272,26 @@ def acknowledge_recheck(
         agreement_id=agreement_id,
         subscription_id=subscription_id,
         checked_order=order,
+        relationship_proven=relationship_proven,
     )
     current = retained.get(proof.pair)
+    if not relationship_proven and (current is None or current.has_proven_relationship):
+        return False
     if current is not None:
         _require_same_owner(current, owner.scope, owner.audit_id)
-        if current.checked_order is not None and order <= current.checked_order:
-            return
-        proof = current.model_copy(update={"checked_order": order})
+        proof = current.model_copy(
+            update={
+                "checked_order": max(order, current.checked_order or 0),
+                "relationship_proven": relationship_proven,
+            }
+        )
     # Keep the covering stamp even if an earlier LIST has not published its ID yet.
     retained[proof.pair] = proof
     _save(job, retained)
+    return True
 
 
-def acknowledge_ended(
+def acknowledge_point_recheck(
     factory: SessionFactory,
     customer: CustomerOpen,
     owner: LateOwner,
@@ -263,12 +300,14 @@ def acknowledge_ended(
     read: LateRead,
     point_at: datetime,
     work_claim: WorkClaim | None,
-) -> None:
+    *,
+    relationship_proven: bool = True,
+) -> bool:
     from app.domains.billing.work import verify_claim
 
     scope = owner.scope
     if read.recheck_order is None:
-        return
+        return False
     with factory() as db:
         lock_user(db, scope.user_id)
         bound = lock_late_object(db, owner, customer, Kind.SUBSCRIPTION, subscription_id)
@@ -285,8 +324,11 @@ def acknowledge_ended(
                 or not work_claim.started_at <= read.started_at <= point_at < work_claim.expires_at
             ):
                 raise PurchaseRefused("billing_work_stale", 409)
-        acknowledge_recheck(db, bound, owner, agreement_id, subscription_id, read.recheck_order)
+        acknowledged = acknowledge_recheck(
+            db, bound, owner, agreement_id, subscription_id, read.recheck_order, relationship_proven=relationship_proven
+        )
         db.commit()
+        return acknowledged
 
 
 def _pending_scope(db: Session, account: str, customer_id: UUID, product: str) -> bool:

@@ -252,6 +252,35 @@ def exact_relationship_cases(
     )
 
 
+def subscription_cases_by_agreement(
+    scoped: Select[tuple[ManualReviewCase]], agreement_ids: set[str]
+) -> Select[tuple[ManualReviewCase]]:
+    """Bound the evidence read while preserving conflicting agreement owners."""
+    doc = ManualReviewCase.evidence_document
+    agreement = doc["agreement_id"].as_string()
+    purchase = doc["scope"]["purchase_id"].as_string()
+    audit = doc["purchase_audit_id"].as_string()
+    ranked = (
+        scoped.where(
+            agreement.in_(agreement_ids),
+            doc["point"]["kind"].as_string() == Kind.SUBSCRIPTION,
+            ManualReviewCase.case_state.in_((CaseState.OPEN, CaseState.RESOLVED)),
+        )
+        .with_only_columns(
+            ManualReviewCase.review_case_id,
+            func.row_number()
+            .over(
+                partition_by=(agreement, purchase, audit), order_by=(closure_order(), ManualReviewCase.review_case_id)
+            )
+            .label("position"),
+        )
+        .subquery()
+    )
+    # More than one distinct owner for an agreement is an attribution conflict.
+    selected = select(ranked.c.review_case_id).where(ranked.c.position == 1).limit(len(agreement_ids) + 1)
+    return select(ManualReviewCase).where(ManualReviewCase.review_case_id.in_(selected))
+
+
 def resolution_observations(
     db: Session, subscription_id: UUID, schemas: tuple[str, ...]
 ) -> ScalarResult[BillingStateObservation]:

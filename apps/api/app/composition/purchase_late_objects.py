@@ -8,7 +8,7 @@ from typing import Any, NamedTuple
 
 from app.domains.billing.contracts import CustomerOpen
 from app.domains.billing.financial_point import FinancialPoint, FinancialPointFact as Fact
-from app.domains.billing.late_inventory_rechecks import acknowledge_ended
+from app.domains.billing.late_inventory_rechecks import acknowledge_point_recheck
 from app.domains.billing.late_object_contracts import LateRead
 from app.domains.billing.late_purchase_cases import (
     LateOwner,
@@ -246,7 +246,15 @@ async def retain_late_subscription(
             )
     if lifecycle == Lifecycle.ENDED and read.recheck_order is not None:
         await delegate(
-            acknowledge_ended, factory, customer, owner, agreement_id, subscription_id, read, point_at, work_claim
+            acknowledge_point_recheck,
+            factory,
+            customer,
+            owner,
+            agreement_id,
+            subscription_id,
+            read,
+            point_at,
+            work_claim,
         )
     return LateSubscriptionCheck.PROVEN if lifecycle is not None else LateSubscriptionCheck.UNPROVEN
 

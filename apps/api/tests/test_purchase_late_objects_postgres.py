@@ -2208,13 +2208,21 @@ async def test_new_agreement_id_with_exact_original_number_blocks_replacement_af
 
 
 @pytest.mark.parametrize("visible_only_on_repeat", [False, True], ids=["first-list", "repeat-list"])
-@pytest.mark.parametrize("new_subscription", [False, True], ids=["reviewed-pair", "new-subscription"])
+@pytest.mark.parametrize(
+    ("new_subscription", "agreement_case"),
+    [
+        pytest.param(False, True, id="reviewed-pair"),
+        pytest.param(True, True, id="new-subscription"),
+        pytest.param(True, False, id="subscription-only-history"),
+    ],
+)
 async def test_closed_number_matched_pair_requires_an_exact_recheck_after_a_live_list_hint(
     background_scenario: tuple,
     postgres_session_factory: sessionmaker[Session],
     monkeypatch: pytest.MonkeyPatch,
     visible_only_on_repeat: bool,
     new_subscription: bool,
+    agreement_case: bool,
 ) -> None:
     factory = postgres_session_factory
     transport, sources, original = background_scenario
@@ -2223,7 +2231,9 @@ async def test_closed_number_matched_pair_requires_an_exact_recheck_after_a_live
     resolve_terminal_fixture(factory, config, original, transport)
     replacement = await accept(sources, factory, key="closed-number-matched-pair")
     agreement_id, subscription_id = 1456, 1567
-    agreement = {**transport.agreements[0], "agreement_id": agreement_id, "close_date": None}
+    agreement = {**transport.agreements[0], "agreement_id": agreement_id}
+    if agreement_case:
+        agreement["close_date"] = None
     subscription = {
         **transport.subscriptions[0],
         "subscription_id": subscription_id,
@@ -2239,7 +2249,9 @@ async def test_closed_number_matched_pair_requires_an_exact_recheck_after_a_live
     with pytest.raises(PurchaseRefused, match="purchase_late_object_review_required"):
         await advance()
     cases = cases_for(factory, original)
-    assert {case.evidence.point.kind for case in cases} == {Kind.AGREEMENT, Kind.SUBSCRIPTION}
+    assert {case.evidence.point.kind for case in cases} == (
+        {Kind.AGREEMENT, Kind.SUBSCRIPTION} if agreement_case else {Kind.SUBSCRIPTION}
+    )
     agreement["close_date"] = read_source_time(factory).date().isoformat()
     subscription["state"] = 3
     for case in cases:
@@ -2303,6 +2315,89 @@ async def test_closed_number_matched_pair_requires_an_exact_recheck_after_a_live
     ready = await advance()
     assert ready.state == Intent.LINKED
     assert pending_rechecks(factory, customer) == ()
+
+
+@pytest.mark.parametrize("agreement_read_available", [True, False], ids=["verified", "unavailable-until-retry"])
+async def test_stale_list_hint_clears_after_proving_a_different_agreement(
+    background_scenario: tuple,
+    postgres_session_factory: sessionmaker[Session],
+    monkeypatch: pytest.MonkeyPatch,
+    agreement_read_available: bool,
+) -> None:
+    factory = postgres_session_factory
+    original, sibling, scenario = terminal_with_active_sibling(background_scenario, factory)
+    transport, sources, config = scenario.transport, scenario.sources, scenario.config
+    await run_inventory(scenario)
+    assert {grant["product_id"] for grant in effective(factory)[1]["grants"]} == {"brief_decoder"}
+
+    serve_replacement_tariff(transport, monkeypatch)
+    replacement = await accept(sources, factory, key="replace-after-stale-list-hint")
+    historical_id = 1456
+    agreement = {**transport.agreements[0], "agreement_id": historical_id, "close_date": None}
+    archived = {**transport.subscriptions[0], "subscription_id": 1567, "agreement_id": historical_id, "state": 2}
+    transport.agreements.append(agreement)
+    transport.subscriptions.append(archived)
+
+    async def advance() -> Purchase:
+        return await advance_purchase(sources, config, factory=factory, token=TOKEN, purchase_id=replacement.id)
+
+    with pytest.raises(PurchaseRefused, match="purchase_late_object_review_required"):
+        await advance()
+    cases = cases_for(factory, original)
+    assert {case.evidence.point.kind for case in cases} == {Kind.AGREEMENT, Kind.SUBSCRIPTION}
+    agreement["close_date"] = read_source_time(factory).date().isoformat()
+    archived["state"] = 3
+    for case in cases:
+        close_late_case(factory, config, closure_request(factory, original, case), PRINCIPAL)
+
+    canonical = transport.subscriptions[1]
+    subscription_id = canonical["subscription_id"]
+    canonical_agreement_id = canonical["agreement_id"]
+    client = sources.require_lbx()
+    discover, get_agreement = client.discover_subscriptions, client.get_agreement
+    customer_lists: list[int] = []
+
+    async def one_stale_list(**kwargs: object) -> tuple[Subscription, ...]:
+        rows = await discover(**kwargs)
+        if kwargs.get("agreement_id") is not None:
+            return rows
+        rows = tuple(row for row in rows if row.subscription_id != archived["subscription_id"])
+        if len(customer_lists) == 1:
+            rows = tuple(
+                row.model_copy(update={"agreement_id": historical_id})
+                if row.subscription_id == subscription_id
+                else row
+                for row in rows
+            )
+        customer_lists.append(next(row.agreement_id for row in rows if row.subscription_id == subscription_id))
+        return rows
+
+    async def read_agreement(*, agreement_id: int, budget: PreflightBudget) -> Agreement:
+        if not agreement_read_available and len(customer_lists) == 2 and agreement_id == canonical_agreement_id:
+            raise LbxUnavailable()
+        return await get_agreement(agreement_id=agreement_id, budget=budget)
+
+    monkeypatch.setattr(client, "discover_subscriptions", one_stale_list)
+    monkeypatch.setattr(client, "get_agreement", read_agreement)
+    transport.requests.clear()
+    with pytest.raises(PurchaseInventoryIncomplete):
+        await advance()
+    assert customer_lists == [canonical_agreement_id, historical_id]
+    assert (transport.creates("/agreements"), transport.creates("/subscriptions")) == (0, 0)
+    customer = service.customer_for_purchase(factory, config, replacement)
+    assert [hint.pair for hint in pending_rechecks(factory, customer)] == (
+        [] if agreement_read_available else [(subscription_id, historical_id)]
+    )
+
+    agreement_read_available = True
+    ready = await advance()
+    assert ready.state == Intent.LINKED
+    assert set(customer_lists[2:]) == {canonical_agreement_id}
+    assert cases_for(factory, original) == []
+    assert pending_rechecks(factory, customer) == ()
+    assert (transport.creates("/agreements"), transport.creates("/subscriptions")) == (1, 1)
+    assert service.read_purchase(factory, sibling.user_id, sibling.id).state == Intent.LINKED
+    assert {grant["product_id"] for grant in effective(factory)[1]["grants"]} == {"brief_decoder"}
 
 
 @pytest.mark.parametrize("alternate_agreement", [False, True], ids=["original-id", "new-id-from-number"])

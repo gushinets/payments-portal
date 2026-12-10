@@ -1,20 +1,24 @@
 """Identify exactly which resolved purchase owns a customer LIST relationship."""
 
 from collections.abc import Awaitable, Callable, Collection
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
+from datetime import datetime
 from typing import Any, NamedTuple
 
 from app.composition.purchase_late_objects import (
     LateAgreementRead,
     read_inventory_agreement,
+    retain_late_subscription,
     retain_open_late_agreement,
 )
 from app.domains.billing.contracts import CustomerOpen
 from app.domains.billing.late_inventory_rechecks import (
     LateSubscriptionRecheck,
+    acknowledge_point_recheck,
     register_rechecks,
     reviewed_late_relationship_owners,
 )
+from app.domains.billing.late_object_contracts import LateRead
 from app.domains.billing.late_purchase_cases import (
     LateOwner,
     late_owner_by_agreement_number,
@@ -40,6 +44,7 @@ class ListedLateSubscription:
     confirmed_pair: bool
     pair: tuple[int, int]
     bound: bool
+    proven_pair: bool = False
 
 
 @dataclass
@@ -149,7 +154,8 @@ def accept_listing(
         subscription_id, agreement_id = pair
         sub = owners.get((Kind.SUBSCRIPTION, subscription_id))
         agreement = owners.get((Kind.AGREEMENT, agreement_id))
-        reviewed_owner = reviewed.get((Kind.SUBSCRIPTION, subscription_id, agreement_id))
+        reviewed_pair = reviewed.get((Kind.SUBSCRIPTION, subscription_id, agreement_id))
+        reviewed_owner = reviewed_pair
         reviewed_agreement = reviewed.get((Kind.AGREEMENT, agreement_id, agreement_id))
         if reviewed_owner is None and sub in (None, reviewed_agreement):
             # The earlier agreement point scopes the LIST hint. The new
@@ -161,8 +167,8 @@ def accept_listing(
             agreement = reviewed_owner
         owner = agreement or sub
         bound = subscription_id in bound_ids
-        if pair in queued:
-            saved = queued[pair]
+        saved = queued.get(pair)
+        if saved is not None:
             if (
                 agreement is None
                 or (agreement.scope, agreement.audit_id) != (saved.scope, saved.audit_id)
@@ -172,10 +178,13 @@ def accept_listing(
                 raise PurchaseInventoryIncomplete()
         if owner is None:
             continue
+        proven_pair = agreement is not None and (
+            sub == agreement or reviewed_pair is not None or (saved is not None and saved.has_proven_relationship)
+        )
         confirmed = (
             agreement is not None
             and agreement_id not in held_agreements
-            and (sub == agreement or reviewed_owner is not None or pair in queued)
+            and (proven_pair or reviewed_owner is not None or saved is not None)
         )
         row = by_pair.get(pair)
         if bound:
@@ -184,7 +193,7 @@ def accept_listing(
             if not confirmed or (pair not in queued and pair not in recheck_pairs):
                 continue
         result.candidates.append(
-            ListedLateSubscription(row, owner, confirmed, (int(subscription_id), int(agreement_id)), bound)
+            ListedLateSubscription(row, owner, confirmed, (int(subscription_id), int(agreement_id)), bound, proven_pair)
         )
         if confirmed and pair in recheck_pairs:
             if order is None:
@@ -196,11 +205,66 @@ def accept_listing(
                     subscription_id=pair[0],
                     agreement_id=pair[1],
                     listed_order=order,
+                    relationship_proven=proven_pair,
                 )
             )
     if signals:
         result.pending = register_rechecks(factory, customer, pending=tuple(signals))
     return result
+
+
+async def disprove_listed_relationship(
+    client: LbxServerClient,
+    factory: SessionFactory,
+    customer: CustomerOpen,
+    owner: LateOwner,
+    listed_agreement_id: int,
+    point: Subscription,
+    witness: LateRead,
+    point_at: datetime,
+    *,
+    budget: PreflightBudget,
+    delegate: Callable[..., Awaitable[Any]],
+    work_claim: WorkClaim | None,
+) -> bool:
+    """Verify the actual agreement before covering an unproven LIST relationship."""
+    agreement = await read_inventory_agreement(
+        client,
+        factory,
+        customer,
+        point.agreement_id,
+        account_id=owner.scope.account_id,
+        budget=budget,
+        delegate=delegate,
+    )
+    if agreement is None or agreement.point.agreement_id != point.agreement_id or agreement.point.is_offer is not False:
+        return False
+    # A different agreement may itself belong to completed history. Retain that
+    # evidence independently before covering the LIST hint.
+    await retain_late_subscription(
+        client,
+        factory,
+        customer,
+        point,
+        replace(witness, recheck_order=None),
+        point_at,
+        budget=budget,
+        delegate=delegate,
+        work_claim=work_claim,
+        agreement_read=agreement,
+    )
+    return await delegate(
+        acknowledge_point_recheck,
+        factory,
+        customer,
+        owner,
+        str(listed_agreement_id),
+        str(point.subscription_id),
+        witness,
+        point_at,
+        work_claim,
+        relationship_proven=False,
+    )
 
 
 async def match_unattributed_agreements(

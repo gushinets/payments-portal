@@ -13,6 +13,7 @@ from app.composition.purchase_inventory_listing import (
     LateListing,
     ListedLateSubscription,
     accept_listing,
+    disprove_listed_relationship,
     listed_ended,
     match_unattributed_agreements,
 )
@@ -317,6 +318,27 @@ async def _retain_listed_late_subscription(
             # The same authenticated point can contradict the canonical binding
             # independently of whether it answers this historical LIST hint.
             await reconcile_bound(provider_id, point, witness.started_at, point_at)
+        if (
+            candidate.confirmed_pair
+            and not candidate.proven_pair
+            and not exact_pair
+            and point.subscription_id == subscription_id
+            and await disprove_listed_relationship(
+                client,
+                factory,
+                customer,
+                owner,
+                agreement_id,
+                point,
+                witness,
+                point_at,
+                budget=budget,
+                delegate=delegate,
+                work_claim=work_claim,
+            )
+        ):
+            return point
+        if candidate.bound:
             if not exact_pair or point.subscription_id != subscription_id:
                 result.mark_historical_unavailable(candidate)
                 return None
