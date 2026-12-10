@@ -26,6 +26,7 @@ from app.integrations.lbx.current_offer import ONE_TIME_TEST_ORIGIN, ONE_TIME_TE
 from app.integrations.lbx.dto import LbxRead, LbxTariff
 from app.integrations.lbx.errors import LbxError, LbxResponseInvalid, LbxScopeMismatch
 from app.integrations.lbx.financial import (
+    EMPTY_CALENDAR,
     Agreement,
     Subscription,
     agreement_is_closed,
@@ -481,9 +482,12 @@ async def prove_one_time_settlement(
         # A proven charge can bind the original history while source restrictions still deny access.
         return replace(proof, one_time_settlement=settlement)
     ended_on = provider_payment_day(point.subscription_end_date) if point.subscription_end_date else None
+    valid_end_date = (
+        ended_on is not None and ended_on.isoformat() not in EMPTY_CALENDAR and assigned_on <= ended_on <= today
+    )
     if (
         point.current_blocking == 0
-        and (proof.lifecycle == Lifecycle.ACTIVE or (point.state == 3 and ended_on and ended_on <= today))
+        and (proof.lifecycle == Lifecycle.ACTIVE or (point.state == 3 and valid_end_date))
         and not agreement_is_closed(again)
     ):
         return replace(

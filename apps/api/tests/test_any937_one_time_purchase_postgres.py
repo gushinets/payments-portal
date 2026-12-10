@@ -1468,6 +1468,7 @@ async def test_one_time_provisioning_recovers_or_parks(
         "linked_refund",
         "agreement_link_changes_during_readback",
         "invalid_ended_agreement_date",
+        "invalid_ended_subscription_date",
         "linked_financial_block",
         "linked_administrative_block",
         "first_binding_refund",
@@ -1486,7 +1487,11 @@ async def test_widget_purchase_recovers_once_and_refund_survives_stale_read(
     postgres_session_factory: sessionmaker[Session],
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    monkeypatch.setattr("app.integrations.lbx.current_offer.utc_now", lambda: datetime.combine(DAY, time(10), UTC))
+    agreement_day = DAY - timedelta(days=2) if scenario == "invalid_ended_subscription_date" else DAY
+    billing_day = agreement_day
+    monkeypatch.setattr(
+        "app.integrations.lbx.current_offer.utc_now", lambda: datetime.combine(billing_day, time(10), UTC)
+    )
     factory = postgres_session_factory
     seed(factory)
     transport = CheckoutTransport()
@@ -1547,6 +1552,7 @@ async def test_widget_purchase_recovers_once_and_refund_survives_stale_read(
         prepared = await purchases.advance_purchase(
             sources, config, factory=factory, token=TOKEN, purchase_id=purchase.id
         )
+        billing_day = DAY
         assert prepared.one_time_payment_ready and not transport.subscriptions
         opened = await bootstrap_account(sources, config, factory=factory, token=TOKEN, purchase_id=purchase.id)
         agreement = next(op for op in prepared.operations if op.kind == ExternalCreateOperationKind.AGREEMENT)
@@ -1869,20 +1875,33 @@ async def test_widget_purchase_recovers_once_and_refund_survives_stale_read(
 
         if scenario == "agreement_link_changes_during_readback":
             return
-        if scenario == "invalid_ended_agreement_date":
+        if scenario in {"invalid_ended_agreement_date", "invalid_ended_subscription_date"}:
             subscription_id = service.linked_subscription_id(factory, purchase)
             with factory() as db:
                 deadline = db.get(ExternalSubscription, subscription_id).projection_valid_until
-            transport.subscriptions[0].update(state=3, subscription_end_date="2026-12-04 09:00:00")
-            transport.agreements[0]["close_date"] = "2026-02-30"
-            result = await reconcile_subscription(
-                sources.require_lbx(), sources.billing, config, factory=factory, subscription_id=subscription_id
-            )
-            assert "agreement_calendar_incomplete" in result.proof.reasons
-            assert not result.proof.complete and result.proof.financial is None
-            with factory() as db:
-                assert db.get(ExternalSubscription, subscription_id).projection_valid_until == deadline
-            assert committed().document.allowances == (allowance,)
+            if scenario == "invalid_ended_agreement_date":
+                transport.agreements[0]["close_date"] = "2026-02-30"
+                end_dates = ("2026-12-04 09:00:00",)
+            else:
+                assert transport.agreements[0]["create_date"] == agreement_day.isoformat()
+                end_dates = (
+                    "1970-01-01",
+                    "1970-01-01 00:00:00",
+                    "1970-01-01T00:00:00.000000",
+                    (agreement_day - timedelta(days=1)).isoformat(),
+                    (DAY - timedelta(days=1)).isoformat(),
+                )
+            for end_date in end_dates:
+                transport.subscriptions[0].update(state=3, subscription_end_date=end_date)
+                result = await reconcile_subscription(
+                    sources.require_lbx(), sources.billing, config, factory=factory, subscription_id=subscription_id
+                )
+                if scenario == "invalid_ended_agreement_date":
+                    assert "agreement_calendar_incomplete" in result.proof.reasons
+                assert not result.proof.complete and result.proof.financial is None, end_date
+                with factory() as db:
+                    assert db.get(ExternalSubscription, subscription_id).projection_valid_until == deadline
+                assert committed().document.allowances == (allowance,)
             return
         if scenario in {"linked_financial_block", "linked_administrative_block"}:
             transport.subscriptions[0]["current_blocking"] = 1 if scenario == "linked_financial_block" else 3
