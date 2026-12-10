@@ -536,8 +536,9 @@ product scope does not prevent cleanup. Escalating an unresolved financial
 operation still requires its original hold.
 
 Customer creation keeps its separate explicit-open retry policy. An active
-customer-send lease excludes competing recovery. The bounded ANY-821
-subscription repeat described above is the worker's only outbound CREATE.
+lease with a `customer-send:` owner prefix excludes competing recovery. The
+bounded ANY-821 subscription repeat described above is the worker's only
+outbound CREATE.
 A `billing_busy` / PostgreSQL `55P03` refusal is local contention: retry the same
 work without changing send authority, deadlines or holds. Use
 `last_error_classification` to distinguish local contention from source errors.
