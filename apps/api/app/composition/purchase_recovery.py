@@ -55,7 +55,7 @@ from app.integrations.lbx.financial import (
     Subscription,
     agreement_is_closed,
 )
-from app.integrations.lbx.financial_points import is_non_ended_original_subscription
+from app.integrations.lbx.financial_points import original_subscription_point_fact
 from app.integrations.lbx.reconciliation import normalize_subscription, timely_point
 from app.models import ExternalCreateOperationKind as Kind, ExternalCreateOperationState as State
 
@@ -311,8 +311,11 @@ async def recover_one(
                 purchase, customer, agreement_op.bound_id, agreement_op.key, str(provider_id)
             )
             subscription_point = None
-            if is_non_ended_original_subscription(subject, user, agreement, point):
-                subscription_point = await retain_point(str(provider_id), Fact.SUBSCRIPTION_NON_ENDED)
+            fact = original_subscription_point_fact(subject, user, agreement, point)
+            if fact is not None:
+                retained = await retain_point(str(provider_id), fact)
+                if fact.is_live:
+                    subscription_point = retained
             tariff = await timely_point(
                 lambda: client.get_tariff(tariff_id=purchase.accepted.selection.tariff_id, budget=budget), budget
             )

@@ -207,6 +207,7 @@ def response_facts(
     provider_error_present: bool = False,
     failure_kind: str,
     retryable_get: bool = False,
+    connection_lost: bool = False,
     method: str,
     path: str,
 ) -> LbxResponseFacts:
@@ -241,6 +242,7 @@ def response_facts(
         endpoint,
         request_id_context.get(),
         _operation_id.get(),
+        connection_lost=connection_lost,
     )
 
 
@@ -397,6 +399,7 @@ async def request_once(
     )
     status: int | None = None
     facts = None
+    connection_lost = False
     started = time.perf_counter()
     try:
         try:
@@ -434,18 +437,21 @@ async def request_once(
             retry = not isinstance(failure, LbxCreateNotSent)
         except httpx.TimeoutException:
             failure, kind, retry = LbxTimeout(), "timeout", True
-        except (httpx.NetworkError, httpx.RemoteProtocolError):
+        except (httpx.NetworkError, httpx.RemoteProtocolError) as error:
             failure, kind, retry = LbxUnavailable(), "network", True
+            # A protocol error can also be raised while the peer is still connected.
+            connection_lost = isinstance(error, (httpx.ReadError, httpx.WriteError))
         except httpx.TransportError:
             failure, kind, retry = LbxUnavailable(), "network", False
         failure.response_facts = (
-            replace(facts, reason=kind, failure_kind=kind, retryable_get=retry)
+            replace(facts, reason=kind, failure_kind=kind, retryable_get=retry, connection_lost=connection_lost)
             if facts
             else response_facts(
                 http_status=status,
                 reason=kind,
                 failure_kind=kind,
                 retryable_get=retry,
+                connection_lost=connection_lost,
                 method=method,
                 path=path,
             )

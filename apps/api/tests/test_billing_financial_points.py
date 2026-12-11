@@ -4,10 +4,28 @@ from datetime import UTC, datetime, timedelta
 
 import pytest
 
+from app.domains.billing.financial_point import FinancialPoint, FinancialPointFact, FinancialPointHistory
 from app.domains.billing.reconciliation_evidence import SUBSCRIPTION_POINT_SCHEMA, retained_subscription_point
-from app.models import BillingStateObservation
+from app.models import BillingStateObservation, ExternalCreateOperationKind
 
 OBSERVED = datetime(2026, 11, 30, 4, 0, tzinfo=UTC)
+
+
+def test_ended_subscription_point_preserves_live_evidence_for_the_same_id() -> None:
+    live = FinancialPoint(
+        kind=ExternalCreateOperationKind.SUBSCRIPTION,
+        provider_object_id="567",
+        fact=FinancialPointFact.SUBSCRIPTION_NON_ENDED,
+        point_read_at=OBSERVED,
+    )
+    ended = FinancialPoint(
+        kind=live.kind,
+        provider_object_id=live.provider_object_id,
+        fact=FinancialPointFact.SUBSCRIPTION_ENDED,
+        point_read_at=OBSERVED + timedelta(seconds=1),
+    )
+    assert FinancialPointHistory(latest=live).retain(ended).latest == live
+    assert FinancialPointHistory(latest=ended).retain(live).latest == live
 
 
 @pytest.mark.parametrize("schema", ["subscription-reconciliation:v1", "subscription-reconciliation:v2"])

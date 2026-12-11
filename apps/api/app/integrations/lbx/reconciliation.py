@@ -33,8 +33,8 @@ from app.integrations.lbx.financial import (
 )
 from app.integrations.lbx.financial_points import (
     RetainPoint,
-    is_non_ended_original_subscription,
     is_open_original_agreement,
+    original_subscription_point_fact,
     subscription_identity,
 )
 from app.integrations.lbx.selected_offer import PERIOD_ANCHORS
@@ -308,7 +308,10 @@ async def read_subscription_proof(
         failures.append("subscription:" + error.code)
     else:
         reads.append("subscription")
-        if retain_point is not None and is_non_ended_original_subscription(subject, user, agreement, subscription):
+        if (
+            retain_point is not None
+            and original_subscription_point_fact(subject, user, agreement, subscription) == Fact.SUBSCRIPTION_NON_ENDED
+        ):
             await retain_point(subject.provider_subscription_id, Fact.SUBSCRIPTION_NON_ENDED)
     try:
         tariff = await timely_point(

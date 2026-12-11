@@ -96,15 +96,15 @@ def is_open_original_agreement(
     )
 
 
-def is_non_ended_original_subscription(
+def original_subscription_point_fact(
     subject: ReconciliationSubject | SubscriptionCandidateSubject,
     user: LbxUser | None,
     agreement: Agreement | None,
     subscription: Subscription,
-) -> bool:
+) -> Fact | None:
     identity, _ = subscription_identity(subject, user, agreement, subscription)
     if identity != IdentityProof.MATCH:
-        return False
+        return None
     try:
         if isinstance(subject, SubscriptionCandidateSubject):
             accepted = subject.purchase.accepted
@@ -115,13 +115,14 @@ def is_non_ended_original_subscription(
                 or original.agreement_create_date is None
                 or agreement.create_date != original.agreement_create_date.isoformat()
             ):
-                return False
+                return None
             prove_effective_terms(
                 subscription, agreement_id=int(subject.agreement_id), selection=accepted.selection, offer=accepted.offer
             )
+        lifecycle, _, _ = subscription_lifecycle(subscription)
     except LbxError:
-        return False
-    return is_non_ended_subscription(subscription)
+        return None
+    return Fact.SUBSCRIPTION_ENDED if lifecycle == Lifecycle.ENDED else Fact.SUBSCRIPTION_NON_ENDED
 
 
 def is_non_ended_subscription(subscription: Subscription) -> bool:

@@ -23,12 +23,17 @@ type ProviderObjectId = Annotated[str, StringConstraints(pattern=r"^[1-9][0-9]{0
 class FinancialPointFact(StrEnum):
     AGREEMENT_OPEN = "agreement_open"
     SUBSCRIPTION_NON_ENDED = "subscription_non_ended"
+    SUBSCRIPTION_ENDED = "subscription_ended"
 
     @property
     def kind(self) -> Kind:
         if self is FinancialPointFact.AGREEMENT_OPEN:
             return Kind.AGREEMENT
         return Kind.SUBSCRIPTION
+
+    @property
+    def is_live(self) -> bool:
+        return self in (FinancialPointFact.AGREEMENT_OPEN, FinancialPointFact.SUBSCRIPTION_NON_ENDED)
 
 
 class FinancialPoint(BaseModel):
@@ -52,6 +57,12 @@ class FinancialPoint(BaseModel):
             raise ValueError("point fact does not match operation kind")
         return self
 
+    def supersedes(self, previous: Self) -> bool:
+        # Keep the latest live evidence for terminal-proof freshness when both facts describe one ID.
+        if self.provider_object_id == previous.provider_object_id and self.fact.is_live != previous.fact.is_live:
+            return self.fact.is_live
+        return self.point_read_at > previous.point_read_at
+
 
 class FinancialPointHistory(BaseModel):
     model_config = ConfigDict(extra="forbid", frozen=True)
@@ -72,11 +83,10 @@ class FinancialPointHistory(BaseModel):
         if point.kind != self.latest.kind:
             raise ValueError("point history belongs to another operation kind")
         if point.provider_object_id == self.latest.provider_object_id:
-            if point.point_read_at > self.latest.point_read_at:
+            if point.supersedes(self.latest):
                 return self.model_copy(update={"latest": point})
-        elif self.conflict is None or point.point_read_at > self.conflict.point_read_at:
-            # Two incompatible IDs suffice to retain ambiguity. Keep the first
-            # identity and the most recent point for a conflicting identity.
+        elif self.conflict is None or point.supersedes(self.conflict):
+            # Two incompatible IDs suffice to retain ambiguity.
             return self.model_copy(update={"conflict": point})
         return self
 

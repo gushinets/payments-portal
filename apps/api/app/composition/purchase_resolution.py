@@ -307,7 +307,10 @@ def _validate_proofs(
         ):
             raise PurchaseRefused("purchase_resolution_identity_conflict", 409)
         canonical = linked.latest_live_point if linked and proof.kind == Kind.SUBSCRIPTION else None
-        if any(point and point.point_read_at >= proof.confirmation.confirmed_at for point in (latest, canonical)):
+        if any(
+            point and point.fact.is_live and point.point_read_at >= proof.confirmation.confirmed_at
+            for point in (latest, canonical)
+        ):
             raise PurchaseRefused("purchase_resolution_terminal_confirmation_stale", 409)
         try:
             _verify_terminal_terms(purchase, op, proof, evidence.agreement.provider_object_id)

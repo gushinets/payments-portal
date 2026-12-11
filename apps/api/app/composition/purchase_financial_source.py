@@ -205,6 +205,6 @@ def subscription_send_interruption(error: AppError) -> SubscriptionSendInterrupt
         return None
     if facts.failure_kind == "timeout":
         return SubscriptionSendInterruption.TIMEOUT
-    if facts.failure_kind == "network":
+    if facts.connection_lost:
         return SubscriptionSendInterruption.CONNECTION_LOST
     return None

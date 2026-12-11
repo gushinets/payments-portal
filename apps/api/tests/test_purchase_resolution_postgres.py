@@ -381,7 +381,12 @@ async def test_concurrent_same_id_binding_preserves_live_point_after_tariff_fail
         )
         assert winner.operations[1].bound_id == provider_id
         assert winner.operations[1].fence != operation.fence
-        assert winner.operations[1].point_history is None
+        history = winner.operations[1].point_history
+        assert history is not None and history.conflict is None
+        assert (history.latest.provider_object_id, history.latest.fact) == (
+            provider_id,
+            FinancialPointFact.SUBSCRIPTION_ENDED,
+        )
         row.update(state=2, current_blocking=0)
         point = await get_subscription(subscription_id=subscription_id, budget=budget)
         live_read_at = read_source_time(factory)

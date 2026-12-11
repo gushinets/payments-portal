@@ -17,6 +17,7 @@ class LbxResponseFacts:
     endpoint: str
     request_id: str | None
     create_operation_id: str | None
+    connection_lost: bool = False
 
 
 class LbxError(AppError):

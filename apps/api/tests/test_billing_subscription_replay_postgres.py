@@ -18,6 +18,7 @@ from app.composition.purchases import advance_purchase
 from app.composition.sources import source_resources
 from app.domains.billing import background_recovery as recovery
 from app.domains.billing.contracts import BillingRefused
+from app.domains.billing.financial_point import FinancialPointFact
 from app.domains.billing.work_contracts import WorkLane
 from app.domains.catalog.link_publication import publish_product_link
 from app.domains.purchases import financial, service
@@ -188,9 +189,93 @@ async def test_subscription_worker_replays_only_after_exact_empty_search(
     assert job(factory, recovery.RECOVERY, operation.id).active_recovery_deadline_at == active_deadline
 
 
+async def test_ended_original_blocks_replay_after_tariff_failure_and_list_omission(
+    migrated_database: Engine,
+    postgres_session_factory: sessionmaker[Session],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(current_offer, "utc_now", lambda: datetime(2026, 10, 27, 12, tzinfo=UTC))
+    factory, configuration = postgres_session_factory, step1_settings()
+    transport = setup_purchase(factory)
+    point_reads = 0
+    tariff_failures = 0
+    tariff_unavailable = False
+
+    def respond(request: httpx.Request) -> httpx.Response:
+        nonlocal point_reads, tariff_failures
+        path = request.url.path.removeprefix("/api/rest/v1")
+        if request.method == "POST" and path == "/subscriptions":
+            response = transport.respond(request)
+            if transport.creates("/subscriptions") == 1:
+                raise httpx.ReadTimeout("synthetic lost original reply", request=request)
+            return response
+        if path == "/subscriptions/567":
+            point_reads += 1
+        if tariff_unavailable and path.startswith("/tariffs/") and point_reads:
+            tariff_failures += 1
+            return transport.response(None, status=403)
+        return transport.respond(request)
+
+    async with source_resources(
+        configuration,
+        kernel_transport=httpx.MockTransport(transport.kernel),
+        lbx_transport=httpx.MockTransport(respond),
+    ) as sources:
+        purchase = await accept(sources, factory)
+        pending = await advance_purchase(sources, configuration, factory=factory, token=TOKEN, purchase_id=purchase.id)
+    operation = next(op for op in pending.operations if op.kind == Kind.SUBSCRIPTION)
+    assert pending.held and operation.can_replay_subscription and operation.candidate_id is None
+    transport.subscriptions[0].update(state=3, current_blocking=3)
+    tariff_unavailable = True
+
+    async def run_worker() -> None:
+        attempt_count = prioritize_recovery(factory, operation.id)
+        async with source_resources(configuration, lbx_transport=httpx.MockTransport(respond)) as sources:
+            worker = BillingWorker(configuration, factory, sources.require_lbx())
+            try:
+                assert await worker.tick(WorkLane.URGENT)
+            finally:
+                await worker.aclose()
+        assert job(factory, recovery.RECOVERY, operation.id).attempt_count == attempt_count + 1
+
+    await run_worker()
+    assert point_reads == tariff_failures == 1
+    assert transport.creates("/subscriptions") == 1
+
+    tariff_unavailable = False
+    transport.hide.add("/subscriptions")
+    await run_worker()
+    assert transport.creates("/subscriptions") == 1
+    held = service.read_purchase(factory, purchase.user_id, purchase.id)
+    current = next(op for op in held.operations if op.id == operation.id)
+    assert held.held and current.bound_id is None and current.candidate_id is None
+    assert current.point_history is not None
+    assert current.point_history.latest.provider_object_id == "567"
+    assert current.point_history.latest.fact == FinancialPointFact.SUBSCRIPTION_ENDED
+
+    transport.hide.remove("/subscriptions")
+    await run_worker()
+    recovered = service.read_purchase(factory, purchase.user_id, purchase.id)
+    assert recovered.held
+    assert next(op for op in recovered.operations if op.id == operation.id).bound_id == "567"
+    assert transport.creates("/subscriptions") == 1
+
+
 @pytest.mark.parametrize(
     "blocker",
-    ["http_error", "incomplete", "ambiguous", "point_404", "receipt", "closed", "terms", "expired", "lost_claim_ack"],
+    [
+        "http_error",
+        "protocol_error",
+        "transport_error",
+        "incomplete",
+        "ambiguous",
+        "point_404",
+        "receipt",
+        "closed",
+        "terms",
+        "expired",
+        "lost_claim_ack",
+    ],
 )
 async def test_subscription_replay_requires_qualifying_send_and_current_clear_proof(
     migrated_database: Engine,
@@ -214,6 +299,10 @@ async def test_subscription_replay_requires_qualifying_send_and_current_clear_pr
             assert posts == 1
             if blocker == "http_error":
                 return transport.response(None, status=500)
+            if blocker == "protocol_error":
+                raise httpx.RemoteProtocolError("synthetic malformed HTTP response", request=request)
+            if blocker == "transport_error":
+                raise httpx.TransportError("synthetic unclassified transport failure", request=request)
             if blocker in {"ambiguous", "point_404"}:
                 transport.respond(request)
             raise httpx.ReadTimeout("synthetic lost response", request=request)
@@ -275,7 +364,9 @@ async def test_subscription_replay_requires_qualifying_send_and_current_clear_pr
 
     result = service.read_purchase(factory, purchase.user_id, purchase.id)
     assert posts == 1 and result.held
-    assert exact_lookups == (0 if blocker in {"http_error", "receipt", "expired"} else 1)
+    assert exact_lookups == (
+        0 if blocker in {"http_error", "protocol_error", "transport_error", "receipt", "expired"} else 1
+    )
     if blocker in {"point_404", "receipt"}:
         assert point_reads == 1
     if blocker == "lost_claim_ack":

@@ -163,7 +163,7 @@ def _operation(
 def latest_financial_work_point_at(
     db: Session, scope: ResolutionScope, kind: Kind, provider_id: str
 ) -> datetime | None:
-    # Retention for these operations also takes the same user lock.
+    # Only live evidence can supersede terminal confirmation. Retention takes the same user lock.
     latest = None
     for work in billing_operator.financial_work_with_point(db, scope.account_id, scope.customer_id, kind, provider_id):
         history = financial_point_history(work, kind)
@@ -172,6 +172,7 @@ def latest_financial_work_point_at(
         for point in (history.latest, history.conflict):
             if (
                 point is not None
+                and point.fact.is_live
                 and point.provider_object_id == provider_id
                 and (latest is None or latest < point.point_read_at)
             ):
