@@ -11,21 +11,18 @@ from app.domains.billing.reconciliation_contracts import (
     IdentityProof,
     ReconciliationSubject,
     SubscriptionCandidateSubject,
+    SubscriptionLifecycleReason,
     SubscriptionProof,
 )
 from app.infrastructure.preflight import PreflightBudget, PreflightDeadlineExceeded
 from app.integrations.lbx.client import LbxServerClient
-from app.integrations.lbx.calendar import (
-    CalendarUse,
-    calendar_use,
-    normalize_access_end,
-    normalize_calendar,
-)
+from app.integrations.lbx.calendar import CalendarUse, calendar_use, normalize_access_end, normalize_calendar
 from app.integrations.lbx.customer import LbxUser
 from app.integrations.lbx.current_offer import ONE_TIME_TEST_ORIGIN, ONE_TIME_TEST_SELLER, current_billing_date
 from app.integrations.lbx.dto import LbxRead, LbxTariff
 from app.integrations.lbx.errors import LbxError, LbxResponseInvalid, LbxScopeMismatch
 from app.integrations.lbx.financial import (
+    ADMINISTRATIVE_BLOCKING,
     EMPTY_CALENDAR,
     Agreement,
     Subscription,
@@ -41,7 +38,6 @@ from app.models import (
 )
 
 MAX_RELEVANT_SUBSCRIPTIONS = 20
-
 CALENDAR_FIELDS = (
     "subscription_start_date",
     "subscription_end_date",
@@ -201,10 +197,12 @@ def normalize_subscription(
                 reasons.append("lifecycle_unknown")
             else:
                 reasons.append(reason)
+                if lifecycle == Lifecycle.ENDED and subscription.current_blocking == ADMINISTRATIVE_BLOCKING:
+                    reasons.append(SubscriptionLifecycleReason.ADMINISTRATIVE_BLOCK)
         if closed:
             lifecycle, financial = Lifecycle.ENDED, Financial.BLOCKED
             calendar["agreement_close_date"] = agreement.close_date
-            reasons.append("agreement_closed")
+            reasons.append(SubscriptionLifecycleReason.AGREEMENT_CLOSED)
         elif not agreement_calendar_complete and financial != Financial.BLOCKED:
             lifecycle, financial = None, None
     source_lifecycle = lifecycle

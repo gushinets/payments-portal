@@ -8,7 +8,7 @@ Last updated: 2026-12-07 (ANY-937 one-time allowances)
 This document describes the schema produced by the current Alembic chain:
 
 ```text
-20260924_0001 -> 20261001_0002 -> 20261029_0003 -> 20261028_0005 -> 20261031_0006 -> 20261110_0007 -> 20261110_0008 -> 20261111_0009 -> 20261111_0010 -> 20261111_0011 -> 20261113_0012 -> 20261113_0013 -> 20261123_0014 -> 20261207_0015 (head)
+20260924_0001 -> 20261001_0002 -> 20261029_0003 -> 20261028_0005 -> 20261031_0006 -> 20261110_0007 -> 20261110_0008 -> 20261111_0009 -> 20261111_0010 -> 20261111_0011 -> 20261113_0012 -> 20261113_0013 -> 20261123_0014 -> 20261207_0015 -> 20261211_0016 (head)
 ```
 
 `20260924_0001_clean_first_install` creates the 25-table first-install schema.
@@ -389,6 +389,11 @@ quantity, unit and immutable terms with the original purchase and provider
 payment. Cycle keys, calendar evidence and period bounds are absent. Partial
 unique indexes enforce one allowance per purchase/component/metric and one
 allowance per provider payment within its billing account.
+
+Migration `20261211_0016` indexes one-time settlement observations by
+subscription, refund priority and observation time. Reconciliation and
+the cabinet can look up the earliest verified refund or original settlement
+as observation history grows.
 
 `paid_access_states` has at most one row per `(tenant_id, region, user_id)` and
 stores a complete effective-state document with a non-null `access_revision`

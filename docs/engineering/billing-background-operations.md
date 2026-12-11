@@ -1169,14 +1169,23 @@ Before subscription creation, a posted payment for a different amount or currenc
 payments including a posted one, or a return sends the purchase to operator
 review. The same rule applies after creation of the blank subscription while
 the first assignment is still unsent and the ledger has no charges. The worker
-retains the observed payment IDs, amounts and currencies. A later read showing
-the payment as posted cannot restart the assignment. The buyer can check the
-purchase status and contact support with the purchase number.
+rechecks the agreement and ledger just before the subscription CREATE. The
+Widget reopening check also retains conflicting payment evidence while the
+assignment is unsent. A later read showing the payment as posted cannot restart
+provisioning. The buyer can check the purchase status and contact support with
+the purchase number.
+
+The first assignment uses the payment saved before subscription CREATE. The
+first subscription binding and any refund recorded during its recovery require
+the same payment ID. A different payment on the agreement sends the purchase
+to review.
 
 To release the purchase, verify the outcome of each payment attempt in LBX and
 the full return of any funds received. Then close the dedicated agreement with
 zero balance and credit. Use the subscription operation and its fence from
-`inspect`. Select the payment review if present. A terms-change review also
+`inspect`. Select the payment review if present. The worker opens a pre-send
+review for a closed, unfunded agreement. The operator can release it after
+verifying that no payment attempt remains. A terms-change review also
 qualifies before subscription CREATE or after a possible CREATE with no service
 assignment. For a terms-change or deadline review after a possible CREATE,
 verify the returned funding and the original blank subscription.
@@ -1268,7 +1277,8 @@ PostgreSQL tests simulate the ordinary end. The
 [live LBX 043 probe](evidence/ANY-937/lbx-043.md) covered a profile without a
 configured ordinary end.
 
-Apply migration `20261207_0015` before enabling one-time links on the sandbox.
+Apply the current Alembic head through `20261211_0016` before enabling one-time
+links on the sandbox.
 Pass `--offer-kind one_time` and `--product-name "<buyer-facing product name>"`
 to the operator dry-run and publication. The catalog and consent use this name.
 Publish a new revision to rename the product or enable new sales on an older

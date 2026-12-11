@@ -13,7 +13,7 @@ from app.core.settings import Settings
 from app.domains.billing.contracts import BillingRefused
 from app.domains.billing.customers import authenticate
 from app.domains.billing.first_activation import ActivationWindowKey, ReconciliationQueuePayload, inventory_key
-from app.domains.billing.one_time_settlement import ORIGINAL_REFUND_SCHEMA
+from app.domains.billing.one_time_settlement import ONE_TIME_REFUND_RETAINED, ORIGINAL_REFUND_SCHEMA
 from app.domains.billing.paid_contracts import EffectiveState
 from app.domains.billing.paid_deadlines import effective_deadline
 from app.domains.billing.paid_policy import MeteringPolicy
@@ -221,6 +221,21 @@ def _retained_proof(observation: BillingStateObservation | None) -> _RetainedPro
 def _negative(proof: _RetainedProof | None, now: datetime) -> bool:
     if proof is None or not proof.fresh_match(now):
         return False
+    if proof.commercial == CommercialProof.MISMATCH:
+        return True
+    if ONE_TIME_REFUND_RETAINED in proof.reasons:
+        # A retained refund can supply the financial status or lifecycle. Use
+        # the lifecycle reasons from the current read for an independent denial.
+        return any(
+            reason in proof.reasons
+            for reason in (
+                SubscriptionLifecycleReason.WAITING,
+                SubscriptionLifecycleReason.INACTIVE,
+                SubscriptionLifecycleReason.FINANCIAL_BLOCK,
+                SubscriptionLifecycleReason.ADMINISTRATIVE_BLOCK,
+                SubscriptionLifecycleReason.AGREEMENT_CLOSED,
+            )
+        )
     if proof.lifecycle == Lifecycle.ENDED:
         return not (
             proof.complete
@@ -229,11 +244,7 @@ def _negative(proof: _RetainedProof | None, now: datetime) -> bool:
             and proof.one_time_settlement is not None
             and not proof.one_time_settlement.reversed
         )
-    return (
-        proof.commercial == CommercialProof.MISMATCH
-        or proof.financial == Financial.BLOCKED
-        or proof.lifecycle == Lifecycle.INACTIVE
-    )
+    return proof.financial == Financial.BLOCKED or proof.lifecycle == Lifecycle.INACTIVE
 
 
 def _handoff_in_progress(job: BillingWorkItem | None, due_at: datetime | None, now: datetime) -> bool:
@@ -361,7 +372,7 @@ def read_paid_access(factory: SessionFactory, configuration: Settings, token: st
             if observation is not None and _negative(proof, now):
                 negative_at = as_utc(observation.observed_at)
             elif refund_at is not None and as_utc(refund_at) + SOURCE_TRUST > now:
-                # A refund can be recorded before the first binding or the next reconciliation.
+                # A retained refund keeps its own observation time.
                 negative_at = as_utc(refund_at)
             if product in granted:
                 status = ProductPaidStatus.CONFIRMED

@@ -21,7 +21,13 @@ from app.domains.billing.one_time_settlement import confirmed_refund
 from app.domains.billing.reconciliation_contracts import CommercialProof, IdentityProof, SubscriptionCandidateSubject
 from app.domains.catalog.publication import SessionFactory
 from app.domains.purchases import financial, service
-from app.domains.purchases.contracts import FinancialOperation, FinancialRequestDocument, Purchase, PurchaseRefused
+from app.domains.purchases.contracts import (
+    FinancialOperation,
+    FinancialRequestDocument,
+    OneTimeFundingMismatch,
+    Purchase,
+    PurchaseRefused,
+)
 from app.domains.purchases.preparation import preserve_original_refund, resume_original_assignment
 from app.infrastructure.preflight import PreflightBudget
 from app.integrations.lbx.client import LbxServerClient
@@ -319,6 +325,11 @@ async def recover_one(
             if bound
             else await _already_bound(sources, configuration, factory, purchase, operation, budget, delegate)
         )
+    except OneTimeFundingMismatch:
+        if resolution is not None:
+            raise
+        await delegate(financial.financial_pending, factory, purchase, operation, work_claim=work_claim, conflict=True)
+        return False
     except LbxError as error:
         if resolution is not None:
             raise

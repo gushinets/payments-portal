@@ -21,6 +21,7 @@ type FinancialRequestDocument = dict[str, str | int | bool | list[dict[str, int]
 type FinancialFailureFacts = dict[str, str | int | None]
 RECOVERY_WINDOW = timedelta(hours=2)
 MAX_PURCHASE_LEGAL_DOCUMENTS = 20
+ONE_TIME_CLOSED_AGREEMENT_REVIEW = "one_time_closed_agreement_review"
 ONE_TIME_PAYMENT_REVIEW = "one_time_payment_review"
 ONE_TIME_WORK_SCHEMA = "one-time-purchase:v1"
 
@@ -59,6 +60,11 @@ class PreparedSubscriptionObservation:
 
 class PurchaseRefused(BillingRefused):
     pass
+
+
+class OneTimeFundingMismatch(PurchaseRefused):
+    def __init__(self) -> None:
+        super().__init__("purchase_review_required", 409)
 
 
 class PurchaseInventoryIncomplete(PurchaseRefused):

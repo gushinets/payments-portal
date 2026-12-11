@@ -4,9 +4,9 @@ from datetime import datetime
 from uuid import UUID
 
 from sqlalchemy import func, or_, select, union
-from sqlalchemy.orm import Session, aliased
+from sqlalchemy.orm import Session
 
-from app.infrastructure.queries.billing_reconciliation import original_refund_query
+from app.infrastructure.queries.billing_reconciliation import linked_refund_time, original_refund_query
 from app.models import (
     BillingProductAccessScope,
     BillingPurchaseScopeHold,
@@ -71,7 +71,6 @@ def sources(
         datetime | None,
     ]
 ]:
-    access_basis = aliased(BillingStateObservation)
     original_refund_at = (
         original_refund_query(PurchaseIntent.purchase_intent_id, schema=refund_schema)
         .where(
@@ -85,6 +84,7 @@ def sources(
         .correlate(PurchaseIntent, ExternalSubscription)
         .scalar_subquery()
     )
+    linked_refund_at = linked_refund_time(ExternalSubscription.subscription_id).correlate(ExternalSubscription)
     return list(
         db.execute(
             select(
@@ -92,7 +92,7 @@ def sources(
                 ExternalSubscription,
                 BillingStateObservation,
                 ExternalBillingCustomer.binding_state,
-                func.coalesce(access_basis.observed_at, original_refund_at),
+                func.coalesce(original_refund_at, linked_refund_at.scalar_subquery()),
             )
             .join(
                 BillingPurchaseScopeHold,
@@ -105,17 +105,6 @@ def sources(
             .outerjoin(
                 BillingStateObservation,
                 BillingStateObservation.observation_id == ExternalSubscription.latest_observation_id,
-            )
-            .outerjoin(
-                BillingProductAccessScope,
-                (BillingProductAccessScope.user_id == PurchaseIntent.user_id)
-                & (BillingProductAccessScope.product_id == PurchaseIntent.product_id),
-            )
-            .outerjoin(
-                access_basis,
-                (access_basis.observation_id == BillingProductAccessScope.access_basis_observation_id)
-                & (access_basis.subscription_id == ExternalSubscription.subscription_id)
-                & (access_basis.evidence_schema_version == refund_schema),
             )
             .where(PurchaseIntent.user_id == user_id, PurchaseIntent.product_id.in_(products))
         ).tuples()

@@ -3,7 +3,7 @@
 from datetime import datetime
 from uuid import UUID
 
-from sqlalchemy import Select, and_, func, or_, select
+from sqlalchemy import JSON, Select, and_, case, func, literal, or_, select
 from sqlalchemy.orm import InstrumentedAttribute, Session
 
 from app.models import (
@@ -14,22 +14,42 @@ from app.models import (
     ManualReviewCase,
 )
 
+# The partial index matches these constant JSON expressions, including under a
+# generic prepared plan. The subscription ID remains a bound parameter.
+_SETTLEMENT = BillingStateObservation.evidence_document[
+    literal("one_time_settlement", type_=JSON.JSONStrIndexType(), literal_execute=True)
+]
+_IS_REFUND = _SETTLEMENT[
+    literal("reversed", type_=JSON.JSONStrIndexType(), literal_execute=True)
+].as_string() == literal("true", literal_execute=True)
+
 
 def database_now(db: Session) -> datetime:
     clock = func.clock_timestamp() if db.get_bind().dialect.name == "postgresql" else func.current_timestamp()
     return db.scalar(select(clock))
 
 
-def retained_one_time_settlement(db: Session, subscription_id: UUID) -> object:
-    stored = BillingStateObservation.evidence_document["one_time_settlement"]
-    return db.scalar(
-        select(stored)
+def _one_time_settlement_query(
+    subscription_id: UUID | InstrumentedAttribute[UUID],
+) -> Select[tuple[object]]:
+    return (
+        select(_SETTLEMENT)
         .where(
             BillingStateObservation.subscription_id == subscription_id,
-            stored.as_string().is_not(None),
+            _SETTLEMENT.as_string().is_not(None),
         )
-        .order_by((stored["reversed"].as_string() == "true").desc().nulls_last(), BillingStateObservation.observed_at)
+        .order_by(_IS_REFUND.desc().nulls_last(), BillingStateObservation.observed_at)
         .limit(1)
+    )
+
+
+def retained_one_time_settlement(db: Session, subscription_id: UUID) -> object:
+    return db.scalar(_one_time_settlement_query(subscription_id))
+
+
+def linked_refund_time(subscription_id: InstrumentedAttribute[UUID]) -> Select[tuple[datetime | None]]:
+    return _one_time_settlement_query(subscription_id).with_only_columns(
+        case((_IS_REFUND, BillingStateObservation.observed_at))
     )
 
 

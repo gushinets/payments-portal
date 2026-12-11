@@ -246,10 +246,12 @@ async def read_current_offer(
             service = next(
                 (row for row in reads.services.value if row.tariff_service_id == selection.tariff_service_id), None
             )
-            if service is not None and service.catalog_id is not None and service.catalog_service_id is not None:
-                catalog = await client.list_catalog_services(service.catalog_id, budget=budget)
+            if service is not None:
+                catalog_id = _required(service.catalog_id, "one_time_catalog_id_missing")
+                catalog_service_id = _required(service.catalog_service_id, "one_time_catalog_service_id_missing")
+                catalog = await client.list_catalog_services(catalog_id, budget=budget)
                 one_time_untaxed = any(
-                    row.catalog_service_id == service.catalog_service_id and not row.is_periodic and not row.is_taxed
+                    row.catalog_service_id == catalog_service_id and not row.is_periodic and not row.is_taxed
                     for row in catalog
                 )
         return normalize_current_offer(

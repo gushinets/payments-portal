@@ -266,6 +266,7 @@ async def _verify_one_time_widget(
     from app.composition.one_time_agreement import dedicated_agreement, read_ledger
     from app.composition.purchase_offer import TERMS_CHANGED, verify_one_time_offer
     from app.composition.purchase_recovery import read_purchase_customer
+    from app.domains.purchases.widget_admission import review_one_time_widget_payments
 
     amount = purchase.accepted.offer.one_time_amount
     if amount is None:
@@ -279,6 +280,9 @@ async def _verify_one_time_widget(
             user_id=agreement.user_id, agreement_id=agreement.agreement_id, budget=budget
         )
         ledger = await read_ledger(client, agreement, since, current_billing_date(), budget)
+        if payments := ledger.conflicting_payments(agreement, amount):
+            await run_in_threadpool(review_one_time_widget_payments, factory, purchase, payments)
+            raise PurchaseRefused("purchase_pending", 409)
         if rows or not ledger.awaiting_widget(agreement, amount):
             raise PurchaseRefused("purchase_pending", 409)
         # A payment from an earlier Widget can post during the sequential ledger reads.

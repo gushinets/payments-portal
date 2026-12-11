@@ -501,6 +501,7 @@ def test_lookup_indexes_cover_the_fixed_contract() -> None:
 
     assert _indexes(BillingStateObservation) == {
         "uq_billing_observations_allowance_activation": ("evidence_document",),
+        "ix_billing_observations_one_time_settlement": ("subscription_id", "observed_at"),
         "ix_billing_state_observations_kind_time": ("observation_kind", "observed_at"),
         "ix_billing_state_observations_account_kind_time": (
             "external_billing_account_id",

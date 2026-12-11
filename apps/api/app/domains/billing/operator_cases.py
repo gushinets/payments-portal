@@ -5,7 +5,12 @@ from sqlalchemy.orm import Session
 
 from app.domains.billing.operator_contracts import ResolutionRequest
 from app.domains.catalog.commercial_offer import canonical_document, commercial_digest
-from app.domains.purchases.contracts import ONE_TIME_PAYMENT_REVIEW, Purchase, PurchaseRefused
+from app.domains.purchases.contracts import (
+    ONE_TIME_CLOSED_AGREEMENT_REVIEW,
+    ONE_TIME_PAYMENT_REVIEW,
+    Purchase,
+    PurchaseRefused,
+)
 from app.infrastructure.queries import billing_operator as queries
 from app.models import (
     ExternalCreateOperation,
@@ -143,7 +148,7 @@ def validate_case(
     if request.resolution == "release-closed-agreement":
         deadline_reason = unknown_outcome_reason(Kind.SUBSCRIPTION)
         checkout_review_reasons = {ONE_TIME_PAYMENT_REVIEW, "accepted_terms_changed_after_preparation"}
-        if case.reason_code not in checkout_review_reasons | {deadline_reason}:
+        if case.reason_code not in checkout_review_reasons | {deadline_reason, ONE_TIME_CLOSED_AGREEMENT_REVIEW}:
             raise PurchaseRefused("billing_review_resolution_unsupported", 409)
         related = [other for other in cases if other.review_case_id != case.review_case_id]
         if related and not (
@@ -186,7 +191,9 @@ def validate_case(
                 or (evidence["operation_state_at_conflict"] == State.PENDING and target.deadline is not None)
             ):
                 raise PurchaseRefused("purchase_history_unproven", 409)
-        elif not original_possible_send(case, related, purchase):
+        elif case.reason_code == ONE_TIME_CLOSED_AGREEMENT_REVIEW or not original_possible_send(
+            case, related, purchase
+        ):
             raise PurchaseRefused("purchase_history_unproven", 409)
         return case, related
     supported = (

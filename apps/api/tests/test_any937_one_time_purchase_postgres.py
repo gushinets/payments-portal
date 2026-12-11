@@ -40,7 +40,7 @@ from app.domains.billing.paid_read import (
     read_paid_access,
 )
 from app.domains.billing.contracts import BillingRefused
-from app.domains.billing.reconciliation_contracts import CommercialProof, SubscriptionProof
+from app.domains.billing.reconciliation_contracts import CommercialProof, SubscriptionLifecycleReason, SubscriptionProof
 from app.domains.billing.operator_diagnostics import inspect_evidence
 from app.domains.billing.operator_contracts import ResolutionRequest
 from app.domains.billing.paid_usage import UsageClassification, select_paid_usage
@@ -50,7 +50,9 @@ from app.domains.catalog.technical_offer import TechnicalQuantityMode
 from app.domains.purchases import service
 from app.domains.purchases import financial
 from app.domains.purchases.contracts import FinancialOperation, Purchase, PurchaseRefused
+from app.domains.purchases.one_time_assignment import claim_assignment, record_assignment_not_sent
 from app.jobs.billing import BillingWorker
+from app.infrastructure.queries import billing_reconciliation as reconciliation_queries
 from app.infrastructure.queries.backend_policies import install_policy
 from app.infrastructure.preflight import PreflightBudget, PreflightDeadlineExceeded
 from app.integrations.lbx import reconciliation as lbx_reconciliation
@@ -318,12 +320,20 @@ class SharedCheckout:
         "price_before_create",
         "price_before_widget",
         "payment_during_widget_reopen",
+        "refund_at_widget_reopen",
+        "missing_catalog_link",
         "unsellable_before_widget",
         "disabled_metric",
         "short",
         "foreign_currency_payment",
         "returned",
         "closed_returned",
+        "closed_unfunded",
+        "closed_unfunded_during_recovery",
+        "refund_during_create_admission",
+        "replacement_before_assignment",
+        "replacement_before_binding",
+        "replacement_refund_before_binding",
         "refund_before_assignment",
         "refund_during_assignment_admission",
         "refund_during_final_funding_read",
@@ -542,9 +552,35 @@ async def test_one_time_provisioning_recovers_or_parks(
             )
             assert retried.one_time_payment_ready and transport.creates("/agreements") == 1
             return
+        closed_during_recovery = scenario == "closed_unfunded_during_recovery"
+        closed_unfunded = scenario == "closed_unfunded" or closed_during_recovery
+        if closed_during_recovery:
+
+            def lose_agreement_receipt(request: httpx.Request) -> httpx.Response:
+                response = transport.respond(request)
+                if request.method == "POST" and request.url.path.endswith("/agreements"):
+                    return transport.response({}, status=500)
+                return response
+
+            with monkeypatch.context() as lost:
+                lost.setattr(lbx, "handler", lose_agreement_receipt)
+                uncertain = await purchases.advance_purchase(
+                    sources, config, factory=factory, token=TOKEN, purchase_id=purchase.id
+                )
+            agreement = next(op for op in uncertain.operations if op.kind == ExternalCreateOperationKind.AGREEMENT)
+            assert transport.creates("/agreements") == 1 and agreement.bound_id is None
+            closed = DAY + timedelta(days=1)
+            monkeypatch.setattr(
+                "app.integrations.lbx.current_offer.utc_now", lambda: datetime.combine(closed, time(13), UTC)
+            )
+            transport.agreements[0]["close_date"] = closed.isoformat()
+            transport.funding = "empty"
         purchase = await purchases.advance_purchase(
             sources, config, factory=factory, token=TOKEN, purchase_id=purchase.id
         )
+        if closed_during_recovery:
+            agreement = next(op for op in purchase.operations if op.kind == ExternalCreateOperationKind.AGREEMENT)
+            assert agreement.agreement_closed and not purchase.one_time_payment_ready
         if scenario == "retained_account":
             assert purchase.account_id == config.lbx_legacy_credential_scope != config.lbx_external_billing_account_id
 
@@ -590,10 +626,12 @@ async def test_one_time_provisioning_recovers_or_parks(
                     sources, config, factory=factory, request=request, principal="os-euid:29001"
                 )
 
-            if scenario != "closed_returned":
+            if scenario != "closed_returned" and not closed_unfunded:
                 with pytest.raises(BillingRefused, match="billing_review_proof_incomplete"):
                     await resolve()
                 transport.agreements[0]["close_date"] = DAY.isoformat()
+            if closed_unfunded:
+                transport.funding = "pending"
             if transport.funding != "returned":
                 with pytest.raises(BillingRefused, match="billing_review_proof_incomplete"):
                     await resolve()
@@ -702,7 +740,8 @@ async def test_one_time_provisioning_recovers_or_parks(
             if scenario == "price_before_widget":
                 await release_confirmed(saved, expected_price=Decimal(price))
             return
-        await bootstrap_account(sources, config, factory=factory, token=TOKEN, purchase_id=purchase.id)
+        if not closed_during_recovery:
+            await bootstrap_account(sources, config, factory=factory, token=TOKEN, purchase_id=purchase.id)
         if scenario == "payment_during_widget_reopen":
             respond = transport.respond
 
@@ -717,6 +756,18 @@ async def test_one_time_provisioning_recovers_or_parks(
                     await bootstrap_account(sources, config, factory=factory, token=TOKEN, purchase_id=purchase.id)
             assert transport.funding == "credited"
             assert transport.creates("/subscriptions") == transport.assignment_count == 0
+            return
+        if scenario == "missing_catalog_link":
+            with monkeypatch.context() as incomplete:
+                incomplete.setitem(
+                    transport.offer.bodies,
+                    "services",
+                    transport.offer.bodies["services"].replace(b'"catalog_service_id":1201,', b""),
+                )
+                with pytest.raises(BillingRefused, match="purchase_offer_unavailable"):
+                    await bootstrap_account(sources, config, factory=factory, token=TOKEN, purchase_id=purchase.id)
+            assert service.read_purchase(factory, purchase.user_id, purchase.id).one_time_payment_ready
+            await bootstrap_account(sources, config, factory=factory, token=TOKEN, purchase_id=purchase.id)
             return
         transport.funding = "credited"
         op = next(op for op in purchase.operations if op.kind == ExternalCreateOperationKind.SUBSCRIPTION)
@@ -856,6 +907,87 @@ async def test_one_time_provisioning_recovers_or_parks(
                 await tick()
                 assert service.read_purchase(factory, purchase.user_id, purchase.id).state == "linked"
                 assert transport.creates("/subscriptions") == transport.assignment_count == 1
+                return
+            if scenario == "refund_at_widget_reopen":
+                transport.funding = "returned"
+                with pytest.raises(BillingRefused, match="purchase_pending"):
+                    await bootstrap_account(sources, config, factory=factory, token=TOKEN, purchase_id=purchase.id)
+                transport.funding = "credited"  # The worker reads the old credit.
+                await tick()
+                assert transport.creates("/subscriptions") == 0
+                reviewed = service.read_purchase(factory, purchase.user_id, purchase.id)
+                assert reviewed.reason == "one_time_payment_review"
+                transport.funding = "returned"
+                await release_confirmed(reviewed)
+                return
+            if scenario == "closed_unfunded":
+                closed = DAY + timedelta(days=1)
+                monkeypatch.setattr(
+                    "app.integrations.lbx.current_offer.utc_now", lambda: datetime.combine(closed, time(13), UTC)
+                )
+                transport.agreements[0]["close_date"] = closed.isoformat()
+            if closed_unfunded:
+                transport.funding = "empty"
+                with factory() as db:
+                    assert db.get(BillingWorkItem, op.id) is not None
+                await tick()
+                reviewed = service.read_purchase(factory, purchase.user_id, purchase.id)
+                assert reviewed.held and reviewed.state == "manual_review"
+                assert transport.creates("/subscriptions") == 0
+                await release_confirmed(reviewed)
+                return
+            if scenario == "refund_during_create_admission":
+                collect = purchase_inventory.collect_inventory
+                respond = transport.respond
+
+                async def return_during_inventory(*args: Any, **kwargs: Any) -> Any:
+                    result = await collect(*args, **kwargs)
+                    transport.funding = "returned"
+                    return result
+
+                def reject_unfunded_create(request: httpx.Request) -> httpx.Response:
+                    if request.method == "POST" and request.url.path.endswith("/subscriptions"):
+                        transport.requests.append(request)
+                        return transport.response({}, status=500)
+                    return respond(request)
+
+                with monkeypatch.context() as racing:
+                    racing.setattr(purchase_inventory, "collect_inventory", return_during_inventory)
+                    racing.setattr(lbx, "handler", reject_unfunded_create)
+                    await tick()
+                assert transport.creates("/subscriptions") == 0
+                reviewed = service.read_purchase(factory, purchase.user_id, purchase.id)
+                assert reviewed.reason == "one_time_payment_review"
+                await release_confirmed(reviewed)
+                return
+            if scenario in {
+                "replacement_before_assignment",
+                "replacement_before_binding",
+                "replacement_refund_before_binding",
+            }:
+                await tick()
+                before_assignment = scenario == "replacement_before_assignment"
+                if not before_assignment:
+                    await tick()
+                transport.payment_id += 1
+                if scenario == "replacement_refund_before_binding":
+                    transport.funding = "reversed"
+                await tick()
+                assert transport.creates("/subscriptions") == 1
+                assert transport.assignment_count == (0 if before_assignment else 1)
+                reviewed = service.read_purchase(factory, purchase.user_id, purchase.id)
+                assert reviewed.held and reviewed.state == "manual_review"
+                with factory() as db:
+                    assert db.scalar(select(ExternalSubscription)) is None
+                    assert db.scalar(select(PurchasedAllowance)) is None
+                    assert (
+                        db.scalar(
+                            select(BillingStateObservation).where(
+                                BillingStateObservation.evidence_schema_version == "original-one-time-refund:v1"
+                            )
+                        )
+                        is None
+                    )
                 return
             if scenario in {"short", "returned", "closed_returned"}:
                 transport.funding = "returned" if scenario == "closed_returned" else scenario
@@ -1351,7 +1483,7 @@ async def test_one_time_provisioning_recovers_or_parks(
                 async def cancel_after_claim(lane, function, *args, **kwargs):
                     nonlocal old_claim, takeover
                     result = await delegate(lane, function, *args, **kwargs)
-                    if function is one_time_purchase._claim_assignment:
+                    if function is claim_assignment:
                         assert result
                         if scenario == "cancel_expired_lease":
                             old_claim = args[1]
@@ -1439,7 +1571,7 @@ async def test_one_time_provisioning_recovers_or_parks(
                 await tick()
                 assert transport.creates("/subscriptions") == transport.assignment_count == 1
                 if scenario == "cancel_expired_lease":
-                    one_time_purchase._record_assignment_not_sent(factory, old_claim, cancelled_before_dispatch=True)
+                    record_assignment_not_sent(factory, old_claim, cancelled_before_dispatch=True)
                     with factory() as db:
                         reservation = db.get(BillingWorkItem, op.id).payload_document
                         assert "assignment" in reservation and reservation["assignment_owner"] != old_claim.owner
@@ -1522,6 +1654,10 @@ async def test_one_time_provisioning_recovers_or_parks(
     "scenario",
     [
         "linked_refund",
+        "linked_refund_then_incomplete",
+        "linked_refund_then_fresh_block",
+        "linked_refund_then_ended_administrative_block",
+        "linked_refund_then_ordinary_end",
         "agreement_link_changes_during_readback",
         "invalid_ended_agreement_date",
         "invalid_ended_subscription_date",
@@ -1947,6 +2083,85 @@ async def test_widget_purchase_recovers_once_and_refund_survives_stale_read(
         assert snapshot.refresh_after < snapshot.expires_at
         unrelated_snapshot = read_access_snapshot(factory, config, purchase.user_id, unrelated)
         assert not unrelated_snapshot.document.allowances and not unrelated_snapshot.document.grants
+
+        post_refund_states = {
+            "linked_refund_then_fresh_block": (2, 1, SubscriptionLifecycleReason.FINANCIAL_BLOCK),
+            "linked_refund_then_ended_administrative_block": (3, 3, SubscriptionLifecycleReason.ADMINISTRATIVE_BLOCK),
+            "linked_refund_then_ordinary_end": (3, 0, None),
+        }
+        if scenario == "linked_refund_then_incomplete" or scenario in post_refund_states:
+            subscription_id = service.linked_subscription_id(factory, purchase)
+            transport.funding = "reversed"
+            await reconcile_subscription(
+                sources.require_lbx(), sources.billing, config, factory=factory, subscription_id=subscription_id
+            )
+            refunded = read_paid_access(factory, config, TOKEN)
+            assert refunded.products[0].status == ProductPaidStatus.ABSENT
+            assert refunded.products[0].observed_at is not None
+            respond = transport.respond
+            if scenario in post_refund_states:
+                database_now = reconciliation_queries.database_now
+
+                def later(db: Session) -> datetime:
+                    return database_now(db) + timedelta(hours=7)
+
+                def unavailable_charges(request: httpx.Request) -> httpx.Response:
+                    if request.method == "GET" and request.url.path.endswith("/charges"):
+                        return transport.response({}, status=503)
+                    return respond(request)
+
+                monkeypatch.setattr(reconciliation_queries, "database_now", later)
+                monkeypatch.setattr("app.domains.billing.paid_read.database_now", later)
+                monkeypatch.setattr(transport, "respond", unavailable_charges)
+                state, blocking, block_reason = post_refund_states[scenario]
+                point = transport.subscriptions[0]
+                point.update(state=state, current_blocking=blocking)
+                if state == 3:
+                    point["subscription_end_date"] = "2026-12-04 09:00:00"
+                result = await reconcile_subscription(
+                    sources.require_lbx(), sources.billing, config, factory=factory, subscription_id=subscription_id
+                )
+                paid = read_paid_access(factory, config, TOKEN)
+                assert not paid.document.grants and not paid.document.allowances
+                snapshot = read_access_snapshot(factory, config, purchase.user_id, owner)
+                assert not snapshot.document.grants and not snapshot.document.allowances
+                if state == 3:
+                    assert SubscriptionLifecycleReason.ENDED in result.proof.reasons
+                if block_reason is None:
+                    assert paid.products[0].status == ProductPaidStatus.UNAVAILABLE
+                else:
+                    assert paid.products[0].status == ProductPaidStatus.ABSENT
+                    assert paid.products[0].observed_at == result.proof.read_finished_at
+                    assert block_reason in result.proof.reasons
+                return
+
+            def unavailable_customer(request: httpx.Request) -> httpx.Response:
+                if request.method == "GET" and "/users/" in request.url.path:
+                    return transport.response({}, status=503)
+                return respond(request)
+
+            monkeypatch.setattr(transport, "respond", unavailable_customer)
+            for _ in range(2):
+                await reconcile_subscription(
+                    sources.require_lbx(), sources.billing, config, factory=factory, subscription_id=subscription_id
+                )
+                paid = read_paid_access(factory, config, TOKEN)
+                assert paid.products[0] == refunded.products[0]
+                assert not paid.document.grants and not paid.document.allowances
+            monkeypatch.setattr(transport, "respond", respond)
+            transport.funding = "settled"  # A stale posted response still gives a complete identity read.
+            await reconcile_subscription(
+                sources.require_lbx(), sources.billing, config, factory=factory, subscription_id=subscription_id
+            )
+            assert read_paid_access(factory, config, TOKEN).products[0] == refunded.products[0]
+            monkeypatch.setattr(
+                "app.domains.billing.paid_read.database_now",
+                lambda _: refunded.products[0].observed_at + timedelta(hours=6, seconds=1),
+            )
+            paid = read_paid_access(factory, config, TOKEN)
+            assert paid.products[0].status == ProductPaidStatus.UNAVAILABLE
+            assert not paid.document.grants and not paid.document.allowances
+            return
 
         if scenario == "agreement_link_changes_during_readback":
             return

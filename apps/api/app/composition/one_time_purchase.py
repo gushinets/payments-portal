@@ -18,9 +18,6 @@ from app.composition.sources import SourceResources
 from app.core.settings import Settings
 from app.domains.billing import work
 from app.domains.billing.background_recovery import pause_recovery_work
-from app.domains.billing.contracts import CustomerOpen
-from app.domains.billing.customer_reviews import customer_admission_reviews
-from app.domains.billing.customers import lock_customer
 from app.domains.billing.operator_cases import original_possible_send, unknown_outcome_reason
 from app.domains.billing.paid_access import reduce_paid_access
 from app.domains.billing.work_contracts import WorkAttemptOutcome, WorkClaim
@@ -28,26 +25,27 @@ from app.domains.catalog.product_link import ProductLinkRequest
 from app.domains.catalog.publication import SessionFactory
 from app.domains.purchases import financial, service
 from app.domains.purchases.contracts import (
+    ONE_TIME_CLOSED_AGREEMENT_REVIEW,
     ONE_TIME_PAYMENT_REVIEW,
     ONE_TIME_WORK_SCHEMA,
     RECOVERY_WINDOW,
     CheckoutPayment,
     FinancialOperation,
+    OneTimeFundingMismatch,
     Purchase,
     PurchaseRefused,
 )
 from app.domains.purchases.inventory import validate_inventory
 from app.domains.purchases.inventory_contracts import InventoryResult
+from app.domains.purchases.one_time_assignment import claim_assignment, record_assignment_not_sent
 from app.domains.purchases.preparation import (
     one_time_deadline_review,
     one_time_discovery_expired,
-    remember_subscription_candidate,
     require_one_time_claim,
-    saved_financial_request,
 )
 from app.infrastructure.preflight import PreflightBudget
-from app.infrastructure.queries import billing_work as work_queries, purchases as purchase_queries
-from app.infrastructure.queries.billing_customers import customer_operation, open_customer_reviews
+from app.infrastructure.queries import purchases as purchase_queries
+from app.infrastructure.queries.billing_customers import open_customer_reviews
 from app.infrastructure.queries.billing_reconciliation import database_now
 from app.integrations.lbx.current_offer import current_billing_date
 from app.integrations.lbx.errors import (
@@ -63,12 +61,11 @@ from app.integrations.lbx.financial import (
 )
 from app.integrations.lbx.one_time import NewAssignment, provider_payment_day
 from app.models import (
-    ExternalBillingCustomerBindingState as Binding,
     ExternalCreateOperation,
     ExternalCreateOperationKind as Kind,
     ExternalCreateOperationState as State,
 )
-from app.models import BillingWorkState, PurchaseIntent, PurchaseIntentState as IntentState
+from app.models import PurchaseIntent, PurchaseIntentState as IntentState
 
 
 @dataclass(frozen=True)
@@ -183,84 +180,6 @@ def _park_purchase(
     return WorkAttemptOutcome.PARKED if current else WorkAttemptOutcome.RETRY
 
 
-def _claim_assignment(
-    factory: SessionFactory,
-    claim: WorkClaim,
-    purchase: Purchase,
-    expected: FinancialOperation,
-    customer: CustomerOpen,
-    subscription_id: int,
-    instance: int,
-    today: date,
-) -> bool:
-    with factory() as db:
-        row = service._locked(db, purchase)
-        service._verify_original_consent(db, row, purchase.accepted)
-        operations = purchase_queries.operations(db, purchase.id, lock=True)
-        operation = next(op for op in operations if op.create_operation_id == expected.id)
-        owner = lock_customer(db, row.customer_id)
-        owner_op = customer_operation(db, owner.customer_id)
-        if (
-            owner.binding_state != Binding.BOUND
-            or owner.provider_customer_id != customer.provider_id
-            or owner_op is None
-            or owner_op.create_operation_id != customer.operation_id
-            or owner_op.send_fence != customer.fence
-            or owner_op.operation_state != State.BOUND
-        ):
-            raise PurchaseRefused("billing_identity_unproven", 409)
-        customer_admission_reviews(db, owner, owner_op)
-        job = work.verify_claim(db, claim)
-        if (
-            "assignment" in job.payload_document
-            or operation.send_fence != expected.fence
-            or operation.bound_external_object_id is not None
-        ):
-            return False
-        assignment = {"instance_id": instance, "started_on": today.isoformat()}
-        if row.state == IntentState.MANUAL_REVIEW and operation.operation_state == State.MANUAL_REVIEW:
-            case = one_time_deadline_review(
-                db, operation.create_operation_id, tuple(op.create_operation_id for op in operations)
-            )
-            if case is None:
-                return False
-            assignment["deadline_review_case_id"] = str(case)
-            job.active_recovery_deadline_at = database_now(db) + RECOVERY_WINDOW
-        elif row.state == IntentState.MANUAL_REVIEW or operation.operation_state not in {
-            State.POSSIBLE_SEND,
-            State.UNKNOWN,
-        }:
-            return False
-        if saved_financial_request(operation, purchase) != original_command(purchase, expected, customer):
-            raise PurchaseRefused("purchase_history_unproven", 409)
-        # After the general discovery deadline the worker can only continue
-        # recovery of this already identified original subscription.
-        if one_time_discovery_expired(db, operation):
-            raise PurchaseRefused("one_time_discovery_expired", 409)
-        remember_subscription_candidate(db, operation.create_operation_id, subscription_id)
-        job.payload_document = {"assignment": assignment, "assignment_owner": claim.owner}
-        db.commit()
-        return True
-
-
-def _record_assignment_not_sent(
-    factory: SessionFactory, claim: WorkClaim, *, cancelled_before_dispatch: bool = False
-) -> None:
-    with factory() as db:
-        job = work_queries.item(db, claim.id)
-        if job is None:
-            return
-        owns_lease = job.work_state == BillingWorkState.RUNNING and job.lease_owner == claim.owner
-        if job.payload_document.get("assignment_owner") == claim.owner:
-            # Proof of no dispatch belongs to this reservation even after lease turnover.
-            job.payload_document = {}
-            job.active_recovery_deadline_at = None
-        if cancelled_before_dispatch and owns_lease:
-            # Fence a reservation still running in the shielded DB thread.
-            work.finish(db, job, claim, due=database_now(db))
-        db.commit()
-
-
 def require_blank_subscription(point: Subscription, op: FinancialOperation, selected: ProductLinkRequest) -> None:
     if point.tariff_id != selected.tariff_id or point.period_id not in {None, selected.period_id}:
         raise LbxScopeMismatch()
@@ -337,14 +256,23 @@ async def _provision(
     selected = purchase.accepted.selection
 
     funded = False
+    closed = agreement_is_closed(agreement)
     if not target.assignment_attempted:
         ledger = await read_ledger(client, agreement, since, today, budget)
         if (before_subscription or not ledger.charges) and (payments := ledger.conflicting_payments(agreement, amount)):
             return await delegate(
                 _park_purchase, factory, purchase, op, claim, reason=ONE_TIME_PAYMENT_REVIEW, payments=payments
             )
+        if (
+            closed
+            and before_subscription
+            and agreement.close_date is not None
+            and since <= date.fromisoformat(agreement.close_date[:10]) <= today
+            and ledger.awaiting_widget(agreement, amount)
+        ):
+            return await delegate(_park_purchase, factory, purchase, op, claim, reason=ONE_TIME_CLOSED_AGREEMENT_REVIEW)
         funded = ledger.funded(agreement, amount, since, today)
-    if agreement_is_closed(agreement):
+    if closed:
         raise PurchaseRefused("purchase_not_prepared", 409)
     if before_subscription:
         if not funded:
@@ -392,6 +320,17 @@ async def _provision(
             )
         inventory.require_clear(purchase)
         await client.prepare_customer_create(budget=budget)
+        current_agreement, _ = await dedicated_agreement(client, purchase, customer, budget, require_open=False)
+        current_ledger = await read_ledger(client, current_agreement, since, today, budget)
+        if payments := current_ledger.conflicting_payments(current_agreement, amount):
+            return await delegate(
+                _park_purchase, factory, purchase, op, claim, reason=ONE_TIME_PAYMENT_REVIEW, payments=payments
+            )
+        if agreement_is_closed(current_agreement) or not current_ledger.funded(current_agreement, amount, since, today):
+            return await delegate(_finish, factory, claim, done=False)
+        checked_agreement, _ = await dedicated_agreement(client, purchase, customer, budget, require_open=False)
+        if checked_agreement != current_agreement:
+            return await delegate(_finish, factory, claim, done=False)
         op = await claim_before_financial_send(
             delegate(
                 financial.claim_financial,
@@ -402,7 +341,7 @@ async def _provision(
                 configuration=configuration,
                 one_time_claim=claim,
                 inventory=inventory,
-                funding=ledger.payments[0].evidence(),
+                funding=current_ledger.payments[0].evidence(),
             ),
             factory,
             purchase,
@@ -470,12 +409,27 @@ async def _provision(
     checked_agreement, _ = await dedicated_agreement(client, purchase, customer, budget, require_open=False)
     if checked_agreement != current_agreement:
         return await delegate(_finish, factory, claim, done=False)
+    funding = current_ledger.payments[0].evidence()
     try:
         reserved = await delegate(
-            _claim_assignment, factory, claim, purchase, op, customer, point.subscription_id, instance, today
+            claim_assignment,
+            factory,
+            claim,
+            purchase,
+            op,
+            customer,
+            point.subscription_id,
+            instance,
+            today,
+            funding,
+            original_command(purchase, op, customer),
+        )
+    except OneTimeFundingMismatch:
+        return await delegate(
+            _park_purchase, factory, purchase, op, claim, reason=ONE_TIME_PAYMENT_REVIEW, payments=(funding,)
         )
     except CancelledError:
-        await delegate(_record_assignment_not_sent, factory, claim, cancelled_before_dispatch=True)
+        await delegate(record_assignment_not_sent, factory, claim, cancelled_before_dispatch=True)
         raise
     if reserved:
         cancellation = CreateCancellation()
@@ -490,8 +444,8 @@ async def _provision(
             )
         except CancelledError:
             if cancellation.proven_not_sent:
-                await delegate(_record_assignment_not_sent, factory, claim, cancelled_before_dispatch=True)
+                await delegate(record_assignment_not_sent, factory, claim, cancelled_before_dispatch=True)
             raise
         except LbxCreateNotSent:
-            await delegate(_record_assignment_not_sent, factory, claim)
+            await delegate(record_assignment_not_sent, factory, claim)
     return await delegate(_finish, factory, claim, done=False)

@@ -27,7 +27,7 @@ from app.domains.billing.reconciliation_contracts import (
 from app.domains.billing.work_contracts import WorkClaim
 from app.domains.catalog.publication import SessionFactory
 from app.domains.purchases import financial, service
-from app.domains.purchases.contracts import Purchase, PurchaseInventoryIncomplete
+from app.domains.purchases.contracts import OneTimeFundingMismatch, Purchase, PurchaseInventoryIncomplete
 from app.domains.purchases.inventory import same_purchase
 from app.domains.purchases.inventory_contracts import InventoryCandidateProof, InventoryResult, InventoryStale
 from app.domains.purchases.preparation import preserve_original_refund
@@ -293,9 +293,19 @@ async def collect_inventory(
                             original = OriginalOperationProof(
                                 proof.read_started_at, proof.read_finished_at, digest(command), current, proof, None
                             )
-                            await delegate(
-                                preserve_original_refund, factory, owner, operation, candidate.subscription_id, original
-                            )
+                            try:
+                                await delegate(
+                                    preserve_original_refund,
+                                    factory,
+                                    owner,
+                                    operation,
+                                    candidate.subscription_id,
+                                    original,
+                                )
+                            except OneTimeFundingMismatch:
+                                conflicts.add(owner.id)
+                                complete = False
+                                continue
                     else:
                         proof = None
                     if proof is not None:

@@ -64,6 +64,7 @@ class SubscriptionLifecycleReason(StrEnum):
     FINANCIAL_BLOCK = "financial_block"
     ADMINISTRATIVE_BLOCK = "administrative_block"
     ENDED = "ended"
+    AGREEMENT_CLOSED = "agreement_closed"
 
 
 @dataclass(frozen=True)

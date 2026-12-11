@@ -178,6 +178,7 @@ Indexes and constraints:
 - `fk_billing_state_observations_subscription_scope`
 - `uq_billing_state_observations_id_scope`
 - `uq_billing_state_observations_id_subscription`
+- `ix_billing_observations_one_time_settlement`
 - `ix_billing_state_observations_account_kind_time`
 - `ix_billing_state_observations_basis`
 - `ix_billing_state_observations_completeness`

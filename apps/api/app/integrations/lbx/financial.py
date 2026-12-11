@@ -26,6 +26,7 @@ from app.models import (
 
 Id = Annotated[int, Field(strict=True, gt=0)]
 MAX_FINANCIAL_INVENTORY_ROWS = 100
+ADMINISTRATIVE_BLOCKING = 3
 EMPTY_CALENDAR = {None, "", "0000-00-00", "0000-00-00 00:00:00", "1970-01-01", "1970-01-01 00:00:00"}
 
 
@@ -203,10 +204,14 @@ def subscription_lifecycle(point: Subscription) -> tuple[Lifecycle, Financial, S
         (0, 0): (Lifecycle.INACTIVE, Financial.BLOCKED, SubscriptionLifecycleReason.INACTIVE),
         (2, 0): (Lifecycle.ACTIVE, Financial.ALLOWED, SubscriptionLifecycleReason.ACTIVE),
         (2, 1): (Lifecycle.ACTIVE, Financial.BLOCKED, SubscriptionLifecycleReason.FINANCIAL_BLOCK),
-        (2, 3): (Lifecycle.ACTIVE, Financial.BLOCKED, SubscriptionLifecycleReason.ADMINISTRATIVE_BLOCK),
+        (2, ADMINISTRATIVE_BLOCKING): (
+            Lifecycle.ACTIVE,
+            Financial.BLOCKED,
+            SubscriptionLifecycleReason.ADMINISTRATIVE_BLOCK,
+        ),
         (3, 0): (Lifecycle.ENDED, Financial.BLOCKED, SubscriptionLifecycleReason.ENDED),
         (3, 1): (Lifecycle.ENDED, Financial.BLOCKED, SubscriptionLifecycleReason.ENDED),
-        (3, 3): (Lifecycle.ENDED, Financial.BLOCKED, SubscriptionLifecycleReason.ENDED),
+        (3, ADMINISTRATIVE_BLOCKING): (Lifecycle.ENDED, Financial.BLOCKED, SubscriptionLifecycleReason.ENDED),
     }
     result = states.get((point.state, point.current_blocking))
     if result is None:

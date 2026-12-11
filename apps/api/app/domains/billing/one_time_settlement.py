@@ -27,6 +27,7 @@ from app.models import ExternalSubscriptionFinancialAccessStatus as Financial
 
 _SETTLEMENT = TypeAdapter(OneTimeSettlement)
 ORIGINAL_REFUND_SCHEMA = "original-one-time-refund:v1"
+ONE_TIME_REFUND_RETAINED = "one_time_refund_retained"
 
 
 def _decode_settlement(document: object) -> OneTimeSettlement:
@@ -124,12 +125,15 @@ def retain_one_time_settlement(
     if prior is not None:
         original = _decode_settlement(prior)
         if original.reversed:
+            reasons = proof.reasons
+            if confirmed_refund(proof) != original:
+                reasons += (ONE_TIME_REFUND_RETAINED,)
             return replace(
                 proof,
                 lifecycle=proof.lifecycle or current.lifecycle_status,
                 financial=Financial.BLOCKED,
                 one_time_settlement=original,
-                reasons=proof.reasons + ("one_time_refund_retained",),
+                reasons=reasons,
             )
         if incoming is not None and replace(incoming, reversed=False) != original:
             return replace(

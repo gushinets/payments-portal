@@ -4,6 +4,7 @@ from dataclasses import asdict, replace
 from datetime import datetime
 from uuid import UUID, uuid4
 
+from pydantic import ValidationError
 from sqlalchemy.orm import Session
 
 from app.domains.billing.customer_reviews import customer_admission_reviews
@@ -19,8 +20,10 @@ from app.domains.identity.services.auth import as_utc
 from app.domains.purchases.contracts import (
     ONE_TIME_WORK_SCHEMA,
     RECOVERY_WINDOW,
+    CheckoutPayment,
     FinancialOperation,
     FinancialRequestDocument,
+    OneTimeFundingMismatch,
     PreparedSubscriptionObservation,
     Purchase,
     PurchaseRefused,
@@ -76,6 +79,14 @@ def saved_financial_request(
     return hint["request"]
 
 
+def saved_one_time_funding(operation: ExternalCreateOperation) -> CheckoutPayment:
+    hint = operation.recovery_hint_document
+    try:
+        return CheckoutPayment.model_validate(hint.get("funding") if isinstance(hint, dict) else None)
+    except ValidationError:
+        raise PurchaseRefused("purchase_history_unproven", 409) from None
+
+
 def verify_binding_proof(
     db: Session,
     row: PurchaseIntent,
@@ -107,6 +118,9 @@ def verify_binding_proof(
     ):
         raise PurchaseRefused("billing_identity_unproven", 409)
     customer_admission_reviews(db, customer, customer_create)
+    settlement = proof.subscription.one_time_settlement if proof.subscription is not None else None
+    if settlement is not None and saved_one_time_funding(op).payment_id != settlement.payment_id:
+        raise OneTimeFundingMismatch()
     return now
 
 
@@ -337,11 +351,8 @@ def record_first_binding(
     proof: OriginalOperationProof,
 ) -> ExternalSubscription | None:
     sub = None
-    if (
-        op.operation_kind == Kind.AGREEMENT
-        and proof.agreement_close_date is None
-        and accepted(row).offer.one_time_amount is not None
-    ):
+    if op.operation_kind == Kind.AGREEMENT and accepted(row).offer.one_time_amount is not None:
+        # A recovered closed agreement still needs the worker's ledger check for release.
         subscription_op = next(item for item in operations if item.operation_kind == Kind.SUBSCRIPTION)
         db.add(
             BillingWorkItem(
@@ -385,6 +396,9 @@ def record_first_binding(
             raise PurchaseRefused("purchase_history_unproven", 409)
         if accepted(row).offer.one_time_amount is not None:
             original = retain_original_refund(db, row.purchase_intent_id, str(provider_id), original)
+            settlement = original.one_time_settlement
+            if settlement is not None and settlement.payment_id != saved_one_time_funding(op).payment_id:
+                raise OneTimeFundingMismatch()
             proof = replace(proof, subscription=original)
         sub = ExternalSubscription(
             subscription_id=uuid4(),

@@ -145,6 +145,16 @@ class BillingStateObservation(Base):
             "observed_at",
         ),
         Index(
+            "ix_billing_observations_one_time_settlement",
+            "subscription_id",
+            text(
+                "(CAST((evidence_document -> 'one_time_settlement') ->> 'reversed' AS VARCHAR) = 'true') "
+                "DESC NULLS LAST"
+            ),
+            "observed_at",
+            postgresql_where=text("CAST(evidence_document ->> 'one_time_settlement' AS VARCHAR) IS NOT NULL"),
+        ).ddl_if(dialect="postgresql"),
+        Index(
             "ix_billing_state_observations_purchase_time",
             "purchase_intent_id",
             "observed_at",
