@@ -3,7 +3,7 @@
 from uuid import UUID
 
 from sqlalchemy import or_, select, union
-from sqlalchemy.orm import Session
+from sqlalchemy.orm import Session, aliased
 
 from app.models import (
     BillingProductAccessScope,
@@ -62,12 +62,23 @@ def sources(
     db: Session, user_id: UUID, products: list[str]
 ) -> list[
     tuple[
-        PurchaseIntent, ExternalSubscription | None, BillingStateObservation | None, ExternalBillingCustomerBindingState
+        PurchaseIntent,
+        ExternalSubscription | None,
+        BillingStateObservation | None,
+        ExternalBillingCustomerBindingState,
+        BillingStateObservation | None,
     ]
 ]:
+    access_basis = aliased(BillingStateObservation)
     return list(
         db.execute(
-            select(PurchaseIntent, ExternalSubscription, BillingStateObservation, ExternalBillingCustomer.binding_state)
+            select(
+                PurchaseIntent,
+                ExternalSubscription,
+                BillingStateObservation,
+                ExternalBillingCustomer.binding_state,
+                access_basis,
+            )
             .join(
                 BillingPurchaseScopeHold,
                 BillingPurchaseScopeHold.purchase_intent_id == PurchaseIntent.purchase_intent_id,
@@ -79,6 +90,16 @@ def sources(
             .outerjoin(
                 BillingStateObservation,
                 BillingStateObservation.observation_id == ExternalSubscription.latest_observation_id,
+            )
+            .outerjoin(
+                BillingProductAccessScope,
+                (BillingProductAccessScope.user_id == PurchaseIntent.user_id)
+                & (BillingProductAccessScope.product_id == PurchaseIntent.product_id),
+            )
+            .outerjoin(
+                access_basis,
+                (access_basis.observation_id == BillingProductAccessScope.access_basis_observation_id)
+                & (access_basis.subscription_id == ExternalSubscription.subscription_id),
             )
             .where(PurchaseIntent.user_id == user_id, PurchaseIntent.product_id.in_(products))
         ).tuples()

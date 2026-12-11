@@ -26,7 +26,7 @@ from app.models import (
 from app.models import ExternalSubscriptionFinancialAccessStatus as Financial
 
 _SETTLEMENT = TypeAdapter(OneTimeSettlement)
-_ORIGINAL_REFUND_SCHEMA = "original-one-time-refund:v1"
+ORIGINAL_REFUND_SCHEMA = "original-one-time-refund:v1"
 
 
 def _decode_settlement(document: object) -> OneTimeSettlement:
@@ -50,7 +50,7 @@ def confirmed_refund(proof: SubscriptionProof | None) -> OneTimeSettlement | Non
 def retain_original_refund(
     db: Session, purchase_id: UUID, provider_subscription_id: str, proof: SubscriptionProof
 ) -> SubscriptionProof:
-    saved = original_refund(db, purchase_id, schema=_ORIGINAL_REFUND_SCHEMA)
+    saved = original_refund(db, purchase_id, schema=ORIGINAL_REFUND_SCHEMA)
     if saved is None:
         return proof
     subscription_id, document = saved
@@ -71,7 +71,7 @@ def record_original_refund(
 ) -> None:
     """Caller already checked the original operation and holds the user lock."""
     if subscription is None:
-        saved = original_refund(db, purchase.id, schema=_ORIGINAL_REFUND_SCHEMA)
+        saved = original_refund(db, purchase.id, schema=ORIGINAL_REFUND_SCHEMA)
         if saved is not None:
             if saved[0] != provider_subscription_id or _decode_settlement(saved[1]) != refund:
                 raise BillingRefused("one_time_settlement_history_unproven", 409)
@@ -95,7 +95,7 @@ def record_original_refund(
         purchase_intent_id=purchase.id if subscription is None else None,
         subscription_id=subscription.subscription_id if subscription is not None else None,
         observed_at=proof.read_finished_at,
-        evidence_schema_version=_ORIGINAL_REFUND_SCHEMA,
+        evidence_schema_version=ORIGINAL_REFUND_SCHEMA,
         evidence_document={
             "provider_subscription_id": provider_subscription_id,
             "one_time_settlement": asdict(refund),

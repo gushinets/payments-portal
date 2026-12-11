@@ -1835,6 +1835,11 @@ async def test_widget_purchase_recovers_once_and_refund_survives_stale_read(
                 assert observed.evidence_document["one_time_settlement"]["reversed"] is True
                 if scenario == "concurrent_first_binding_refund":
                     assert observed.subscription_id == service.linked_subscription_id(factory, purchase)
+                    paid = read_paid_access(factory, config, TOKEN)
+                    assert paid.products[0].status == ProductPaidStatus.ABSENT
+                    assert paid.products[0].observed_at == observed.observed_at
+                    assert paid.products[0].activation_check is None
+                    assert not paid.document.grants and not paid.document.allowances
                 else:
                     assert observed.purchase_intent_id == purchase.id
             transport.funding = "settled"  # Original posted ledger delivered after the full refund.
