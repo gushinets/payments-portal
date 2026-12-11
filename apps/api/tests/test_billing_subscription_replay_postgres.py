@@ -261,6 +261,74 @@ async def test_ended_original_blocks_replay_after_tariff_failure_and_list_omissi
     assert transport.creates("/subscriptions") == 1
 
 
+@pytest.mark.parametrize("failed_get", ["/agreements/1456", "/tariffs/701"], ids=["agreement", "tariff"])
+async def test_agreement_conflict_blocks_replay_after_followup_failure_and_empty_lists(
+    migrated_database: Engine,
+    postgres_session_factory: sessionmaker[Session],
+    monkeypatch: pytest.MonkeyPatch,
+    failed_get: str,
+) -> None:
+    monkeypatch.setattr(current_offer, "utc_now", lambda: datetime(2026, 10, 27, 12, tzinfo=UTC))
+    factory, configuration = postgres_session_factory, step1_settings()
+    transport = setup_purchase(factory)
+    point_seen = False
+    followup_gets: list[str] = []
+
+    def respond(request: httpx.Request) -> httpx.Response:
+        nonlocal point_seen
+        path = request.url.path.removeprefix("/api/rest/v1")
+        if request.method == "POST" and path == "/subscriptions":
+            response = transport.respond(request)
+            if transport.creates("/subscriptions") == 1:
+                raise httpx.ReadTimeout("synthetic lost original reply", request=request)
+            return response
+        if path == "/subscriptions/567":
+            # Both preceding LISTs still matched the original agreement.
+            point_seen = True
+            transport.subscriptions[0]["agreement_id"] = 1456
+        if point_seen and "/subscriptions" not in transport.hide and path in {"/agreements/1456", "/tariffs/701"}:
+            followup_gets.append(path)
+            if path == failed_get:
+                return transport.response(None, status=403)
+        return transport.respond(request)
+
+    async with source_resources(
+        configuration,
+        kernel_transport=httpx.MockTransport(transport.kernel),
+        lbx_transport=httpx.MockTransport(respond),
+    ) as sources:
+        purchase = await accept(sources, factory)
+        pending = await advance_purchase(sources, configuration, factory=factory, token=TOKEN, purchase_id=purchase.id)
+    operation = next(op for op in pending.operations if op.kind == Kind.SUBSCRIPTION)
+    assert pending.held and operation.can_replay_subscription and operation.candidate_id is None
+    transport.agreements.append(
+        {**transport.agreements[0], "agreement_id": 1456, "agreement_number": "other-agreement"}
+    )
+
+    async def run_worker() -> None:
+        attempt_count = prioritize_recovery(factory, operation.id)
+        async with source_resources(configuration, lbx_transport=httpx.MockTransport(respond)) as sources:
+            worker = BillingWorker(configuration, factory, sources.require_lbx())
+            try:
+                assert await worker.tick(WorkLane.URGENT)
+            finally:
+                await worker.aclose()
+        assert job(factory, recovery.RECOVERY, operation.id).attempt_count == attempt_count + 1
+
+    await run_worker()
+    assert point_seen and transport.creates("/subscriptions") == 1
+    after_point = service.read_purchase(factory, purchase.user_id, purchase.id)
+
+    transport.hide.add("/subscriptions")
+    await run_worker()
+    assert transport.creates("/subscriptions") == 1
+    settled = service.read_purchase(factory, purchase.user_id, purchase.id)
+    assert after_point.held and settled.held
+    assert after_point.state == settled.state == PurchaseIntentState.MANUAL_REVIEW
+    assert after_point.reason == settled.reason == "purchase_binding_conflict"
+    assert followup_gets == ["/agreements/1456"]
+
+
 @pytest.mark.parametrize(
     "blocker",
     [

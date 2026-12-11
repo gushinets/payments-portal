@@ -49,7 +49,7 @@ from app.domains.purchases.financial_points import (
     FinancialRecoverySubject,
     retain_original_point,
 )
-from app.infrastructure.preflight import PreflightBudget
+from app.infrastructure.preflight import PreflightBudget, PreflightSaturated
 from app.integrations.lbx.errors import LbxCreateNotSent, LbxError, LbxScopeMismatch, LbxResponseInvalid
 from app.integrations.lbx.financial import (
     Subscription,
@@ -246,21 +246,27 @@ async def recover_one(
             start_late_read, factory, purchase.account_id, Kind.SUBSCRIPTION, str(provider_id), customer.customer_id
         )
         point = await timely_point(lambda: client.get_subscription(subscription_id=provider_id, budget=budget), budget)
-        if point.subscription_id == provider_id and str(point.agreement_id) != agreement_op.bound_id:
-            await retain_late_subscription(
-                client,
-                factory,
-                customer,
-                point,
-                witness,
-                await delegate(read_source_time, factory),
-                budget=budget,
-                delegate=delegate,
-                source=FinancialRecoverySubject(purchase, operation, str(provider_id)),
-                work_claim=work_claim,
-                lookup_account_id=purchase.account_id,
-            )
-        return point
+        if str(point.agreement_id) == agreement_op.bound_id:
+            return point
+        if point.subscription_id == provider_id:
+            try:
+                await retain_late_subscription(
+                    client,
+                    factory,
+                    customer,
+                    point,
+                    witness,
+                    await delegate(read_source_time, factory),
+                    budget=budget,
+                    delegate=delegate,
+                    source=FinancialRecoverySubject(purchase, operation, str(provider_id)),
+                    work_claim=work_claim,
+                    lookup_account_id=purchase.account_id,
+                )
+            except (LbxError, PreflightSaturated) as error:
+                # The exact point already proves the conflict. The optional lookup only attributes late evidence.
+                raise LbxScopeMismatch() from error
+        raise LbxScopeMismatch()
 
     try:
         try:
