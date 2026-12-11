@@ -13,12 +13,12 @@ Delivery consists of updates to both integration guides and PR templates, this s
 - Last updated: 2026-12-11
 - Review date: 2026-12-11
 - Step 1: complete locally. Both documentation validators and their targeted tests passed. Portal's validator ran directly through the prepared Python environment because the installed npm version did not match the repository pin.
-- Next action: begin Step 2 after separately authorized candidate commits and verification of local Docker access.
-- Blocker: joint runtime acceptance needs access to a local Docker daemon and the pinned PostgreSQL image. The documentation step is independent of this prerequisite.
+- Step 2: complete. The full joint HTTP suite passed on 2026-12-11 with `3 passed in 363.26s`. All three `sources.json` files recorded the clean pair below. [HTTP verification evidence](https://github.com/gushinets/payments-portal/pull/210#verification-evidence)
+- Browser verification: the targeted Brief Decoder scenario passed on 2026-12-11 on `desktop-chromium` and `mobile-chromium` (`2 passed`). Both profiles verified that the result survived reload without a second execution and that the cabinet showed one additional use. [Browser scenario](../../../apps/web/e2e/joint/any766-paid-execution.spec.ts)
+- Tested pair for both runs: Portal `88e66d6a2a729329a824831362637bff6c25237e` and Kernel `47ef2be75d8580d8aacd6abdd286589da7ca3bac`.
+- Next action: review the linked PRs and apply the rerun rule below if further changes affect the scenario. [Portal PR #210](https://github.com/gushinets/payments-portal/pull/210) · [Kernel PR #322](https://github.com/gushinets/anytoolai-platform/pull/322)
 
-Portal starts on `ANY-967` at `ad44f0dbbf75e0b153e98d6b410ff400857670c3`. Kernel starts on `ANY-967` at `0f271c9f5810f6227e4750ff5e46a0ed6598e46d`. Both SHAs matched their respective local `origin/main` refs during planning. This file in Portal is the canonical plan for both branches. The Kernel PR links to it at the Portal candidate SHA.
-
-Both documentation validators passed during planning. Portal's integration-authority tests and Kernel's documentation-validator tests passed. Pytest collected the selected joint HTTP test. Kernel's `doctor` passed with a Docker warning, and the local Docker socket denied access in the planning session. The joint HTTP test has yet to run on the candidate pair.
+Planning started from Portal `ad44f0dbbf75e0b153e98d6b410ff400857670c3` and Kernel `0f271c9f5810f6227e4750ff5e46a0ed6598e46d`. Both SHAs matched their respective local `origin/main` refs during planning. This file in Portal is the canonical plan for both branches.
 
 ## Step 1 — Document the Verification Rule in Both Repositories
 
@@ -62,17 +62,7 @@ Use the following rules in both guides.
 **Entry conditions.** Step 1 documentation checks have passed. Both candidate commits exist after separately authorized Git actions, and their checkouts are clean. If the PRs already exist, verify that the checked-out SHAs are their current heads. Before PR publication, test the exact local commits selected as those heads and confirm the match at handoff. A run on the original `main` pair is a baseline and can be used to diagnose the environment.
 
 1. Record `git rev-parse HEAD` and check `git status --porcelain=v1 --untracked-files=all` in both repositories. Verify that the prepared Portal and Kernel Python environments can run the harness and that the authorized local Docker daemon has the exact PostgreSQL image pinned by both Compose configurations. The harness starts fresh test databases with `--pull never` and cleans its own test resources. If access, the image, or dependencies are unavailable, record the prerequisite and keep joint acceptance pending.
-2. From the Portal root, run the existing paid lifecycle test. A fresh private temporary directory binds the pytest result to the run's `sources.json`.
-
-   ```bash
-   any967_kernel_root="$(cd ../anytoolai-platform && pwd -P)" || exit 1
-   any967_run_root="$(mktemp -d /tmp/any967-joint.XXXXXX)" || exit 1
-   TMPDIR="$any967_run_root" ANY766_KERNEL_ROOT="$any967_kernel_root" \
-     ./.venv/bin/python -m pytest -q \
-     tools/joint_paid_runtime/tests/test_paid_runtime.py::test_real_joint_paid_execution_replay_lifecycle_and_retained_storage \
-     >"$any967_run_root/pytest.log" 2>&1
-   ```
-
+2. From the Portal root, use the [HTTP run evidence procedure](../../../tools/joint_paid_runtime/README.md#http-run-evidence). To run the paid lifecycle case on its own, select `tools/joint_paid_runtime/tests/test_paid_runtime.py::test_real_joint_paid_execution_replay_lifecycle_and_retained_storage`. Set `ANY766_KERNEL_ROOT` to the intended Kernel checkout if it is at a different path from the neighboring clone.
 3. Require the selected test to pass. It exercises delegated identity and purchased access, Kernel results, expected usage from `/api/paid-usage`, refusal of a new start after revocation, and replay of the accepted request. Compare both revisions in this invocation's `sources.json` with the intended candidate pair. Recheck both heads and worktree status. If the test fails, distinguish environment setup failure from a scenario assertion, examine only the local test evidence, and rerun after resolving an in-scope cause. Escalate an unrelated runtime defect before changing application code. [HTTP scenario](../../../tools/joint_paid_runtime/tests/test_paid_runtime.py#L183), [Source capture](../../../tools/joint_paid_runtime/runtime.py#L238)
 4. Prepare one sanitized result for Portal's **Verification evidence**. Include the date, both full tested SHAs, command or scenario, outcome, and the external substitutes used by the harness: loopback LBX recordings, an SMTP sink, deterministic AI fixtures, and the synthetic second backend. Keep raw logs, environment files, and fixture credentials in the private run directory. When PR publication is authorized, both `Peer impact` sections can link to that result. Keep the evidence on the tested pair if the candidates later receive documentation-only edits, and record why it still applies.
 
@@ -83,5 +73,5 @@ Use the following rules in both guides.
 ## Final Verification and Review
 
 - Walk both guides and templates through a two-PR change, a one-sided change with a pinned peer, a relevant rebase, and a documentation-only update. Confirm that both repositories explain the same rules and direct authors to the existing HTTP and browser entry points.
-- Check that the planned documentation diff is limited to the two guides, the two PR templates, and this Portal plan. Compare any later candidate changes against the tested SHAs before referencing earlier evidence. For this documentation change, record the browser run as `NOT_RUN`.
+- Review the documentation and joint test changes against the tested SHAs before referencing earlier evidence. The Brief Decoder browser test now submits the same canonical Kernel fixture as the HTTP test. Its targeted desktop and mobile result is recorded above.
 - Require a passing Step 2 result with two matching tested SHAs and one linkable evidence record before considering DEV-967 complete. Until then, report the specific blocking prerequisite or failing scenario. When PR publication is authorized, use the `ANY-967 - …` title format and `https://linear.app/paveldik/issue/ANY-967` in the `Linear issue` section required by both PR metadata validators.

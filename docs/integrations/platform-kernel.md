@@ -268,8 +268,10 @@ replay, and usage delivery or display. For an internal change, explain in
 - **Evidence.** In **Peer impact**, record both tested SHAs from
   `sources.json`, the scenario or command, the outcome, and a link to
   shareable evidence that names the test substitutes used for external
-  services. Keep raw logs and fixture credentials in the private run
-  directory. Both linked PRs can use the same evidence.
+  services. For HTTP, use a [private temporary directory per pytest invocation](../../tools/joint_paid_runtime/README.md#http-run-evidence)
+  to match the pytest result to its source manifests. Keep raw logs and
+  fixture credentials in the private run directory. Both linked PRs can use
+  the same evidence.
 
 
 ## ANY-766 Step 8 browser checkpoint — 2026-11-10
