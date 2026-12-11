@@ -425,6 +425,7 @@ async def test_cabinet_loads_payment_readiness_in_a_batch(
         "price_before_create",
         "price_before_widget",
         "payment_during_widget_reopen",
+        "payment_during_widget_client_user",
         "refund_at_widget_reopen",
         "missing_catalog_link",
         "unsellable_before_widget",
@@ -847,18 +848,23 @@ async def test_one_time_provisioning_recovers_or_parks(
             return
         if not closed_during_recovery:
             await bootstrap_account(sources, config, factory=factory, token=TOKEN, purchase_id=purchase.id)
-        if scenario == "payment_during_widget_reopen":
+        if scenario in {"payment_during_widget_reopen", "payment_during_widget_client_user"}:
             respond = transport.respond
+            payment_post_path = (
+                "/client/user" if scenario == "payment_during_widget_client_user" else "/payment_methods"
+            )
 
-            def post_payment_after_movements(request: httpx.Request) -> httpx.Response:
-                if request.url.path.endswith("/payment_methods"):
+            def post_payment_during_reopen(request: httpx.Request) -> httpx.Response:
+                response = respond(request)
+                if request.url.path.endswith(payment_post_path):
                     transport.funding = "credited"
-                return respond(request)
+                return response
 
             with monkeypatch.context() as racing:
-                racing.setattr(lbx, "handler", post_payment_after_movements)
-                with pytest.raises(BillingRefused, match="purchase_pending"):
+                racing.setattr(lbx, "handler", post_payment_during_reopen)
+                with pytest.raises(BillingRefused, match="purchase_pending") as refused:
                     await bootstrap_account(sources, config, factory=factory, token=TOKEN, purchase_id=purchase.id)
+            assert refused.value.code == "purchase_pending" and refused.value.status == 409
             assert transport.funding == "credited"
             assert transport.creates("/subscriptions") == transport.assignment_count == 0
             return

@@ -353,9 +353,6 @@ async def bootstrap_account(
                     if owned_purchase is not None:
                         customer_ready = True
                         if owned_purchase.one_time_payment_ready:
-                            await _verify_one_time_widget(
-                                sources, configuration, owned_purchase, current, budget, factory=factory
-                            )
                             payment_purchase = owned_purchase
                         else:
                             from app.composition.purchases import verify_payment_purchase
@@ -393,6 +390,10 @@ async def bootstrap_account(
                     if payment_purchase is not None and payment_purchase.one_time_payment_ready:
                         from app.domains.purchases.widget_admission import recheck_one_time_widget
 
+                        # A payment from an earlier Widget can post during Client API readiness.
+                        await _verify_one_time_widget(
+                            sources, configuration, payment_purchase, current, budget, factory=factory
+                        )
                         await run_in_threadpool(
                             recheck_one_time_widget, factory, configuration, token, payment_purchase, current
                         )
