@@ -660,7 +660,9 @@ Before closing ingress or stopping workers, verify that the target for
      case in `late_cases` for the affected product, including a case owned by an
      earlier purchase. A later `ENDED` GET leaves an open case in place. Use
      `close-late-case` with the case's own `evidence.scope.purchase_id` and
-     fresh terminal proof in the maintenance steps below.
+     the applicable maintenance evidence below. A case marked
+     `agreement_number_match_only` records a match on mutable agreement
+     details. Inventory still checks the subscription against its current tariff.
 
 2. Close ingress for affected work, disable automatic restarts and schedules,
    and stop every API/embedded-worker replica and any standalone worker that can
@@ -711,11 +713,21 @@ Before closing ingress or stopping workers, verify that the target for
      agreement in the case and include its `ENDED` lifecycle. The saved case
      supplies the object identity for this proof. Both evidence timestamps must
      be newer than the newest retained live point.
+   - For a case based on matching agreement details, fresh exact GETs can
+     disprove the relationship. Verify that the agreement ID from the original
+     terminal audit is still closed. Read the agreement ID from the case, or
+     for a subscription case read the exact subscription first and then the
+     agreement ID it currently returns. The observed agreement must have a
+     different ID from the original, belong to the same customer and seller,
+     and differ from the original frozen number or creation date. All reads
+     follow drain and the newest retained live point. The command audits the
+     disproof and clears that case. The observed agreement and subscription
+     retain their ordinary inventory status.
 
    Both local commands compare the agreement's date-only `close_date` with
    the point read's date in the Portal RU billing calendar (`Europe/Moscow`).
-   The date check supplements the required written confirmation of irreversible
-   closure.
+   For terminal proof, the date check supplements the required written
+   confirmation of irreversible closure.
    Confirm the calendar used by LBX for `close_date` as part of production
    evidence approval.
 4. Build a private JSON file of at most 24 KiB using the
@@ -725,7 +737,12 @@ Before closing ingress or stopping workers, verify that the target for
    account/customer/user/product/purchase scope, `drained_at` and both original
    operation IDs/kinds. Two `not_sent` outcomes also require a recorded
    preparation incident. Use
-   `any821-late-object-evidence:v1` for the exact case and object.
+   `any821-late-object-evidence:v1` for terminal proof. Use
+   `any821-late-object-disproof-evidence:v1` for an exact case disproof. Supply
+   its `scope`, `case_id`, `drained_at`, and normalized `original_agreement`
+   and `observed_agreement` points with their actual read times. Include the
+   original agreement's effective `close_date` and, for a subscription case,
+   the exact `subscription` relationship and read time.
    Keep raw provider bodies, correspondence and credentials in their private
    source systems. Use only sanitized references in the file and CLI flags.
    Read the fresh `terminal_resolution.expected_digest` or matching

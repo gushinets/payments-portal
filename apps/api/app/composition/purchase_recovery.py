@@ -19,6 +19,7 @@ from app.composition.purchase_financial_source import (
 from app.composition.purchase_late_objects import (
     LateAgreementRead,
     recover_late_original,
+    retain_canonical_history,
     retain_late_subscription,
     retain_open_late_agreement,
 )
@@ -224,21 +225,28 @@ async def recover_one(
             raise
 
     async def read_agreement(provider_id: int) -> LateAgreementRead:
-        witness = await delegate(
-            start_late_read, factory, purchase.account_id, Kind.AGREEMENT, str(provider_id), customer.customer_id
+        witness = await retain_canonical_history(
+            delegate(
+                start_late_read, factory, purchase.account_id, Kind.AGREEMENT, str(provider_id), customer.customer_id
+            )
         )
         point = await timely_point(lambda: client.get_agreement(agreement_id=provider_id, budget=budget), budget)
-        if point.agreement_id != provider_id:
+        if witness is None or point.agreement_id != provider_id:
             return LateAgreementRead(point)
         read = LateAgreementRead(point, witness, await delegate(read_source_time, factory))
-        await retain_open_late_agreement(
-            factory,
-            customer,
-            read,
-            delegate=delegate,
-            source=FinancialRecoverySubject(purchase, operation, str(provider_id)),
-            work_claim=work_claim,
-        )
+        if operation.kind == Kind.AGREEMENT or point.agreement_number != agreement_op.key:
+            await retain_canonical_history(
+                retain_open_late_agreement(
+                    factory,
+                    customer,
+                    read,
+                    delegate=delegate,
+                    source=FinancialRecoverySubject(
+                        purchase, operation, str(provider_id) if operation.kind == Kind.AGREEMENT else None
+                    ),
+                    work_claim=work_claim,
+                )
+            )
         return read
 
     async def read_subscription(provider_id: int) -> Subscription:

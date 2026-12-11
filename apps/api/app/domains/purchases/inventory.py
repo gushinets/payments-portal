@@ -89,9 +89,12 @@ def record_closed_agreement_incident(factory: SessionFactory, purchase: Purchase
 def block_admission(
     factory: SessionFactory, result: InventoryResult, purchase: Purchase, *, record_incident_for: UUID | None = None
 ) -> None:
+    from app.domains.billing.late_inventory_rechecks import require_no_open_late_case
+
     with factory() as db:
         row = service._locked(db, purchase)
         validate_inventory(db, result)
+        require_no_open_late_case(db, row)
         if invalidate_unsent(db, purchase):
             from app.core.time import utc_now
             from app.models import PurchaseIntentState

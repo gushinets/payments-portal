@@ -16,6 +16,7 @@ from app.models import (
     BillingWorkItem,
     BillingWorkKind,
     BillingWorkScope,
+    ExternalBillingCustomer,
     ExternalCreateOperation,
     ExternalCreateOperationKind as Kind,
     ExternalSubscription,
@@ -316,13 +317,14 @@ def completed_by_agreement_number(
     )
 
 
-def terminal_purchase_products(db: Session, customer_id: UUID, products: set[str]) -> set[str]:
+def terminal_purchase_products(db: Session, customer: ExternalBillingCustomer) -> set[str]:
     return set(
         db.scalars(
             select(PurchaseIntent.product_id)
             .where(
-                PurchaseIntent.customer_id == customer_id,
-                PurchaseIntent.product_id.in_(products),
+                PurchaseIntent.external_billing_account_id == customer.external_billing_account_id,
+                PurchaseIntent.user_id == customer.user_id,
+                PurchaseIntent.customer_id == customer.customer_id,
                 PurchaseIntent.state == PurchaseIntentState.RESOLVED_EXTERNAL_TERMINAL,
             )
             .distinct()

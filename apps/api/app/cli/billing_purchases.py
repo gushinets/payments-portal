@@ -10,7 +10,7 @@ from collections.abc import Mapping
 from pathlib import Path
 from uuid import UUID
 
-from pydantic import ValidationError
+from pydantic import TypeAdapter, ValidationError
 from sqlalchemy.exc import SQLAlchemyError
 from starlette.concurrency import run_in_threadpool
 
@@ -22,7 +22,7 @@ from app.composition.purchase_resolution import resolve_purchase
 from app.composition.sources import source_resources
 from app.core.errors import AppError
 from app.core.settings import Settings
-from app.domains.billing.late_object_contracts import LateClosureEvidence, LateClosureRequest
+from app.domains.billing.late_object_contracts import LateCaseClosureEvidence, LateClosureRequest
 from app.domains.billing.operator_contracts import ResolutionRequest
 from app.domains.billing.purchase_resolution_contracts import (
     MAX_EVIDENCE_BYTES,
@@ -114,7 +114,7 @@ def late_closure_request(arguments: argparse.Namespace) -> LateClosureRequest:
             expected_case_digest=arguments.expected_case_digest,
             reason=arguments.reason,
             reference=arguments.reference,
-            evidence=LateClosureEvidence.model_validate_json(data),
+            evidence=TypeAdapter(LateCaseClosureEvidence).validate_json(data),
         )
     except ValidationError:
         raise AppError("purchase_resolution_evidence_invalid") from None

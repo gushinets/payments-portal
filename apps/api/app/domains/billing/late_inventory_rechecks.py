@@ -24,6 +24,8 @@ from app.domains.billing.purchase_resolution_contracts import ExactTime, Positiv
 from app.domains.billing.late_object_contracts import (
     LATE_CASE_SCHEMA,
     LATE_CASE_SCOPE,
+    LATE_DISPROOF_SCHEMA,
+    LateClosureEvidence,
     LateRead,
     LateTerminalSubscription,
 )
@@ -42,6 +44,7 @@ from app.models import (
     BillingWorkState,
     ExternalBillingCustomer,
     ExternalCreateOperationKind as Kind,
+    ManualReviewCase,
     PurchaseIntent,
 )
 from app.models.enums import ManualReviewCaseState as CaseState
@@ -137,7 +140,7 @@ def reviewed_late_relationship_owners(
         )
         query = queries.case_customer(
             queries.case_scope(LATE_CASE_SCOPE, LATE_CASE_SCHEMA), account, user_id, customer_id
-        )
+        ).where(ManualReviewCase.resolution_schema_version.is_distinct_from(LATE_DISPROOF_SCHEMA))
         exact = db.scalars(queries.exact_relationship_cases(query, pairs))
         agreements = db.scalars(
             queries.subscription_cases_by_agreement(query, {agreement for _, agreement in candidates})
@@ -164,17 +167,19 @@ def reviewed_late_relationship_owners(
             ):
                 raise PurchaseRefused("purchase_late_case_history_unproven", 409)
             if case.case_state == CaseState.RESOLVED:
-                terminal = closure_audit(case, evidence).request.evidence.point
+                terminal = closure_audit(case, evidence).request.evidence
                 if (
-                    terminal.kind,
-                    terminal.provider_object_id,
-                    terminal.provider_customer_id,
-                ) != (
-                    evidence.point.kind,
-                    evidence.point.provider_object_id,
-                    owner.agreement.provider_customer_id,
-                ) or (
-                    isinstance(terminal, LateTerminalSubscription) and terminal.agreement_id != evidence.agreement_id
+                    not isinstance(terminal, LateClosureEvidence)
+                    or (terminal.point.kind, terminal.point.provider_object_id, terminal.point.provider_customer_id)
+                    != (
+                        evidence.point.kind,
+                        evidence.point.provider_object_id,
+                        owner.agreement.provider_customer_id,
+                    )
+                    or (
+                        isinstance(terminal.point, LateTerminalSubscription)
+                        and terminal.point.agreement_id != evidence.agreement_id
+                    )
                 ):
                     raise PurchaseRefused("purchase_late_case_history_unproven", 409)
             elif key in opened:
@@ -262,6 +267,7 @@ def acknowledge_recheck(
     order: int,
     *,
     relationship_proven: bool = True,
+    disproof_verified: bool = False,
 ) -> bool:
     """Cover LISTs through this exact read under the business locks."""
     job = _existing_job(db, bound)
@@ -275,7 +281,7 @@ def acknowledge_recheck(
         relationship_proven=relationship_proven,
     )
     current = retained.get(proof.pair)
-    if not relationship_proven and (current is None or current.has_proven_relationship):
+    if not (relationship_proven or disproof_verified) and (current is None or current.has_proven_relationship):
         return False
     if current is not None:
         _require_same_owner(current, owner.scope, owner.audit_id)
@@ -289,6 +295,44 @@ def acknowledge_recheck(
     retained[proof.pair] = proof
     _save(job, retained)
     return True
+
+
+def dismiss_agreement_rechecks(
+    db: Session, bound: ExternalBillingCustomer, owner: LateOwner, agreement_id: str, order: int
+) -> None:
+    job = _job(db, owner.scope.account_id, bound.customer_id, lock=True)
+    if job is None:
+        return
+    retained = {item.pair: item for item in _rechecks(job)}
+    audited_subscription = owner.subscription.provider_object_id if owner.subscription is not None else None
+    candidates = {
+        object_reference(owner.scope.account_id, Kind.SUBSCRIPTION, item.subscription_id): item
+        for item in retained.values()
+        if item.pending
+        and item.scope == owner.scope
+        and item.audit_id == owner.audit_id
+        and item.agreement_id == agreement_id
+        and item.subscription_id != audited_subscription
+    }
+    if not candidates:
+        return
+    query = queries.case_customer(
+        queries.case_scope(LATE_CASE_SCOPE, LATE_CASE_SCHEMA),
+        owner.scope.account_id,
+        owner.scope.user_id,
+        owner.scope.customer_id,
+    ).where(ManualReviewCase.resolution_schema_version.is_distinct_from(LATE_DISPROOF_SCHEMA))
+    reviewed = {
+        case.scope_reference
+        for case in db.scalars(
+            queries.exact_relationship_cases(query, tuple((ref, agreement_id) for ref in candidates))
+        )
+        if read_case(case).scope == owner.scope
+    }
+    for reference, item in candidates.items():
+        if reference not in reviewed:
+            retained[item.pair] = item.model_copy(update={"checked_order": order, "relationship_proven": False})
+    _save(job, retained)
 
 
 def acknowledge_point_recheck(
@@ -339,8 +383,12 @@ def late_scope_blocked(db: Session, account: str, user: UUID, customer: UUID, pr
     return has_open_case(db, account, user, customer, product) or _pending_scope(db, account, customer, product)
 
 
-def require_clear_late_scope(db: Session, row: PurchaseIntent) -> None:
+def require_no_open_late_case(db: Session, row: PurchaseIntent) -> None:
     if has_open_case(db, row.external_billing_account_id, row.user_id, row.customer_id, row.product_id):
         raise PurchaseRefused(LATE_OBJECT_BLOCKED, 409)
+
+
+def require_clear_late_scope(db: Session, row: PurchaseIntent) -> None:
+    require_no_open_late_case(db, row)
     if _pending_scope(db, row.external_billing_account_id, row.customer_id, row.product_id):
         raise PurchaseInventoryIncomplete()

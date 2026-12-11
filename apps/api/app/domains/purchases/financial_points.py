@@ -49,7 +49,7 @@ BOUND_FROM_SEND_FENCE = "bound_from_send_fence"
 class FinancialRecoverySubject:
     purchase: Purchase
     operation: FinancialOperation
-    candidate_id: ProviderObjectId
+    candidate_id: ProviderObjectId | None
 
 
 def lock_financial_recovery_source(
@@ -74,7 +74,11 @@ def lock_financial_recovery_source(
         if expected.state == State.POSSIBLE_SEND and version.state == State.UNKNOWN:
             version = replace(version, state=expected.state)
         # A concurrent receipt for this exact GET candidate is compatible with the snapshot.
-        if expected.candidate_id is None and version.candidate_id == source.candidate_id:
+        if (
+            source.candidate_id is not None
+            and expected.candidate_id is None
+            and version.candidate_id == source.candidate_id
+        ):
             version = replace(version, candidate_id=None)
         return version
 

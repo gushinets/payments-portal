@@ -46,6 +46,7 @@ from app.models import (
 
 MAX_RELEVANT_SUBSCRIPTIONS = 20
 
+type AgreementPointRead = Callable[[LbxUser | None], Awaitable[Agreement]]
 type SubscriptionPointRead = Callable[[LbxUser | None], Awaitable[Subscription]]
 
 
@@ -261,6 +262,7 @@ async def read_subscription_proof(
     budget: PreflightBudget,
     check_agreement_inventory: bool = False,
     retain_point: RetainPoint | None = None,
+    read_agreement: AgreementPointRead | None = None,
     read_point: SubscriptionPointRead | None = None,
 ) -> SubscriptionProof:
     started = utc_now()
@@ -278,8 +280,12 @@ async def read_subscription_proof(
         failures.append("customer:" + error.code)
     # The authenticated point URL selects the agreement (ADR 0005).
     try:
-        agreement = await timely_point(
-            lambda: client.get_agreement(agreement_id=int(subject.agreement_id), budget=budget), budget
+        agreement = (
+            await read_agreement(user)
+            if read_agreement is not None
+            else await timely_point(
+                lambda: client.get_agreement(agreement_id=int(subject.agreement_id), budget=budget), budget
+            )
         )
     except (LbxError, PreflightDeadlineExceeded) as error:
         failures.append("agreement:" + error.code)

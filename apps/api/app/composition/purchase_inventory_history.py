@@ -102,7 +102,7 @@ async def read_inventory_listing(
     for candidate in attributed.candidates:
         provider_id = str(candidate.pair[0])
         if candidate.confirmed_pair or provider_id not in relevant:
-            if candidate.row is not None and not candidate.bound:
+            if candidate.row is not None and not candidate.bound and not candidate.requires_tariff_check:
                 relevant.pop(provider_id, None)
             if candidate.confirmed_pair or candidate.row is None or listed_ended(candidate.row):
                 late.historical_reads[candidate.pair] = candidate
@@ -212,7 +212,9 @@ async def verify_inventory_listing(
     )
     if again is None:
         raise PurchaseInventoryIncomplete()
-    await retain_unattributed(tuple(row for row in again if (row.subscription_id, row.agreement_id) not in first_pairs))
+    await retain_unattributed(
+        tuple(row for row in again if (row.subscription_id, row.agreement_id) not in first_pairs), repeat=True
+    )
     return compare_inventory_lists(
         listing.rows,
         again,
@@ -238,14 +240,15 @@ async def _retain_unattributed_listing(
     delegate: Callable[..., Awaitable[Any]],
     work_claim: WorkClaim | None,
     target_product: str | None,
+    repeat: bool = False,
 ) -> None:
-    if not late.verified or not purchases:
+    if not late.verified:
         return
     tariffs = {purchase.accepted.selection.tariff_id for purchase in purchases}
     unfamiliar = tuple(
         row
         for row in rows
-        if row.tariff_id not in tariffs
+        if (repeat or row.tariff_id not in tariffs)
         and str(row.subscription_id) not in bindings
         and str(row.agreement_id) not in agreements
         and (row.subscription_id, row.agreement_id) not in late.historical_reads
@@ -256,7 +259,6 @@ async def _retain_unattributed_listing(
         factory,
         customer,
         unfamiliar,
-        purchases[0].account_id,
         {target_product} if target_product is not None else late.active_products,
         budget=budget,
         delegate=delegate,
@@ -266,7 +268,7 @@ async def _retain_unattributed_listing(
     for candidate, read in matched:
         try:
             await budget.wait_for_idle()
-            await _retain_listed_late_subscription(
+            point = await _retain_listed_late_subscription(
                 client,
                 factory,
                 customer,
@@ -277,6 +279,7 @@ async def _retain_unattributed_listing(
                 work_claim=work_claim,
                 agreement_read=read,
             )
+            late.include_tariff_change(candidate, point)
         except (PreflightDeadlineExceeded, PreflightCleanupPending, PreflightSaturated):
             late.mark_historical_unavailable(candidate)
 
@@ -363,6 +366,8 @@ async def _retain_listed_late_subscription(
             result.handled_ids.add(provider_id)
         if exact_pair:
             result.historical_products[candidate.pair] = owner.scope.product_id
+    elif check is LateSubscriptionCheck.NUMBER_MATCH:
+        return point
     elif candidate.bound or point is None or (exact_pair and check is LateSubscriptionCheck.AGREEMENT_UNAVAILABLE):
         result.mark_historical_unavailable(candidate)
     else:
@@ -485,6 +490,8 @@ async def _retain_historical_reads(
             result.mark_historical_unavailable(candidate)
             continue
         if candidate.bound or str(candidate.pair[0]) in result.handled_ids:
+            continue
+        if candidate.covered_by_tariff_check(point):
             continue
         if candidate.row is not None:
             unproven.append(candidate.row)

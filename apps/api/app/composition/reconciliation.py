@@ -14,14 +14,17 @@ from starlette.concurrency import run_in_threadpool
 from app.composition.purchase_inventory_bindings import reconcile_bound_point_conflict
 from app.composition.purchase_late_objects import (
     CanonicalPointObserver,
+    LateAgreementRead,
     LateSubscriptionCheck,
+    retain_canonical_history,
     retain_late_subscription,
+    retain_open_late_agreement,
 )
 from app.composition.sources import SourceResources
 from app.core.settings import Settings
 from app.domains.billing.contracts import BillingRefused, CustomerOpen
 from app.domains.billing.financial_point import FinancialPoint, FinancialPointFact
-from app.domains.billing.late_object_contracts import LateCaseClaimSuperseded, LateCaseScopeMismatch, LateRead
+from app.domains.billing.late_object_contracts import LateRead
 from app.domains.billing.late_purchase_cases import start_late_read
 from app.domains.billing.paid_allowances import frozen_cycle_offset
 from app.domains.billing.paid_policy import MeteringPolicy
@@ -47,10 +50,10 @@ from app.domains.billing.operator_contracts import ReviewResolution
 from app.integrations.lbx.calendar import retain_calendar
 from app.integrations.lbx.client import LbxServerClient
 from app.integrations.lbx.customer import LbxUser
-from app.integrations.lbx.errors import LbxAuthenticationFailed, LbxResponseInvalid, LbxScopeForbidden, LbxScopeMismatch
+from app.integrations.lbx.errors import LbxResponseInvalid, LbxScopeMismatch
 from app.integrations.lbx.financial import Agreement, Subscription, agreement_has_no_close_date, prove_effective_terms
 from app.integrations.lbx.financial_points import is_non_ended_subscription, is_original_agreement
-from app.integrations.lbx.reconciliation import SubscriptionPointRead, timely_point
+from app.integrations.lbx.reconciliation import AgreementPointRead, SubscriptionPointRead, timely_point
 from app.integrations.lbx.reconciliation import read_subscription_proof as read_lbx_subscription_proof
 from app.models import BillingStateObservation, ExternalSubscription
 from app.models import ExternalCreateOperationKind as Kind, ExternalCreateOperationState as State
@@ -171,6 +174,7 @@ async def read_subscription_proof(
     delegate: Callable[..., Awaitable[Any]] = run_in_threadpool,
     check_agreement_inventory: bool = False,
     retain_point: Callable[[datetime, FinancialPoint], Awaitable[None]] | None = None,
+    read_agreement: AgreementPointRead | None = None,
     read_point: SubscriptionPointRead | None = None,
 ) -> SubscriptionProof:
     """Persist only the DB-clock interval surrounding this actual source read."""
@@ -197,6 +201,7 @@ async def read_subscription_proof(
         budget=budget,
         check_agreement_inventory=check_agreement_inventory,
         retain_point=save_point if retain_point is not None else None,
+        read_agreement=read_agreement,
         read_point=read_point,
     )
     finished = await delegate(read_source_time, factory)
@@ -273,6 +278,44 @@ async def reconcile_subscription(
     try:
         async with _budget(admission, budget) as active_budget:
 
+            async def read_canonical_agreement(user: LbxUser | None) -> Agreement:
+                agreement_id = int(subject.agreement_id)
+                verified_user = user is not None and user.outer_id == subject.customer.outer_key
+                witness = (
+                    await retain_canonical_history(
+                        delegate(
+                            start_late_read,
+                            factory,
+                            subject.purchase.account_id,
+                            Kind.AGREEMENT,
+                            subject.agreement_id,
+                            subject.customer.customer_id,
+                        )
+                    )
+                    if verified_user
+                    else None
+                )
+                point = await timely_point(
+                    lambda: client.get_agreement(agreement_id=agreement_id, budget=active_budget), active_budget
+                )
+                if (
+                    witness is not None
+                    and point.agreement_id == agreement_id
+                    and point.agreement_number != subject.agreement_key
+                ):
+                    read = LateAgreementRead(point, witness, await delegate(read_source_time, factory))
+                    await retain_canonical_history(
+                        retain_open_late_agreement(
+                            factory,
+                            subject.customer,
+                            read,
+                            delegate=delegate,
+                            source=subject,
+                            work_claim=work_claim,
+                        )
+                    )
+                return point
+
             async def read_canonical_proof(
                 witness: LateRead, observer: CanonicalPointObserver | None
             ) -> SubscriptionProof:
@@ -290,36 +333,24 @@ async def reconcile_subscription(
                         and user.outer_id == subject.customer.outer_key
                     ):
                         point_at = await delegate(read_source_time, factory)
-                        try:
-                            check = await retain_late_subscription(
-                                client,
-                                factory,
-                                subject.customer,
-                                point,
-                                witness,
-                                point_at,
-                                budget=active_budget,
-                                delegate=delegate,
-                                source=subject,
-                                work_claim=work_claim,
-                                lookup_account_id=subject.purchase.account_id,
+                        historical = (
+                            await retain_canonical_history(
+                                retain_late_subscription(
+                                    client,
+                                    factory,
+                                    subject.customer,
+                                    point,
+                                    witness,
+                                    point_at,
+                                    budget=active_budget,
+                                    delegate=delegate,
+                                    source=subject,
+                                    work_claim=work_claim,
+                                    lookup_account_id=subject.purchase.account_id,
+                                )
                             )
-                        except (
-                            LbxAuthenticationFailed,
-                            LbxScopeForbidden,
-                            LateCaseClaimSuperseded,
-                            LateCaseScopeMismatch,
-                        ):
-                            # Preserve the canonical relationship for the conflict decision.
-                            pass
-                        except PurchaseRefused as error:
-                            if error.code not in (
-                                "purchase_resolution_history_unproven",
-                                "purchase_late_case_history_unproven",
-                            ):
-                                raise
-                        else:
-                            historical = check is LateSubscriptionCheck.PROVEN
+                            is LateSubscriptionCheck.PROVEN
+                        )
                     if observer is not None:
                         observer(point, historical)
                     return point
@@ -333,6 +364,7 @@ async def reconcile_subscription(
                     delegate=delegate,
                     check_agreement_inventory=check_agreement_inventory,
                     retain_point=save_point,
+                    read_agreement=read_canonical_agreement,
                     read_point=read_canonical_point,
                 )
 

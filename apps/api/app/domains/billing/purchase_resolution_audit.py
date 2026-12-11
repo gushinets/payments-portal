@@ -6,7 +6,12 @@ from pydantic import ValidationError
 from sqlalchemy import and_, or_, select
 from sqlalchemy.orm import Session
 
-from app.domains.billing.late_object_contracts import LATE_CASE_SCHEMA, LATE_CASE_SCOPE
+from app.domains.billing.late_object_contracts import (
+    LATE_CASE_SCHEMA,
+    LATE_CASE_SCOPE,
+    LATE_CLOSURE_SCHEMA,
+    LATE_DISPROOF_SCHEMA,
+)
 from app.domains.billing.operator_cases import digest
 from app.domains.billing.purchase_resolution_contracts import (
     AUDIT_REASON,
@@ -28,6 +33,7 @@ from app.models import (
     ManualReviewCase,
     PurchaseIntentState as Intent,
 )
+from app.models.enums import ManualReviewCaseState as CaseState
 
 
 def object_reference(account: str, kind: Kind, provider_id: str) -> str:
@@ -44,6 +50,14 @@ def _retired_objects(db: Session, references: tuple[str, ...]) -> bool:
             and_(
                 ManualReviewCase.scope_kind == LATE_CASE_SCOPE,
                 ManualReviewCase.evidence_schema_version == LATE_CASE_SCHEMA,
+                ManualReviewCase.resolution_schema_version.is_distinct_from(LATE_DISPROOF_SCHEMA),
+                or_(
+                    ManualReviewCase.evidence_document["agreement_number_match_only"].as_boolean().is_not(True),
+                    and_(
+                        ManualReviewCase.case_state == CaseState.RESOLVED,
+                        ManualReviewCase.resolution_schema_version == LATE_CLOSURE_SCHEMA,
+                    ),
+                ),
             ),
         ),
     )

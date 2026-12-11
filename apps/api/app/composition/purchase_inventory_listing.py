@@ -24,7 +24,7 @@ from app.domains.billing.late_purchase_cases import (
     LateOwner,
     late_owner_by_agreement_number,
     observed_late_owners,
-    products_with_terminal_history,
+    terminal_inventory_history,
 )
 from app.domains.billing.work_contracts import WorkClaim
 from app.domains.catalog.publication import SessionFactory
@@ -46,6 +46,17 @@ class ListedLateSubscription:
     pair: tuple[int, int]
     bound: bool
     proven_pair: bool = False
+
+    @property
+    def requires_tariff_check(self) -> bool:
+        return str(self.pair[1]) != self.owner.agreement.provider_object_id
+
+    def covered_by_tariff_check(self, point: Subscription | None) -> bool:
+        if not self.requires_tariff_check:
+            return False
+        if self.row is not None:
+            return point is None or point.tariff_id == self.row.tariff_id
+        return point is not None and point.subscription_id == self.pair[0] and listed_ended(point)
 
 
 @dataclass
@@ -75,10 +86,19 @@ class LateListing:
         self.bound_hints.update(listing.bound_hints)
         self.pending.update(listing.pending)
 
+    def include_tariff_change(self, candidate: ListedLateSubscription, point: Subscription | None) -> None:
+        if (
+            candidate.requires_tariff_check
+            and point is not None
+            and point.subscription_id == candidate.pair[0]
+            and not candidate.covered_by_tariff_check(point)
+        ):
+            self.early_unproven_points.append(point)
+
     def mark_historical_unavailable(self, candidate: ListedLateSubscription) -> None:
         product = candidate.owner.scope.product_id
         self.incomplete_products.add(product)
-        if candidate.confirmed_pair:
+        if candidate.confirmed_pair and not candidate.requires_tariff_check:
             if candidate.row is not None and not candidate.bound:
                 self.handled_ids.add(str(candidate.pair[0]))
             self.historical_products[candidate.pair] = product
@@ -263,7 +283,7 @@ async def disprove_listed_relationship(
             {(str(point.subscription_id), str(point.agreement_id))},
         ):
             return False
-    elif check is not LateSubscriptionCheck.PROVEN:
+    elif check not in (LateSubscriptionCheck.PROVEN, LateSubscriptionCheck.NUMBER_MATCH):
         return False
     return await delegate(
         acknowledge_point_recheck,
@@ -284,19 +304,20 @@ async def match_unattributed_agreements(
     factory: SessionFactory,
     customer: CustomerOpen,
     rows: tuple[Subscription, ...],
-    account_id: str,
-    products: set[str],
+    active_products: set[str],
     *,
     budget: PreflightBudget,
     delegate: Callable[..., Awaitable[Any]],
     work_claim: WorkClaim | None,
 ) -> tuple[list[tuple[ListedLateSubscription, LateAgreementRead]], set[str]]:
     """Check unfamiliar LIST relationships against audited agreement numbers."""
-    if not rows or not products:
+    if not rows:
         return [], set()
-    products = await delegate(products_with_terminal_history, factory, customer.customer_id, products)
-    if not products:
+    history = await delegate(terminal_inventory_history, factory, customer.customer_id)
+    if history is None:
         return [], set()
+    account_id, history_products = history
+    products = active_products & history_products
     groups: dict[int, list[Subscription]] = {}
     for row in rows[:MAX_RELEVANT_SUBSCRIPTIONS]:
         groups.setdefault(row.agreement_id, []).append(row)
@@ -318,7 +339,7 @@ async def match_unattributed_agreements(
         owner = await delegate(
             late_owner_by_agreement_number, factory, customer.customer_id, read.point.agreement_number
         )
-        if owner is None or owner.scope.product_id not in products:
+        if owner is None:
             continue
         try:
             await retain_open_late_agreement(

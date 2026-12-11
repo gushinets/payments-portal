@@ -84,6 +84,14 @@ async def find_financial(
     """Discovery selects candidates; neither a receipt nor a listing binds them."""
     if operation.bound_id is not None:
         return None
+
+    async def fetch_agreement(provider_id: int) -> LateAgreementRead:
+        if read_agreement is not None:
+            return await read_agreement(provider_id)
+        return LateAgreementRead(
+            await timely_point(lambda: client.get_agreement(agreement_id=provider_id, budget=budget), budget)
+        )
+
     saved = operation.candidate_id
     if operation.kind == Kind.AGREEMENT:
         ids = (
@@ -100,13 +108,7 @@ async def find_financial(
             raise LbxScopeMismatch()
         if not ids:
             return None
-        read = (
-            await read_agreement(ids[0])
-            if read_agreement is not None
-            else LateAgreementRead(
-                await timely_point(lambda: client.get_agreement(agreement_id=ids[0], budget=budget), budget)
-            )
-        )
+        read = await fetch_agreement(ids[0])
         agreement = read.point
         prove_agreement(
             agreement, user_id=int(customer.provider_id), seller_id=purchase.accepted.seller_id, number=operation.key
@@ -123,7 +125,8 @@ async def find_financial(
     if agreement_op.bound_id is None:
         raise PurchaseRefused("purchase_pending", 409)
     agreement_id = int(agreement_op.bound_id)
-    agreement = await timely_point(lambda: client.get_agreement(agreement_id=agreement_id, budget=budget), budget)
+    read = await fetch_agreement(agreement_id)
+    agreement = read.point
     prove_agreement(
         agreement, user_id=int(customer.provider_id), seller_id=purchase.accepted.seller_id, number=agreement_op.key
     )
@@ -136,7 +139,7 @@ async def find_financial(
         and agreement_op.agreement_create_date is not None
         and agreement.create_date == agreement_op.agreement_create_date.isoformat()
     ):
-        await retain_agreement(str(agreement_id), Fact.AGREEMENT_OPEN, None)
+        await retain_agreement(str(agreement_id), Fact.AGREEMENT_OPEN, read.point_at)
 
     async def discover_agreement_subscriptions() -> tuple[Subscription, ...]:
         return await client.discover_subscriptions(

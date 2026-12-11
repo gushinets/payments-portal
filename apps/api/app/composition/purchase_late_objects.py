@@ -9,7 +9,7 @@ from typing import Any, NamedTuple
 from app.domains.billing.contracts import CustomerOpen
 from app.domains.billing.financial_point import FinancialPoint, FinancialPointFact as Fact
 from app.domains.billing.late_inventory_rechecks import acknowledge_point_recheck
-from app.domains.billing.late_object_contracts import LateRead
+from app.domains.billing.late_object_contracts import LateCaseClaimSuperseded, LateCaseScopeMismatch, LateRead
 from app.domains.billing.late_purchase_cases import (
     MAX_LATE_AGREEMENT_NUMBER_LENGTH,
     LateOwner,
@@ -23,17 +23,24 @@ from app.domains.billing.reconciliation import read_source_time
 from app.domains.billing.reconciliation_contracts import ReconciliationSubject
 from app.domains.billing.work_contracts import WorkClaim
 from app.domains.catalog.publication import SessionFactory
-from app.domains.purchases.contracts import HistoricalRecoveryIncomplete, Purchase, PurchaseInventoryIncomplete
+from app.domains.purchases.contracts import (
+    HistoricalRecoveryIncomplete,
+    Purchase,
+    PurchaseInventoryIncomplete,
+    PurchaseRefused,
+)
 from app.domains.purchases.financial_points import FinancialRecoverySubject
 from app.infrastructure.preflight import PreflightBudget, PreflightCleanupPending, PreflightDeadlineExceeded
 from app.integrations.lbx import financial
 from app.integrations.lbx.client import LbxServerClient
 from app.integrations.lbx.errors import (
     LbxAttemptsExhausted,
+    LbxAuthenticationFailed,
     LbxError,
     LbxProviderRejected,
     LbxRateLimited,
     LbxResponseInvalid,
+    LbxScopeForbidden,
     LbxScopeMismatch,
     LbxTimeout,
     LbxUnavailable,
@@ -43,6 +50,24 @@ from app.integrations.lbx.reconciliation import MAX_RELEVANT_SUBSCRIPTIONS, time
 from app.models import ExternalCreateOperationKind as Kind, ExternalSubscriptionLifecycleStatus as Lifecycle
 
 _TEMPORARY_POINT_FAILURES = (LbxUnavailable, LbxTimeout, LbxRateLimited, LbxAttemptsExhausted)
+
+
+async def retain_canonical_history[T](retention: Awaitable[T]) -> T | None:
+    """Keep the canonical conflict decision when historical attribution fails."""
+    try:
+        return await retention
+    except (
+        LbxAuthenticationFailed,
+        LbxResponseInvalid,
+        LbxScopeForbidden,
+        LateCaseClaimSuperseded,
+        LateCaseScopeMismatch,
+    ):
+        return None
+    except PurchaseRefused as error:
+        if error.code not in ("purchase_resolution_history_unproven", "purchase_late_case_history_unproven"):
+            raise
+        return None
 
 
 def compare_inventory_lists(
@@ -88,6 +113,7 @@ def compare_inventory_lists(
 
 class LateSubscriptionCheck(StrEnum):
     PROVEN = "proven"
+    NUMBER_MATCH = "number_match"
     NO_HISTORICAL_OWNER = "no_historical_owner"
     UNPROVEN = "unproven"
     AGREEMENT_UNAVAILABLE = "agreement_unavailable"
@@ -99,7 +125,7 @@ class LateAgreementRead(NamedTuple):
     point_at: datetime | None = None
 
 
-def _original_agreement(agreement: Agreement, owner: LateOwner, customer: CustomerOpen) -> bool:
+def _matches_audited_agreement_details(agreement: Agreement, owner: LateOwner, customer: CustomerOpen) -> bool:
     expected = owner.agreement
     # The caller proves the observed GET identity separately from the frozen request.
     if (customer.provider_id, agreement.create_date) != (
@@ -142,7 +168,7 @@ async def retain_open_late_agreement(
             owner = await delegate(
                 late_owner_by_agreement_number, factory, customer.customer_id, agreement.agreement_number
             )
-    if owner is None or not _original_agreement(agreement, owner, customer):
+    if owner is None or not _matches_audited_agreement_details(agreement, owner, customer):
         return
     await delegate(
         record_late_point,
@@ -175,7 +201,7 @@ async def retain_late_subscription(
     agreement_read: LateAgreementRead | None = None,
     lookup_account_id: str | None = None,
 ) -> LateSubscriptionCheck:
-    """Verify the historical relationship and retain any proven live point."""
+    """Retain live points with exact IDs or matching agreement details."""
     subscription_id, agreement_id = str(point.subscription_id), str(point.agreement_id)
     keys = {(Kind.SUBSCRIPTION, subscription_id), (Kind.AGREEMENT, agreement_id)}
     if owners is None:
@@ -213,7 +239,7 @@ async def retain_late_subscription(
             and agreement.is_offer is False
         ):
             return LateSubscriptionCheck.NO_HISTORICAL_OWNER
-    if owner is None or not _original_agreement(agreement, owner, customer):
+    if owner is None or not _matches_audited_agreement_details(agreement, owner, customer):
         return LateSubscriptionCheck.UNPROVEN
     lifecycle = None
     if subscription_owner is None or subscription_owner == owner:
@@ -264,7 +290,11 @@ async def retain_late_subscription(
             point_at,
             work_claim,
         )
-    return LateSubscriptionCheck.PROVEN if lifecycle is not None else LateSubscriptionCheck.UNPROVEN
+    if lifecycle is None:
+        return LateSubscriptionCheck.UNPROVEN
+    if agreement_id != owner.agreement.provider_object_id:
+        return LateSubscriptionCheck.NUMBER_MATCH
+    return LateSubscriptionCheck.PROVEN
 
 
 async def recover_late_original(
@@ -288,7 +318,9 @@ async def recover_late_original(
             lambda: client.get_agreement(agreement_id=int(agreement_id), budget=budget), budget
         )
         at = await delegate(read_source_time, factory)
-        if str(agreement.agreement_id) != agreement_id or not _original_agreement(agreement, owner, customer):
+        if str(agreement.agreement_id) != agreement_id or not _matches_audited_agreement_details(
+            agreement, owner, customer
+        ):
             raise LbxScopeMismatch()
         await retain_open_late_agreement(
             factory, customer, LateAgreementRead(agreement, witness, at), delegate=delegate, owner=owner
@@ -347,7 +379,7 @@ async def recover_late_original(
                 owners=owners,
                 agreement_read=LateAgreementRead(agreement),
             )
-            if check is not LateSubscriptionCheck.PROVEN:
+            if check not in (LateSubscriptionCheck.PROVEN, LateSubscriptionCheck.NUMBER_MATCH):
                 raise LbxScopeMismatch()
     if incomplete_subscription_ids:
         raise HistoricalRecoveryIncomplete(tuple(incomplete_subscription_ids))

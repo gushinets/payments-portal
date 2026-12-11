@@ -17,12 +17,13 @@ from app.domains.billing.late_object_contracts import (
     LATE_CASE_REASON,
     LATE_CASE_SCHEMA,
     LATE_CASE_SCOPE,
-    LATE_CLOSURE_SCHEMA,
+    LATE_DISPROOF_SCHEMA,
     LateCaseClaimSuperseded,
     LateCaseEvidence,
     LateCaseInspection,
     LateCaseScopeMismatch,
     LateClosureAudit,
+    LateDisproofEvidence,
     LateRead,
 )
 from app.domains.billing.operator_cases import case_digest, digest
@@ -125,7 +126,7 @@ def reviewed_late_relationships(
         scope = owner.scope
         query = queries.case_customer(
             queries.case_scope(LATE_CASE_SCOPE, LATE_CASE_SCHEMA), scope.account_id, scope.user_id, scope.customer_id
-        )
+        ).where(ManualReviewCase.resolution_schema_version.is_distinct_from(LATE_DISPROOF_SCHEMA))
         relationships = queries.reviewed_late_relationships(db, query, scope.purchase_id, owner.audit_id, limit)
         try:
             return tuple(
@@ -204,9 +205,13 @@ def late_owner_by_agreement_number(factory: SessionFactory, customer_id: UUID, n
         return late_owner(db, rows[0]) if rows else None
 
 
-def products_with_terminal_history(factory: SessionFactory, customer_id: UUID, products: set[str]) -> set[str]:
+def terminal_inventory_history(factory: SessionFactory, customer_id: UUID) -> tuple[str, set[str]] | None:
     with factory() as db:
-        return queries.terminal_purchase_products(db, customer_id, products)
+        customer = db.get(ExternalBillingCustomer, customer_id)
+        if customer is None:
+            return None
+        products = queries.terminal_purchase_products(db, customer)
+        return (customer.external_billing_account_id, products) if products else None
 
 
 def read_case(case: ManualReviewCase) -> LateCaseEvidence:
@@ -232,7 +237,7 @@ def closure_audit(case: ManualReviewCase, evidence: LateCaseEvidence) -> LateClo
         raise PurchaseRefused("purchase_late_case_history_unproven", 409) from None
     if (
         case.case_state != CaseState.RESOLVED
-        or case.resolution_schema_version != LATE_CLOSURE_SCHEMA
+        or case.resolution_schema_version != audit.request.evidence.audit_schema
         or case.resolved_at != audit.result.closed_at
         or audit.result.case_id != case.review_case_id
         or audit.request.case_id != case.review_case_id
@@ -409,14 +414,13 @@ def record_late_point(
             if closed is not None:
                 closed_evidence = read_case(closed)
                 audit = closure_audit(closed, closed_evidence)
-                if (closed_evidence.scope, closed_evidence.purchase_audit_id, closed_evidence.agreement_id) != (
-                    scope,
-                    owner.audit_id,
-                    observed_agreement_id,
+                proof = audit.request.evidence
+                if (closed_evidence.scope, closed_evidence.purchase_audit_id) != (scope, owner.audit_id) or (
+                    not isinstance(proof, LateDisproofEvidence)
+                    and closed_evidence.agreement_id != observed_agreement_id
                 ):
                     raise PurchaseRefused("purchase_late_case_history_unproven", 409)
-                terminal = audit.request.evidence.point
-                if read.started_at <= max(terminal.point_read_at, terminal.confirmation.confirmed_at):
+                if read.started_at <= proof.observed_through:
                     return
             cases = list(
                 db.scalars(
@@ -442,6 +446,7 @@ def record_late_point(
                     scope=scope,
                     purchase_audit_id=owner.audit_id,
                     agreement_id=observed_agreement_id,
+                    agreement_number_match_only=observed_agreement_id != owner.agreement.provider_object_id,
                     point=point,
                     latest_point_at=point.point_read_at,
                 )
