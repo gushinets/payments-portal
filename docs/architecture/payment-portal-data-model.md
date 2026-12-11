@@ -499,9 +499,15 @@ account, operation kind and exact provider object ID. First binding checks the
 marker to prevent reuse of that ID. A late live point opens one review for the
 exact account, terminal purchase and financial object.
 An open case blocks affected CREATE, first binding and primary selection.
-`any821-late-object-closure:v1` records its terminal proof and closure.
-Retired IDs stay unavailable for reuse. A newer exact live point dispatched
-after the committed closure can open a new case while retaining prior history.
+`agreement_number_match_only` identifies a case whose observed agreement ID
+differs from the agreement ID in the terminal audit. The subscription remains
+subject to ordinary inventory checks for its tariff.
+`any821-late-object-closure:v1` records terminal proof and closure.
+`any821-late-object-disproof:v1` records the exact GET evidence that disproves an
+eligible association and clears its scoped case. Ordinary inventory and
+existing ID guards still govern the observed objects after disproof. Retired IDs
+stay unavailable for reuse. A newer exact live point dispatched after the
+committed closure can open a new case while retaining prior history.
 
 ## Persisted vocabularies
 

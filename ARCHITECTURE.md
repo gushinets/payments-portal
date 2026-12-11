@@ -98,9 +98,11 @@ provider-free expiry, uncertain-create recovery and bounded customer inventory.
 Explicit recovery and uncertain agreement recovery use GET only. The
 [ANY-821 exception](docs/architecture/decisions/0005-external-billing-boundary.md#any-821-subscription-create-recovery-after-timeout-or-connection-loss---2026-12-10)
 allows the current automatic recovery owner to repeat the original subscription
-CREATE after a recorded timeout or connection loss and a fresh, complete empty
-lookup by customer, agreement and original `outer_id`. Each repeat keeps the
-original operation and request and uses a new send fence within the same fixed
+CREATE after a recorded timeout or connection loss and two fresh, successful,
+complete empty lookups by customer and dedicated agreement. The first lookup
+includes the original `outer_id`. The second omits it to detect subscriptions
+with a different correlation hint. Each repeat keeps the original operation
+and request and uses a new send fence within the same fixed
 two-hour window. At expiry the worker pauses and reports the unresolved case,
 and explicit GET-only recovery remains available. Permanent operation keys,
 accepted proof and customer send leases remain authoritative. Bindings stay
@@ -122,9 +124,10 @@ permanent.
 
 For quiesced maintenance, `billing-purchase resolve-purchase` records proof of
 both original financial operations and releases only the eligible purchase's
-hold. `billing-purchase close-late-case` closes one late-object review after
-fresh terminal proof for that exact object. Both commands apply audited changes
-directly in PostgreSQL in nonproduction environments. Operators stop and drain
+hold. `billing-purchase close-late-case` closes one late-object review with fresh
+terminal proof for the exact object or fresh exact GETs that disprove a match
+based on mutable agreement details. Both commands apply audited changes directly
+in PostgreSQL in nonproduction environments. Operators stop and drain
 the affected Portal processes, collect provider evidence separately, and stay
 quiesced through commit. Follow the
 [billing maintenance procedure](docs/engineering/ANY-709-billing-runbook.md#resolve-a-held-purchase-or-close-a-late-object-case-any-821).

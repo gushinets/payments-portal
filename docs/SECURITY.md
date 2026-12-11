@@ -228,7 +228,9 @@ APIs, new roles, manual paid marking and quota editing. See the exact
 ANY-821 adds two audited maintenance commands for nonproduction PostgreSQL.
 With Portal producers stopped and drained, `resolve-purchase` uses proof for
 both original financial operations to release the exact purchase hold.
-`close-late-case` uses fresh terminal proof to close the exact late-object case.
+`close-late-case` uses fresh terminal proof for an exact late object or fresh
+exact GETs that disprove a match based on mutable agreement details. The audit
+records which evidence cleared the case.
 Collect provider evidence separately and keep the system quiesced through
 commit. Follow the [maintenance procedure](engineering/ANY-709-billing-runbook.md#resolve-a-held-purchase-or-close-a-late-object-case-any-821).
 

@@ -706,18 +706,23 @@ Before closing ingress or stopping workers, verify that the target for
      a pre-send subscription point and has no frozen subscription request, or
      if either operation lacks definitive proof. Terminal confirmation must
      postdate any retained open or live point for that object.
-   - For `close-late-case`, use the exact case scope, object ID and provider
-     customer ID. For an agreement, verify the original seller, agreement
-     number, creation date and non-offer status, and include its effective
-     closure date. For a subscription, verify the exact relationship to the
-     agreement in the case and include its `ENDED` lifecycle. The saved case
-     supplies the object identity for this proof. Both evidence timestamps must
-     be newer than the newest retained live point.
-   - For a case based on matching agreement details, fresh exact GETs can
-     disprove the relationship. Verify that the agreement ID from the original
-     terminal audit is still closed. Read the agreement ID from the case, or
-     for a subscription case read the exact subscription first and then the
-     agreement ID it currently returns. The observed agreement must have a
+   - For terminal proof in `close-late-case`, use the exact case scope,
+     object ID and provider customer ID. For an agreement, verify the original
+     seller, agreement number, creation date and non-offer status, and include
+     its effective closure date. For a subscription, verify the exact
+     relationship to the agreement in the case and include its `ENDED` lifecycle.
+     The saved case supplies the object identity for this proof. Both evidence
+     timestamps must be newer than the newest retained live point.
+   - Fresh exact GETs can disprove a match when the case's agreement ID differs
+     from the agreement ID in the terminal audit. For a subscription case,
+     also compare the case's subscription ID with the subscription ID in that
+     audit, if present. Use terminal proof for a subscription identified in the
+     terminal audit, even if the agreement changed and the case is marked
+     `agreement_number_match_only`.
+     For disproof, verify that the original audited agreement is still closed.
+     For an agreement case, read the agreement by the ID in the case.
+     For a subscription case, read the exact subscription first and then the
+     agreement it currently references. The observed agreement must have a
      different ID from the original, belong to the same customer and seller,
      and differ from the original frozen number or creation date. All reads
      follow drain and the newest retained live point. The command audits the
@@ -804,8 +809,10 @@ Before closing ingress or stopping workers, verify that the target for
    digest before attempting a changed command.
 6. Inspect the saved result and exact hold or case. Purchase resolution retires
    the purchase's own primary, reduces access and queues any resulting
-   invalidation in the same transaction. Closing a case keeps its audit and
-   keeps the original IDs retired. Restart compatible processes and verify
+   invalidation in the same transaction. A terminal closure records its audit
+   and keeps retired IDs unavailable. A disproof records its own audit and
+   clears only the scoped case. Ordinary inventory and existing ID guards apply
+   to the observed objects after disproof. Restart compatible processes and verify
    readiness, affected access/revision and invalidation delivery. Reopen the
    saved buyer URL to check its outcome. A replacement needs current terms, new
    consent and independent financial IDs. Ordinary inventory selects a primary

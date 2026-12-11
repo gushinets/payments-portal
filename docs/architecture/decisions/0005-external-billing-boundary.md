@@ -187,14 +187,16 @@ guarantee comes from the LBX support answer. [LBX Swagger 043](https://043.lbxbi
 
 During the current active two-hour automatic recovery window, the current
 recovery work owner may repeat the same frozen `POST /subscriptions` once
-after a fresh, successful and complete empty search scoped to `user_id`,
-`agreement_id` and the original `outer_id`. Omit the start date from both
-the CREATE and the search. The worker must have durable evidence that the
+after two fresh, successful, complete empty searches. The first uses
+`user_id`, `agreement_id` and the original `outer_id`. The second uses only
+`user_id` and `agreement_id` to detect a subscription on the same dedicated
+agreement with a different correlation hint. Omit the start date from the
+CREATE and both searches. The worker must have durable evidence that the
 preceding possibly dispatched attempt timed out or lost its connection.
 Claim each repeat under the current operation fence and work ownership.
 C4 gives an explicit continuation after a proven no-send its own active
 window. An automatic repeat does not extend the active deadline. A further
-qualifying failure requires a fresh search within that window. A unique match
+qualifying failure requires two fresh searches within that window. A unique match
 goes through the existing proof and binding path.
 Failed or incomplete searches keep the outcome pending. Ambiguous or
 conflicting results follow the existing review path.
