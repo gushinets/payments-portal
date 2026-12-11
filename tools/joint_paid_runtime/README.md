@@ -5,25 +5,51 @@ over TCP with two independent PostgreSQL 18.4 Compose projects. It uses each
 repository's prepared Python environment and existing app composition. Nothing is
 installed, built into an image, pulled, published or deployed by the harness.
 
+Joint HTTP acceptance lives outside the ordinary API discovery roots. The
+ordinary browser configuration excludes `apps/web/e2e/joint`. These suites
+require an explicit invocation and never run in the single-repository CI jobs.
+`ANY766_KERNEL_ROOT` optionally selects the prepared peer checkout (default: the
+neighboring clone).
+
+## HTTP run evidence
+
+From the Portal root, use a fresh private temporary directory for each pytest
+invocation. The directory holds both the pytest output and the source manifests
+created by that invocation.
+
+```bash
+joint_http_run="$(mktemp -d "${TMPDIR:-/tmp}/any766-http.XXXXXX")" || exit 1
+printf 'Private HTTP evidence: %s\n' "$joint_http_run"
+TMPDIR="$joint_http_run" ./.venv/bin/python -m pytest -q \
+  tools/joint_paid_runtime/tests >"$joint_http_run/pytest.log" 2>&1
+```
+
+For a targeted run, replace the suite path with the selected test's pytest node
+ID. Check the pytest exit status and `pytest.log`. Each test that starts the
+runtime records a separate `any766-joint-*/sources.json` under
+`$joint_http_run`. Verify that both revisions in every manifest for a passing
+run match the intended clean pair. Use those SHAs, the command, the result, and
+the test substitutes in the shareable evidence. Keep raw logs and fixture
+credentials private.
+
+## Browser run
+
 From the Portal root:
 
 ```bash
-./.venv/bin/python -m pytest -q tools/joint_paid_runtime/tests
 ./.venv/bin/python tools/joint_paid_runtime/runtime.py --browser
 ```
 
-The second command supplies both origins and private identity-fixture input to
+The command supplies both origins and private identity-fixture input to
 `npm run test:e2e:joint`, using the existing desktop/mobile projects and the
-dedicated `playwright.joint.config.ts`. Joint HTTP acceptance lives outside the
-ordinary API discovery roots; the ordinary browser configuration excludes
-`apps/web/e2e/joint`. These suites require an explicit invocation and never run
-in the single-repository CI jobs. Do not run another Next
-build/dev process against the same checkouts concurrently. `ANY766_KERNEL_ROOT`
-optionally selects the prepared peer checkout (default: the neighboring clone).
-`--kernel-consumer-id <id>` selects a different Kernel consumer consistently for
-the synthetic Portal registry, Kernel API and browser build (default
-`platform-kernel`). It starts with fresh test purchases owned by that consumer;
-it never renames an existing purchase owner.
+dedicated `playwright.joint.config.ts`. The runtime prints its private directory
+with `sources.json`. Do not run another Next build/dev process against the same
+checkouts concurrently. `--kernel-consumer-id <id>` selects a different Kernel
+consumer consistently for the synthetic Portal registry, Kernel API and browser
+build (default `platform-kernel`). It starts with fresh test purchases owned by
+that consumer and leaves existing purchase owners intact.
+
+## Runtime details
 
 The PR correction HTTP regression uses a custom consumer and covers policy
 denial of new starts while an accepted job finishes/replays once, higher-P
@@ -45,8 +71,8 @@ proves neither a live payment nor real Document Summary adoption.
 Each invocation owns fresh, unpredictable Compose project names and named volumes.
 Cleanup removes only those resources, including after partial startup failure;
 it never resets an existing database or runs global Docker cleanup. Private logs
-and fixture credentials remain in the printed mode-0700 `/tmp/any766-joint-*`
-directory. Do not share the identity file. The HTTP case recreates its own database
+and fixture credentials remain in the mode-0700 `any766-joint-*` directories.
+Do not share the identity file. The HTTP case recreates its own database
 containers and verifies retained purchases, usage and revision floors.
 
 Optional container-to-container transport uses Portal's `docker-compose.peer.yml`

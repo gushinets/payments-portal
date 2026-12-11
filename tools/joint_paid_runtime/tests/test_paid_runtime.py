@@ -23,12 +23,17 @@ from sqlalchemy import create_engine, text
 from tools.joint_paid_runtime.runtime import JointRuntime, KERNEL, PORTAL
 
 pytestmark = pytest.mark.postgres
-BRIEF = "Need a website for my bakery by the holidays, modern but traditional."
+BRIEF = json.loads(
+    (KERNEL / "tests/fixtures/brief_decoder_eval/happy_path_input.json").read_text(
+        encoding="utf-8"
+    )
+)["brief_text"]
 CASES = (
     (
         "proposal_ai",
         "proposal_ai.generate_v1",
         {
+            "result_contract": "proposal_ai.field_errors_v1",
             "task_text": "Build a 5-page marketing site for a local bakery within two weeks.",
             "freelancer_positioning": "Freelance web designer with 4 years building small-business sites.",
         },
@@ -75,7 +80,12 @@ CASES = (
         "acceptance_builder.check_v1",
         {
             "brief_text": "Build a certificate generator with PDF certificates and automatic delivery by email in six weeks.",
-            "deliverable_text": "PDF certificates work for twelve new courses. Legacy courses are not connected yet.",
+            # Match the excerpts in the default comparison fixture.
+            "deliverable_text": (
+                "The certificate generator is live. Students receive a PDF certificate by email right after "
+                "they finish a course. The template uses our brand colors. Certificates work for the 12 "
+                "courses in the new catalog."
+            ),
         },
     ),
 )

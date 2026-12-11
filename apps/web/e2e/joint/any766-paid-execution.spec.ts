@@ -1,9 +1,17 @@
+import { readFile } from "node:fs/promises";
+import { resolve } from "node:path";
 import { expect, test } from "@playwright/test";
 import { accessibility, launch } from "./any766-joint";
 import ru from "../../src/messages/ru.json";
 
 test("real paid browser result survives reload and agrees with durable cabinet usage", async ({ page, request }, info) => {
   test.setTimeout(150_000);
+  const kernelRoot = process.env.ANY766_KERNEL_ROOT ?? "../anytoolai-platform";
+  const briefFixture = resolve(kernelRoot, "tests/fixtures/brief_decoder_eval/happy_path_input.json");
+  const brief: unknown = JSON.parse(await readFile(briefFixture, "utf8"));
+  if (typeof brief !== "object" || brief === null || !("brief_text" in brief) || typeof brief.brief_text !== "string") {
+    throw new Error("The Kernel Brief Decoder fixture must contain brief_text");
+  }
   const { portal, identity } = await launch(page, info);
   const usage = async () => {
     const response = await request.get(`${process.env.PLAYWRIGHT_API_BASE_URL}/api/paid-usage`, { headers: { Authorization: `Bearer ${identity.token}` } });
@@ -14,7 +22,7 @@ test("real paid browser result survives reload and agrees with durable cabinet u
   const before = (await usage())?.successful_used ?? 0;
   let starts = 0;
   page.on("request", (request) => { if (request.method() === "POST" && request.url().endsWith("/scenarios/brief_decoder.decode_v1/start")) starts += 1; });
-  await page.locator("#brief-decoder-brief-text").fill("Need a website for my bakery by the holidays, modern but traditional.");
+  await page.locator("#brief-decoder-brief-text").fill(brief.brief_text);
   await page.getByRole("button", { name: "Decode brief", exact: true }).click();
   await expect(page.getByRole("button", { name: "Copy", exact: true })).toBeVisible({ timeout: 60_000 });
   await expect.poll(async () => (await usage())?.successful_used).toBe(before + 1);
