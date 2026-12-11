@@ -22,6 +22,7 @@ from app.domains.billing.reconciliation_contracts import (
     RECONCILIATION_READ_SCHEMAS,
     CommercialProof,
     IdentityProof,
+    OneTimeSettlement,
     SubscriptionLifecycleReason,
 )
 from app.domains.billing.work import key
@@ -200,6 +201,8 @@ class _RetainedProof(BaseModel):
     commercial: CommercialProof
     financial: Financial | None
     lifecycle: Lifecycle | None
+    complete: bool = False
+    one_time_settlement: OneTimeSettlement | None = None
     reasons: tuple[str, ...] = ()
 
     def fresh_match(self, now: datetime) -> bool:
@@ -216,14 +219,20 @@ def _retained_proof(observation: BillingStateObservation | None) -> _RetainedPro
 
 
 def _negative(proof: _RetainedProof | None, now: datetime) -> bool:
-    return (
-        proof is not None
-        and proof.fresh_match(now)
-        and (
-            proof.commercial == CommercialProof.MISMATCH
-            or proof.financial == Financial.BLOCKED
-            or proof.lifecycle in (Lifecycle.INACTIVE, Lifecycle.ENDED)
+    if proof is None or not proof.fresh_match(now):
+        return False
+    if proof.lifecycle == Lifecycle.ENDED:
+        return not (
+            proof.complete
+            and proof.commercial == CommercialProof.MATCH
+            and proof.financial == Financial.ALLOWED
+            and proof.one_time_settlement is not None
+            and not proof.one_time_settlement.reversed
         )
+    return (
+        proof.commercial == CommercialProof.MISMATCH
+        or proof.financial == Financial.BLOCKED
+        or proof.lifecycle == Lifecycle.INACTIVE
     )
 
 
@@ -315,8 +324,10 @@ def read_paid_access(factory: SessionFactory, configuration: Settings, token: st
         ids = queries.product_ids(db, user.id)
         visible = ids[: queries.MAX_EVIDENCE_PRODUCTS]
         sources = {
-            purchase.product_id: (purchase, sub, observation, binding, access_basis)
-            for purchase, sub, observation, binding, access_basis in queries.sources(db, user.id, visible)
+            purchase.product_id: (purchase, sub, observation, binding, refund_at)
+            for purchase, sub, observation, binding, refund_at in queries.sources(
+                db, user.id, visible, refund_schema=ORIGINAL_REFUND_SCHEMA
+            )
         }
         granted = {grant.product_id for grant in state.document.grants}
         candidates = {
@@ -343,21 +354,18 @@ def read_paid_access(factory: SessionFactory, configuration: Settings, token: st
         state.require_current(now, MeteringPolicy.for_environment(configuration.app_env))
         products = []
         for product in visible:
-            purchase, sub, observation, binding, access_basis = sources.get(product, (None, None, None, None, None))
+            purchase, sub, observation, binding, refund_at = sources.get(product, (None, None, None, None, None))
             scope = scopes.get(product)
             proof = _retained_proof(observation)
-            negative_observation = observation if _negative(proof, now) else None
-            # A refund can revoke the grant before the next subscription reconciliation.
-            if (
-                negative_observation is None
-                and access_basis is not None
-                and access_basis.evidence_schema_version == ORIGINAL_REFUND_SCHEMA
-                and as_utc(access_basis.observed_at) + SOURCE_TRUST > now
-            ):
-                negative_observation = access_basis
+            negative_at = None
+            if observation is not None and _negative(proof, now):
+                negative_at = as_utc(observation.observed_at)
+            elif refund_at is not None and as_utc(refund_at) + SOURCE_TRUST > now:
+                # A refund can be recorded before the first binding or the next reconciliation.
+                negative_at = as_utc(refund_at)
             if product in granted:
                 status = ProductPaidStatus.CONFIRMED
-            elif negative_observation is not None:
+            elif negative_at is not None:
                 status = ProductPaidStatus.ABSENT
             else:
                 status = ProductPaidStatus.UNAVAILABLE
@@ -407,8 +415,8 @@ def read_paid_access(factory: SessionFactory, configuration: Settings, token: st
                 ProductEvidence(
                     product,
                     status,
-                    as_utc(negative_observation.observed_at)
-                    if status == ProductPaidStatus.ABSENT and negative_observation is not None
+                    negative_at
+                    if status == ProductPaidStatus.ABSENT
                     else (
                         as_utc(sub.last_authoritative_read_at)
                         if sub and sub.projection_valid_until > sub.last_authoritative_read_at

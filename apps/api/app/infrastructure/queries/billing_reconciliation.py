@@ -4,7 +4,7 @@ from datetime import datetime
 from uuid import UUID
 
 from sqlalchemy import Select, and_, func, or_, select
-from sqlalchemy.orm import Session
+from sqlalchemy.orm import InstrumentedAttribute, Session
 
 from app.models import (
     BillingProductAccessScope,
@@ -33,10 +33,11 @@ def retained_one_time_settlement(db: Session, subscription_id: UUID) -> object:
     )
 
 
-def original_refund(db: Session, purchase_id: UUID, *, schema: str) -> tuple[str | None, object] | None:
-    document = BillingStateObservation.evidence_document
-    row = db.execute(
-        select(document["provider_subscription_id"].as_string(), document["one_time_settlement"])
+def original_refund_query(
+    purchase_id: UUID | InstrumentedAttribute[UUID], *, schema: str
+) -> Select[tuple[BillingStateObservation]]:
+    return (
+        select(BillingStateObservation)
         .where(
             BillingStateObservation.purchase_intent_id == purchase_id,
             BillingStateObservation.evidence_schema_version == schema,
@@ -44,6 +45,15 @@ def original_refund(db: Session, purchase_id: UUID, *, schema: str) -> tuple[str
         )
         .order_by(BillingStateObservation.observed_at)
         .limit(1)
+    )
+
+
+def original_refund(db: Session, purchase_id: UUID, *, schema: str) -> tuple[str | None, object] | None:
+    document = BillingStateObservation.evidence_document
+    row = db.execute(
+        original_refund_query(purchase_id, schema=schema).with_only_columns(
+            document["provider_subscription_id"].as_string(), document["one_time_settlement"]
+        )
     ).first()
     return (row[0], row[1]) if row is not None else None
 

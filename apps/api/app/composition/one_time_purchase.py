@@ -466,6 +466,10 @@ async def _provision(
         if target.deadline_review and target.assignment_readback_remaining is None:
             return await delegate(_pause, factory, claim)
         return await delegate(_finish, factory, claim, done=False)
+    # The ledger reads can span a balance change. Retry without reserving an assignment.
+    checked_agreement, _ = await dedicated_agreement(client, purchase, customer, budget, require_open=False)
+    if checked_agreement != current_agreement:
+        return await delegate(_finish, factory, claim, done=False)
     try:
         reserved = await delegate(
             _claim_assignment, factory, claim, purchase, op, customer, point.subscription_id, instance, today

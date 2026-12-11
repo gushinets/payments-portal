@@ -313,6 +313,7 @@ class SharedCheckout:
     [
         "deadline",
         "first_allowance_pending",
+        "first_allowance_pending_after_end",
         "completed_deadline",
         "price_before_create",
         "price_before_widget",
@@ -324,6 +325,7 @@ class SharedCheckout:
         "closed_returned",
         "refund_before_assignment",
         "refund_during_assignment_admission",
+        "refund_during_final_funding_read",
         "refund_at_create_deadline",
         "refund_during_deadline_escalation",
         "deadline_after_payment_review",
@@ -733,7 +735,7 @@ async def test_one_time_provisioning_recovers_or_parks(
                 assert await worker.tick(WorkLane.LOCAL)
                 assert service.read_purchase(factory, purchase.user_id, purchase.id).state == "manual_review"
 
-            if scenario == "first_allowance_pending":
+            if scenario in {"first_allowance_pending", "first_allowance_pending_after_end"}:
                 for _ in range(3):
                     await tick()
                 assert service.read_purchase(factory, purchase.user_id, purchase.id).state == "linked"
@@ -742,6 +744,8 @@ async def test_one_time_provisioning_recovers_or_parks(
                 assert len(paid.products) == 1
                 assert paid.products[0].status == ProductPaidStatus.UNAVAILABLE
                 assert paid.products[0].activation_check == ActivationCheckStatus.CHECKING
+                if scenario == "first_allowance_pending_after_end":
+                    transport.subscriptions[0].update(state=3, subscription_end_date="2026-12-04 09:00:00")
                 await reconcile_subscription(
                     sources.require_lbx(),
                     sources.billing,
@@ -751,6 +755,7 @@ async def test_one_time_provisioning_recovers_or_parks(
                 )
                 paid = read_paid_access(factory, config, TOKEN)
                 assert not paid.document.grants and not paid.document.allowances
+                assert paid.products[0].status == ProductPaidStatus.UNAVAILABLE
                 assert paid.products[0].activation_check == ActivationCheckStatus.CHECKING
                 return
 
@@ -856,13 +861,14 @@ async def test_one_time_provisioning_recovers_or_parks(
             if scenario in {
                 "refund_before_assignment",
                 "refund_during_assignment_admission",
+                "refund_during_final_funding_read",
                 "refund_at_create_deadline",
                 "refund_during_deadline_escalation",
                 "deadline_after_payment_review",
             }:
                 await tick()
                 assert transport.creates("/subscriptions") == 1 and transport.assignment_count == 0
-                if scenario != "refund_during_assignment_admission":
+                if scenario not in {"refund_during_assignment_admission", "refund_during_final_funding_read"}:
                     transport.funding = "returned"
                 if scenario == "refund_at_create_deadline":
                     await expire_create()
@@ -889,6 +895,26 @@ async def test_one_time_provisioning_recovers_or_parks(
                             racing.setattr(one_time_purchase, "verify_one_time_offer", return_payment_after_offer_check)
                             await tick()
                         assert transport.assignment_count == 0
+                    elif scenario == "refund_during_final_funding_read":
+                        respond = transport.respond
+                        method_reads = 0
+
+                        def refund_after_movements(request: httpx.Request) -> httpx.Response:
+                            nonlocal method_reads
+                            if request.url.path.endswith("/payment_methods"):
+                                method_reads += 1
+                                if method_reads == 2:
+                                    # The final ledger already returned the posted payment and its movement.
+                                    transport.funding = "returned"
+                            return respond(request)
+
+                        with monkeypatch.context() as racing:
+                            racing.setattr(lbx, "handler", refund_after_movements)
+                            await tick()
+                        assert method_reads == 2 and transport.assignment_count == 0
+                        with factory() as db:
+                            assert "assignment" not in db.get(BillingWorkItem, op.id).payload_document
+                        await tick()
                     else:
                         await tick()
                     reviewed = service.read_purchase(factory, purchase.user_id, purchase.id)
@@ -1848,6 +1874,19 @@ async def test_widget_purchase_recovers_once_and_refund_survives_stale_read(
                     sources, config, factory=factory, request=request, principal="os-euid:29001"
                 )
                 assert result["outcome"] == "resolved"
+            elif scenario == "first_binding_refund":
+                current = service.read_purchase(factory, purchase.user_id, purchase.id)
+                current_op = next(item for item in current.operations if item.id == op.id)
+                customer = service.customer_for_purchase(factory, config, current)
+                async with sources.billing.operation(bound_scope=False) as budget:
+                    assert await purchase_recovery.recover_one(
+                        sources, config, current, current_op, customer, factory, budget=budget
+                    )
+                paid = read_paid_access(factory, config, TOKEN)
+                assert not paid.document.grants and not paid.document.allowances
+                assert paid.products[0].status == ProductPaidStatus.ABSENT
+                assert paid.products[0].observed_at == observed.observed_at
+                assert paid.products[0].activation_check is None
             await process(BillingWorkKind.ONE_TIME_PURCHASE)
             await reconcile_subscription(
                 sources.require_lbx(),
