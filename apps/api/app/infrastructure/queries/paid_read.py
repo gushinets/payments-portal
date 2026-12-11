@@ -75,8 +75,11 @@ def sources(
     original_refund_at = (
         original_refund_query(PurchaseIntent.purchase_intent_id, schema=refund_schema)
         .where(
-            BillingStateObservation.evidence_document["provider_subscription_id"].as_string()
-            == ExternalSubscription.external_subscription_id
+            or_(
+                ExternalSubscription.subscription_id.is_(None),
+                BillingStateObservation.evidence_document["provider_subscription_id"].as_string()
+                == ExternalSubscription.external_subscription_id,
+            )
         )
         .with_only_columns(BillingStateObservation.observed_at)
         .correlate(PurchaseIntent, ExternalSubscription)

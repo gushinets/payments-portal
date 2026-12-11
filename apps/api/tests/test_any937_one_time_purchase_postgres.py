@@ -317,6 +317,7 @@ class SharedCheckout:
         "completed_deadline",
         "price_before_create",
         "price_before_widget",
+        "payment_during_widget_reopen",
         "unsellable_before_widget",
         "disabled_metric",
         "short",
@@ -702,6 +703,21 @@ async def test_one_time_provisioning_recovers_or_parks(
                 await release_confirmed(saved, expected_price=Decimal(price))
             return
         await bootstrap_account(sources, config, factory=factory, token=TOKEN, purchase_id=purchase.id)
+        if scenario == "payment_during_widget_reopen":
+            respond = transport.respond
+
+            def post_payment_after_movements(request: httpx.Request) -> httpx.Response:
+                if request.url.path.endswith("/payment_methods"):
+                    transport.funding = "credited"
+                return respond(request)
+
+            with monkeypatch.context() as racing:
+                racing.setattr(lbx, "handler", post_payment_after_movements)
+                with pytest.raises(BillingRefused, match="purchase_pending"):
+                    await bootstrap_account(sources, config, factory=factory, token=TOKEN, purchase_id=purchase.id)
+            assert transport.funding == "credited"
+            assert transport.creates("/subscriptions") == transport.assignment_count == 0
+            return
         transport.funding = "credited"
         op = next(op for op in purchase.operations if op.kind == ExternalCreateOperationKind.SUBSCRIPTION)
 
@@ -1861,13 +1877,14 @@ async def test_widget_purchase_recovers_once_and_refund_survives_stale_read(
                 assert observed.evidence_document["one_time_settlement"]["reversed"] is True
                 if scenario == "concurrent_first_binding_refund":
                     assert observed.subscription_id == service.linked_subscription_id(factory, purchase)
-                    paid = read_paid_access(factory, config, TOKEN)
-                    assert paid.products[0].status == ProductPaidStatus.ABSENT
-                    assert paid.products[0].observed_at == observed.observed_at
-                    assert paid.products[0].activation_check is None
-                    assert not paid.document.grants and not paid.document.allowances
                 else:
                     assert observed.purchase_intent_id == purchase.id
+                    assert db.scalar(select(ExternalSubscription)) is None
+            paid = read_paid_access(factory, config, TOKEN)
+            assert paid.products[0].status == ProductPaidStatus.ABSENT
+            assert paid.products[0].observed_at == observed.observed_at
+            assert paid.products[0].activation_check is None
+            assert not paid.document.grants and not paid.document.allowances
             transport.funding = "settled"  # Original posted ledger delivered after the full refund.
             if scenario == "first_binding_operator_refund":
                 result = await resolve_review(

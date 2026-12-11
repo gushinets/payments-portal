@@ -279,6 +279,12 @@ async def _verify_one_time_widget(
             user_id=agreement.user_id, agreement_id=agreement.agreement_id, budget=budget
         )
         ledger = await read_ledger(client, agreement, since, current_billing_date(), budget)
+        if rows or not ledger.awaiting_widget(agreement, amount):
+            raise PurchaseRefused("purchase_pending", 409)
+        # A payment from an earlier Widget can post during the sequential ledger reads.
+        checked_agreement, _ = await dedicated_agreement(client, purchase, customer, budget)
+        if checked_agreement != agreement:
+            raise PurchaseRefused("purchase_pending", 409)
     except PurchaseRefused as error:
         if error.code == TERMS_CHANGED:
             await run_in_threadpool(financial.changed_unsent_terms, factory, purchase)
@@ -287,8 +293,6 @@ async def _verify_one_time_widget(
         operation = next(op for op in purchase.operations if op.kind == Kind.SUBSCRIPTION)
         await run_in_threadpool(financial.financial_pending, factory, purchase, operation, conflict=True)
         raise PurchaseRefused("purchase_review_required", 409) from None
-    if rows or not ledger.awaiting_widget(agreement, amount):
-        raise PurchaseRefused("purchase_pending", 409)
 
 
 async def bootstrap_account(
