@@ -5,6 +5,7 @@ import logging
 from collections.abc import AsyncIterator
 from datetime import UTC, datetime, timedelta
 from email.utils import format_datetime
+from time import monotonic
 
 import httpx
 import pytest
@@ -20,6 +21,7 @@ from app.integrations.lbx.errors import (
     LbxTimeout,
     LbxUnavailable,
 )
+from app.integrations.lbx.financial import NewSubscription
 from apps.api.tests.support.lbx import (
     FIXTURES,
     PASSWORD,
@@ -41,6 +43,57 @@ pytestmark = pytest.mark.anyio
 @pytest.fixture
 def anyio_backend() -> str:
     return "asyncio"
+
+
+@pytest.mark.parametrize("cleanup_hangs", [False, True])
+async def test_subscription_wait_timeout_preserves_transport_state(cleanup_hangs: bool) -> None:
+    closing = asyncio.Event()
+    allow_close = asyncio.Event()
+    closed = asyncio.Event()
+    if not cleanup_hangs:
+        allow_close.set()
+
+    class SlowCreate(httpx.AsyncByteStream):
+        async def __aiter__(self) -> AsyncIterator[bytes]:
+            yield b'{"code":503'
+            await asyncio.Event().wait()
+
+        async def aclose(self) -> None:
+            closing.set()
+            await allow_close.wait()
+            closed.set()
+
+    def respond(request: httpx.Request) -> httpx.Response:
+        if request.url.path.endswith("/auth"):
+            return fixture_response("auth")
+        assert request.method == "POST" and request.url.path.endswith("/subscriptions")
+        return httpx.Response(503, stream=SlowCreate(), headers={"Content-Type": "application/json"})
+
+    command = NewSubscription(
+        agreement_id=456, tariff_id=701, period_id=901, tariff_service_id=1001, quantity=1, outer_id="frozen"
+    )
+    async with lbx_source(httpx.MockTransport(respond)) as (client, owner):
+        async with owner.operation(bound_scope=False) as budget:
+            await client.prepare_customer_create(budget=budget)
+            budget.limit_deadline(monotonic() + 0.25, max_cleanup_seconds=0.05)
+            try:
+                if cleanup_hangs:
+                    with pytest.raises(PreflightDeadlineExceeded):
+                        await client.create_subscription(command, budget=budget)
+                    assert closing.is_set() and not closed.is_set()
+                else:
+                    with pytest.raises(LbxTimeout) as expired:
+                        await client.create_subscription(command, budget=budget)
+                    facts = expired.value.response_facts
+                    assert facts is not None and (facts.method, facts.endpoint, facts.http_status) == (
+                        "POST",
+                        "/subscriptions",
+                        503,
+                    )
+                    assert closed.is_set()
+            finally:
+                allow_close.set()
+            await asyncio.wait_for(closed.wait(), timeout=1)
 
 
 @pytest.mark.parametrize("persistent", [False, True])

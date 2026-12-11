@@ -8,12 +8,17 @@ from sqlalchemy.orm import Session
 from app.domains.billing.operator_contracts import OriginalOperationProof
 from app.domains.billing.reconciliation_contracts import CommercialProof, IdentityProof
 from app.domains.billing.work import enroll_subscription
+from app.domains.identity.services.auth import as_utc
+from app.infrastructure.persistence.billing_work import ensure_recovery
+from app.infrastructure.queries.billing_customers import recovery_work
+from app.infrastructure.queries.billing_reconciliation import database_now
 from app.infrastructure.queries.billing_reconciliation import scope as access_scope
-from app.domains.purchases.contracts import PreparedSubscriptionObservation, PurchaseRefused
+from app.domains.purchases.contracts import PreparationIncident, PreparedSubscriptionObservation, PurchaseRefused
 from app.models import (
     BillingProductAccessScope,
     BillingStateObservation,
     BillingStateObservationKind,
+    BillingWorkState,
     ExternalCreateOperation,
     ExternalCreateOperationKind as Kind,
     ExternalCreateOperationState as State,
@@ -23,6 +28,18 @@ from app.models import (
     PurchaseIntent,
     PurchaseIntentState as IntentState,
 )
+
+
+def record_preparation_incident(db: Session, operation: ExternalCreateOperation, incident: PreparationIncident) -> None:
+    if operation.operation_state != State.PENDING or operation.unknown_since is not None:
+        return
+    work = recovery_work(db, operation.create_operation_id)
+    if work is None:
+        ensure_recovery(db, str(operation.create_operation_id), as_utc(database_now(db)))
+        work = recovery_work(db, operation.create_operation_id)
+        assert work is not None
+        work.work_state = BillingWorkState.DONE
+    work.payload_document = {**work.payload_document, "last_failure": {"code": incident.value}}
 
 
 def record_first_binding(
@@ -87,12 +104,15 @@ def record_first_binding(
         row.state_updated_at = proof.read_finished_at
     if sub is not None or proof.agreement_close_date is not None:
         document = asdict(observation) if observation else {"agreement_id": str(provider_id)}
+        subscription_proof = proof.subscription.document() if proof.subscription else None
+        if subscription_proof is not None:
+            document["point_fact"] = subscription_proof["point_fact"]
         document["original_proof"] = {
             "request_digest": proof.request_digest,
             "read_started_at": proof.read_started_at.isoformat(),
             "read_finished_at": proof.read_finished_at.isoformat(),
             "agreement_close_date": proof.agreement_close_date,
-            "subscription": proof.subscription.document() if proof.subscription else None,
+            "subscription": subscription_proof,
         }
         scope = None
         if sub is None:

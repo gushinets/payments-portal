@@ -12,6 +12,8 @@ from app.domains.billing.first_activation import (
     handle_widget_wakeup,
     record_first_activation_inventory,
 )
+from app.domains.billing.late_inventory_rechecks import require_clear_late_scope
+from app.domains.billing.purchase_resolution_audit import subscription_objects_retired
 from app.domains.billing.paid_access import apply_paid_source, commit_paid_state, resolve_access_end
 from app.domains.billing.paid_deadlines import effective_deadline
 from app.domains.billing.paid_policy import MeteringPolicy, PaidDecision, paid_decision
@@ -27,6 +29,7 @@ from app.domains.billing.reconciliation_contracts import (
     RetainCalendar,
     SubscriptionProof,
 )
+from app.domains.billing.reconciliation_evidence import lock_reconciliation
 from app.domains.catalog.publication import SessionFactory
 from app.domains.identity.services.auth import as_utc
 from app.domains.purchases import service
@@ -36,7 +39,6 @@ from app.domains.billing.work import (
     RECONCILIATION,
     key,
     schedule_reconciliation,
-    verify_claim,
 )
 from app.domains.billing.work_contracts import WorkClaim
 from app.domains.billing.operator_contracts import ReviewResolution
@@ -44,7 +46,6 @@ from app.models import (
     BillingProductAccessScope,
     BillingStateObservation,
     BillingStateObservationKind,
-    BillingWorkKind,
     ExternalBillingCustomerBindingState as Binding,
     ExternalCreateOperationKind as Kind,
     ExternalCreateOperationState as State,
@@ -205,67 +206,33 @@ def apply_reconciliation(
     clock_skew_seconds: int | None = None,
     metering_policy: MeteringPolicy = MeteringPolicy.NONPRODUCTION,
     retain_calendar: RetainCalendar | None = None,
+    after: ReconciliationResult | None = None,
 ) -> ReconciliationResult:
     """Recheck permanent provenance and current fences before any fact changes."""
     with factory() as db:
         purchase = subject.purchase
-        user = lock_user(db, purchase.user_id)
-        customer = lock_customer(db, purchase.customer_id)
-        customer_op = customer_operation(db, customer.customer_id)
-        row = service._locked(db, purchase)
-        operations = purchases.operations(db, purchase.id, lock=True)
-        scope = queries.scope(db, purchase.user_id, purchase.accepted.selection.product_id)
-        current = queries.subscription(db, subject.subscription_id, lock=True)
-        now = as_utc(queries.database_now(db))
-        if current is None or scope is None or not subject.accepts_read(current, proof, now):
-            raise BillingRefused("subscription_reconciliation_stale", 409)
-        if (
-            current.purchase_intent_id != purchase.id
-            or current.user_id != purchase.user_id
-            or current.product_id != purchase.accepted.selection.product_id
-            or current.customer_id != purchase.customer_id
-            or current.mapping_revision_id != purchase.accepted.meaning.revision_id
-            or current.external_billing_account_id != purchase.account_id
-            or current.external_subscription_id != subject.provider_subscription_id
-            or current.external_agreement_id != subject.agreement_id
-            or service.accepted(row) != purchase.accepted
-            or customer.binding_state != Binding.BOUND
-            or customer.provider_customer_id != subject.customer.provider_id
-            or customer.billing_customer_key != subject.customer.outer_key
-            or customer.provider_origin != purchase.accepted.provider_origin
-            or customer_op is None
-            or customer_op.create_operation_id != subject.customer.operation_id
-            or customer_op.request_correlation_key != subject.customer.outer_key
-            or customer_op.send_fence != subject.customer.fence
-            or customer_op.operation_state != State.BOUND
-            or customer_op.bound_external_object_id != subject.customer.provider_id
-            or {
-                (
-                    op.create_operation_id,
-                    op.operation_kind,
-                    op.request_correlation_key,
-                    op.bound_external_object_id,
-                    op.send_fence,
-                    op.operation_state,
-                )
-                for op in operations
-            }
-            != {(op.id, op.kind, op.key, op.bound_id, op.fence, op.state) for op in purchase.operations}
-        ):
-            raise BillingRefused("subscription_provenance_changed", 409)
+        started, finished = proof.read_started_at, proof.read_finished_at
+        if after is None:
+            target = lock_reconciliation(db, subject, started, finished, work_claim)
+        else:
+            if (
+                after.subject != subject
+                or resolution is not None
+                or proof.identity != IdentityProof.CONFLICT
+                or proof.reasons != ("subscription_identity_conflict",)
+            ):
+                raise ValueError("a deferred relationship conflict must follow its canonical read")
+            target = lock_reconciliation(db, subject, started, finished, work_claim, after=after)
+        user, customer, customer_op = target.user, target.customer, target.customer_op
+        row, operations, scope = target.row, target.operations, target.scope
+        current, now, queue_row = target.subscription, target.now, target.queue_row
         subscription_claim = None
         reconciliation_window = None
         attempt = None
         inventory_attempt = None
-        if work_claim is not None:
-            if work_claim.kind == RECONCILIATION and work_claim.reference == str(current.subscription_id):
+        if work_claim is not None and queue_row is not None:
+            if work_claim.kind == RECONCILIATION:
                 subscription_claim = work_claim
-            elif work_claim.kind != BillingWorkKind.CUSTOMER_INVENTORY or work_claim.reference != str(
-                purchase.customer_id
-            ):
-                raise BillingRefused("billing_work_stale", 409)
-            queue_row = verify_claim(db, work_claim)
-            if subscription_claim is not None:
                 attempt = ReconciliationAttempt(
                     generation=subscription_claim.generation, number=queue_row.attempt_count
                 )
@@ -274,18 +241,10 @@ def apply_reconciliation(
                 # Capture the link before scheduling consumes the Widget wakeup.
                 if wakeup and (wakeup.generation == attempt.generation or wakeup.running_attempt == attempt):
                     reconciliation_window = wakeup.window
-            elif queue_row.coalescing_key != f"{purchase.account_id}:{purchase.customer_id}":
-                raise BillingRefused("billing_work_stale", 409)
             else:
                 inventory_attempt = InventoryAttempt.from_claim(queue_row, work_claim, subject.fence)
-        latest = (
-            db.get(BillingStateObservation, current.latest_observation_id) if current.latest_observation_id else None
-        )
-        if latest is not None and as_utc(latest.observed_at) > proof.read_started_at:
-            raise BillingRefused("subscription_reconciliation_stale", 409)
         if retain_calendar is not None:
-            proof = retain_calendar(db, current, purchase.accepted, proof, latest)
-        service._verify_original_consent(db, row, purchase.accepted)
+            proof = retain_calendar(db, current, purchase.accepted, proof, target.latest_observation)
         due = effective_deadline(scope)
         if due is not None and due <= now:
             # Preserve the expired revision before applying new proof in the same transaction.
@@ -312,12 +271,15 @@ def apply_reconciliation(
                 or proof.read_finished_at >= resolution.expires_at - timedelta(seconds=30)
             ):
                 raise BillingRefused("billing_review_proof_incomplete", 409)
-            if resolution.request.resolution == "select-primary" and (
-                clock_skew_seconds is None
-                or paid_decision(proof) != PaidDecision.GRANT
-                or scope.primary_subscription_id not in {None, current.subscription_id}
-            ):
-                raise BillingRefused("billing_review_primary_unavailable", 409)
+            if resolution.request.resolution == "select-primary":
+                require_clear_late_scope(db, row)
+                if (
+                    clock_skew_seconds is None
+                    or paid_decision(proof) != PaidDecision.GRANT
+                    or scope.primary_subscription_id not in {None, current.subscription_id}
+                    or subscription_objects_retired(db, current)
+                ):
+                    raise BillingRefused("billing_review_primary_unavailable", 409)
             resolved_case = authorize_resolution(db, resolution, row, operations, current, restoring=True)
             if resolution.request.resolution == "select-primary":
                 scope.primary_subscription_id = current.subscription_id

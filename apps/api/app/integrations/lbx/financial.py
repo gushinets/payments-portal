@@ -25,6 +25,10 @@ from app.models import (
 
 Id = Annotated[int, Field(strict=True, gt=0)]
 EMPTY_CALENDAR = {None, "", "0000-00-00", "0000-00-00 00:00:00", "1970-01-01", "1970-01-01 00:00:00"}
+WAITING_SUBSCRIPTION_STATE = -2
+SCHEDULED_SUBSCRIPTION_STATE = -1
+PROCESSING_SUBSCRIPTION_STATE = 0
+ACTIVE_SUBSCRIPTION_STATE = 2
 
 
 class Agreement(PrivateDto):
@@ -53,6 +57,7 @@ class Subscription(PrivateDto):
     subscription_id: Id
     agreement_id: Id
     tariff_id: Id
+    outer_id: str | None = None
     period_id: Id | None = None
     period_type: int | None = None
     period_length: int | None = None
@@ -150,9 +155,13 @@ def prove_agreement(point: Agreement, *, user_id: int, seller_id: int, number: s
         raise LbxScopeMismatch()
 
 
+def agreement_has_no_close_date(point: Agreement) -> bool:
+    return point.close_date in EMPTY_CALENDAR
+
+
 def agreement_is_closed(point: Agreement) -> bool:
     """Validate calendar evidence without assigning a timezone or an instant."""
-    if point.close_date in EMPTY_CALENDAR:
+    if agreement_has_no_close_date(point):
         return False
     if not re.fullmatch(r"[0-9]{4}-[0-9]{2}-[0-9]{2}(?: [0-9]{2}:[0-9]{2}:[0-9]{2})?", point.close_date):
         raise LbxResponseInvalid()
@@ -166,12 +175,28 @@ def agreement_is_closed(point: Agreement) -> bool:
 def subscription_lifecycle(point: Subscription) -> tuple[Lifecycle, Financial, SubscriptionLifecycleReason]:
     """Recognized canonical states; unknown codes never prove a negative."""
     states = {
-        (-2, 0): (Lifecycle.INACTIVE, Financial.BLOCKED, SubscriptionLifecycleReason.WAITING),
-        (-1, 0): (Lifecycle.INACTIVE, Financial.BLOCKED, SubscriptionLifecycleReason.INACTIVE),
-        (0, 0): (Lifecycle.INACTIVE, Financial.BLOCKED, SubscriptionLifecycleReason.INACTIVE),
-        (2, 0): (Lifecycle.ACTIVE, Financial.ALLOWED, SubscriptionLifecycleReason.ACTIVE),
-        (2, 1): (Lifecycle.ACTIVE, Financial.BLOCKED, SubscriptionLifecycleReason.FINANCIAL_BLOCK),
-        (2, 3): (Lifecycle.ACTIVE, Financial.BLOCKED, SubscriptionLifecycleReason.ADMINISTRATIVE_BLOCK),
+        (WAITING_SUBSCRIPTION_STATE, 0): (Lifecycle.INACTIVE, Financial.BLOCKED, SubscriptionLifecycleReason.WAITING),
+        (SCHEDULED_SUBSCRIPTION_STATE, 0): (
+            Lifecycle.INACTIVE,
+            Financial.BLOCKED,
+            SubscriptionLifecycleReason.INACTIVE,
+        ),
+        (PROCESSING_SUBSCRIPTION_STATE, 0): (
+            Lifecycle.INACTIVE,
+            Financial.BLOCKED,
+            SubscriptionLifecycleReason.INACTIVE,
+        ),
+        (ACTIVE_SUBSCRIPTION_STATE, 0): (Lifecycle.ACTIVE, Financial.ALLOWED, SubscriptionLifecycleReason.ACTIVE),
+        (ACTIVE_SUBSCRIPTION_STATE, 1): (
+            Lifecycle.ACTIVE,
+            Financial.BLOCKED,
+            SubscriptionLifecycleReason.FINANCIAL_BLOCK,
+        ),
+        (ACTIVE_SUBSCRIPTION_STATE, 3): (
+            Lifecycle.ACTIVE,
+            Financial.BLOCKED,
+            SubscriptionLifecycleReason.ADMINISTRATIVE_BLOCK,
+        ),
         (3, 0): (Lifecycle.ENDED, Financial.BLOCKED, SubscriptionLifecycleReason.ENDED),
         (3, 1): (Lifecycle.ENDED, Financial.BLOCKED, SubscriptionLifecycleReason.ENDED),
         (3, 3): (Lifecycle.ENDED, Financial.BLOCKED, SubscriptionLifecycleReason.ENDED),

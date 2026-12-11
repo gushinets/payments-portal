@@ -49,22 +49,29 @@ async def live_original(
                 # purchase may resume when its accepted capability is available;
                 # current test-offer quantities never reprice this acceptance.
                 raise PurchaseRefused("purchase_technical_terms_unavailable", 503) from None
-        offer = await read_current_offer(
-            sources.require_lbx(), selection=purchase.accepted.selection, configuration=configuration, budget=budget
-        )
+        matches = await original_lbx_terms_match(sources, configuration, purchase, budget=budget)
     except CatalogProductNotFound:
         await run_in_threadpool(financial.changed_unsent_terms, factory, purchase)
         return False
-    except SelectedOfferRefused as error:
-        if error.kind != OfferRefusalKind.NOT_SELLABLE:
-            raise
-        await run_in_threadpool(financial.changed_unsent_terms, factory, purchase)
-        return False
-    # Recompute immutable historical fields under the current comparison and
-    # connection scope. Historical account FKs and accepted digests stay unchanged.
-    if offer.fingerprint != current_offer_fingerprint(
-        configuration.lbx_external_billing_account_id, purchase.accepted.selection, purchase.accepted.offer
-    ):
+    if not matches:
         await run_in_threadpool(financial.changed_unsent_terms, factory, purchase)
         return False
     return True
+
+
+async def original_lbx_terms_match(
+    sources: SourceResources, configuration: Settings, purchase: Purchase, *, budget: PreflightBudget
+) -> bool:
+    try:
+        offer = await read_current_offer(
+            sources.require_lbx(), selection=purchase.accepted.selection, configuration=configuration, budget=budget
+        )
+    except SelectedOfferRefused as error:
+        if error.kind != OfferRefusalKind.NOT_SELLABLE:
+            raise
+        return False
+    # Recompute immutable historical fields under the current comparison and
+    # connection scope. Historical account FKs and accepted digests stay unchanged.
+    return offer.fingerprint == current_offer_fingerprint(
+        configuration.lbx_external_billing_account_id, purchase.accepted.selection, purchase.accepted.offer
+    )

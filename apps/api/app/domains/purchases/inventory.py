@@ -1,15 +1,18 @@
 """Local versions and admission effects for the shared scoped inventory."""
 
-from uuid import uuid4
+from uuid import UUID, uuid4
 
 from sqlalchemy.orm import Session
 
+from app.domains.billing.contracts import CustomerOpen
 from app.domains.billing.customers import lock_customer
 from app.domains.billing.customer_reviews import customer_admission_reviews
 from app.domains.catalog.publication import SessionFactory
 from app.domains.purchases import service
-from app.domains.purchases.contracts import Purchase
+from app.domains.purchases.contracts import PreparationIncident, Purchase
+from app.domains.purchases.financial_points import lock_original_customer
 from app.domains.purchases.inventory_contracts import InventoryResult, InventoryStale
+from app.domains.purchases.preparation import record_preparation_incident
 from app.infrastructure.queries import purchases as queries
 from app.infrastructure.queries.billing_customers import customer_operation
 from app.models import ExternalBillingCustomerBindingState as Binding, ExternalCreateOperationState as State
@@ -71,15 +74,38 @@ def invalidate_unsent(db: Session, purchase: Purchase) -> bool:
     return changed
 
 
-def block_admission(factory: SessionFactory, result: InventoryResult, purchase: Purchase) -> None:
+def record_closed_agreement_incident(factory: SessionFactory, purchase: Purchase, customer: CustomerOpen) -> None:
+    """Retain a pre-send interruption while the point read's bindings are current."""
     with factory() as db:
-        service._locked(db, purchase)
+        row = service._locked(db, purchase)
+        _, subscription = queries.operations(db, purchase.id, lock=True)
+        if not same_purchase(service._snapshot(db, row), purchase):
+            return
+        lock_original_customer(db, row, purchase, customer)
+        record_preparation_incident(db, subscription, PreparationIncident.AGREEMENT_CLOSED)
+        db.commit()
+
+
+def block_admission(
+    factory: SessionFactory, result: InventoryResult, purchase: Purchase, *, record_incident_for: UUID | None = None
+) -> None:
+    from app.domains.billing.late_inventory_rechecks import require_no_open_late_case
+
+    with factory() as db:
+        row = service._locked(db, purchase)
         validate_inventory(db, result)
+        require_no_open_late_case(db, row)
         if invalidate_unsent(db, purchase):
             from app.core.time import utc_now
             from app.models import PurchaseIntentState
 
-            row = service._locked(db, purchase)
             row.state = PurchaseIntentState.AWAITING_EXTERNAL_RESULT
             row.state_updated_at = utc_now()
+        if record_incident_for is not None:
+            operation = next(
+                op
+                for op in queries.operations(db, purchase.id, lock=True)
+                if op.create_operation_id == record_incident_for
+            )
+            record_preparation_incident(db, operation, PreparationIncident.INVENTORY_INCOMPLETE)
         db.commit()

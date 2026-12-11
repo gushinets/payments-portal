@@ -91,8 +91,8 @@ async def recover_operation(
     try:
         subject = await delegate(recovery.subject, factory, configuration, claim)
     except BillingRefused as error:
-        if error.code == "billing_work_stale" and await delegate(recovery.recovery_paused, factory, claim):
-            return  # Deadline can revoke a claim before its first source read.
+        if error.code == "billing_work_stale" and await delegate(recovery.recovery_is_settled, factory, claim):
+            return
         raise
     if subject is None:
         return  # Fixed deadline reached; provider-free escalation owns notification.
@@ -122,8 +122,8 @@ async def recover_operation(
             work.retry_work, factory, claim, error=error.code if error.code == "billing_busy" else "recovery_incomplete"
         )
         if not saved:
-            if await delegate(recovery.recovery_paused, factory, claim):
-                return  # Deadline deliberately revoked this owner's late result.
+            if await delegate(recovery.recovery_is_settled, factory, claim):
+                return  # The settled job supersedes this attempt's late result.
             raise BillingRefused("billing_work_stale", 409) from error
         return
     await delegate(recovery.finish_recovery, factory, claim)
@@ -185,7 +185,9 @@ async def _inventory_customer(
     reason = (
         "inventory_conflict"
         if result.conflicts
-        else ("inventory_incomplete" if not result.complete or result.pending else None)
+        else (
+            "inventory_incomplete" if not result.complete or result.pending or result.late_incomplete_products else None
+        )
     )
     result = await delegate(persist_discoveries, factory, claim, result)
     await delegate(

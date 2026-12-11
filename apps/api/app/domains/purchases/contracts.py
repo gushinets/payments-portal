@@ -2,14 +2,17 @@
 
 from __future__ import annotations
 
-from dataclasses import dataclass, replace
+from collections.abc import Mapping
+from dataclasses import dataclass, field, replace
 from datetime import date, datetime
+from enum import StrEnum
 from typing import Literal
 from uuid import UUID
 
-from pydantic import BaseModel, ConfigDict, Field, model_validator
+from pydantic import BaseModel, ConfigDict, Field, ValidationError, model_validator
 
 from app.domains.billing.contracts import BillingRefused
+from app.domains.billing.financial_point import FinancialPointHistory, ProviderObjectId
 from app.domains.catalog.product_link import CurrentOffer, ProductLinkRequest
 from app.domains.catalog.mapping_evidence import Digest
 from app.domains.purchases.technical_terms import AcceptedTechnicalTerms
@@ -19,6 +22,8 @@ from app.models import ExternalCreateOperationKind, ExternalCreateOperationState
 type FinancialRequestDocument = dict[str, str | int | bool | list[dict[str, int]]]
 type FinancialFailureFacts = dict[str, str | int | None]
 MAX_PURCHASE_LEGAL_DOCUMENTS = 20
+ACCEPTED_TERMS_CHANGED_AFTER_PREPARATION = "accepted_terms_changed_after_preparation"
+SUBSCRIPTION_REPLAY_FIELD = "subscription_replay"
 
 
 @dataclass(frozen=True)
@@ -49,11 +54,54 @@ class PurchaseRefused(BillingRefused):
     pass
 
 
+class PreparationIncident(StrEnum):
+    INVENTORY_INCOMPLETE = "purchase_inventory_incomplete"
+    AGREEMENT_CLOSED = "purchase_agreement_closed_before_subscription"
+
+
+class SubscriptionSendInterruption(StrEnum):
+    TIMEOUT = "timeout"
+    CONNECTION_LOST = "connection_lost"
+
+
+class SubscriptionReplayEvidence(BaseModel):
+    model_config = ConfigDict(extra="forbid", frozen=True)
+
+    send_fence: UUID
+    interruption: SubscriptionSendInterruption
+    unsent_replay_fence: UUID | None = None
+
+    def applies_to(self, fence: UUID | None) -> bool:
+        return (self.unsent_replay_fence or self.send_fence) == fence
+
+    @classmethod
+    def from_work_payload(cls, payload: Mapping[str, object]) -> SubscriptionReplayEvidence | None:
+        if SUBSCRIPTION_REPLAY_FIELD not in payload:
+            return None
+        try:
+            return cls.model_validate(payload[SUBSCRIPTION_REPLAY_FIELD])
+        except ValidationError:
+            raise PurchaseRefused("purchase_history_unproven", 409) from None
+
+
+@dataclass(frozen=True)
+class EmptySubscriptionLookup:
+    provider_customer_id: str
+    agreement_id: str
+    outer_id: str
+
+
 class PurchaseInventoryIncomplete(PurchaseRefused):
     """Absence of complete inventory proof permits a later read, never a send."""
 
     def __init__(self) -> None:
-        super().__init__("purchase_inventory_incomplete", 409)
+        super().__init__(PreparationIncident.INVENTORY_INCOMPLETE, 409)
+
+
+class HistoricalRecoveryIncomplete(PurchaseInventoryIncomplete):
+    def __init__(self, subscription_ids: tuple[ProviderObjectId, ...]) -> None:
+        super().__init__()
+        self.subscription_ids = subscription_ids
 
 
 class LegalSelection(BaseModel):
@@ -149,10 +197,22 @@ class FinancialOperation:
     last_failure_code: str | None = None
     agreement_create_date: date | None = None
     agreement_closed: bool = False
+    point_history: FinancialPointHistory | None = field(default=None, compare=False, repr=False)
+    can_replay_subscription: bool = field(default=False, compare=False)
+
+    @property
+    def pre_send_review(self) -> bool:
+        return self.state == ExternalCreateOperationState.MANUAL_REVIEW and self.deadline is None
 
     def admission_snapshot(self) -> FinancialOperation:
         """Keep every admission field except mutable failure observations."""
         return replace(self, last_failure=None, last_failure_code=None)
+
+
+@dataclass(frozen=True)
+class SubscriptionReplayClaim:
+    operation: FinancialOperation
+    monotonic_deadline: float
 
 
 @dataclass(frozen=True)

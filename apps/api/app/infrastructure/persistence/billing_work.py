@@ -8,7 +8,7 @@ from sqlalchemy.dialects.postgresql import insert as pg_insert
 from sqlalchemy.dialects.sqlite import insert as sqlite_insert
 from sqlalchemy.orm import Session
 
-from app.models import BillingWorkItem, BillingWorkKind
+from app.models import BillingWorkItem, BillingWorkKind, BillingWorkState
 
 RECURRING_INDEX = (
     "work_kind IN ('subscription_reconciliation', 'subscription_trust_expiry', "
@@ -79,7 +79,7 @@ def coalesce(
     db.execute(statement)
 
 
-def ensure_recovery(db: Session, operation_id: str, due: datetime) -> None:
+def ensure_recovery(db: Session, operation_id: str, due: datetime, *, done: bool = False) -> None:
     """Preserve receipt payload and send lease when repairing a missing queue row."""
     insert = pg_insert if db.get_bind().dialect.name == "postgresql" else sqlite_insert
     db.execute(
@@ -94,7 +94,7 @@ def ensure_recovery(db: Session, operation_id: str, due: datetime) -> None:
             payload_document={},
             priority=0,
             next_attempt_at=due,
-            work_state="pending",
+            work_state=BillingWorkState.DONE if done else BillingWorkState.PENDING,
             enqueue_generation=0,
             attempt_count=0,
         )

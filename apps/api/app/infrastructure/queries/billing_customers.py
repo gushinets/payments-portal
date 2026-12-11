@@ -26,7 +26,7 @@ CUSTOMER_STATEMENT_TIMEOUT_MS = 2000
 
 
 class BillingRowLockBusy(Exception):
-    """A bounded user/customer row lock could not be acquired."""
+    """A bounded billing row lock could not be acquired."""
 
 
 def _bound_transaction(db: Session) -> None:
@@ -42,11 +42,14 @@ def _bound_transaction(db: Session) -> None:
         )
 
 
-def lock_user(db: Session, user_id: UUID) -> User:
+def lock_user(db: Session, user_id: UUID, *, nowait: bool = False) -> User:
     _bound_transaction(db)
     try:
         return db.scalars(
-            select(User).where(User.id == user_id).with_for_update().execution_options(populate_existing=True)
+            select(User)
+            .where(User.id == user_id)
+            .with_for_update(nowait=nowait)
+            .execution_options(populate_existing=True)
         ).one()
     except DBAPIError as error:
         if getattr(error.orig, "sqlstate", None) == "55P03":
@@ -157,23 +160,26 @@ def foreign_customer(db: Session, user_id: UUID, account_id: str) -> bool:
     )
 
 
-def customer_operation(db: Session, customer_id: UUID) -> ExternalCreateOperation | None:
-    return db.scalar(
-        select(ExternalCreateOperation)
-        .where(
-            ExternalCreateOperation.customer_id == customer_id,
-            ExternalCreateOperation.operation_kind == ExternalCreateOperationKind.CUSTOMER,
-        )
-        .with_for_update()
+def customer_operation(db: Session, customer_id: UUID, *, lock: bool = True) -> ExternalCreateOperation | None:
+    statement = select(ExternalCreateOperation).where(
+        ExternalCreateOperation.customer_id == customer_id,
+        ExternalCreateOperation.operation_kind == ExternalCreateOperationKind.CUSTOMER,
     )
+    return db.scalar(statement.with_for_update() if lock else statement)
 
 
-def recovery_work(db: Session, operation_id: UUID) -> BillingWorkItem | None:
-    return db.scalar(
-        select(BillingWorkItem).where(
-            BillingWorkItem.work_kind == "external_create_recovery", BillingWorkItem.coalescing_key == str(operation_id)
-        )
+def recovery_work(db: Session, operation_id: UUID, *, lock: bool = False) -> BillingWorkItem | None:
+    statement = select(BillingWorkItem).where(
+        BillingWorkItem.work_kind == "external_create_recovery", BillingWorkItem.coalescing_key == str(operation_id)
     )
+    if not lock:
+        return db.scalar(statement)
+    try:
+        return db.scalar(statement.with_for_update().execution_options(populate_existing=True))
+    except DBAPIError as error:
+        if getattr(error.orig, "sqlstate", None) == "55P03":
+            raise BillingRowLockBusy from error
+        raise
 
 
 def overdue_customer_ids(db: Session, now: datetime, limit: int) -> tuple[UUID, ...]:

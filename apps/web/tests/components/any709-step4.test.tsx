@@ -52,6 +52,20 @@ it("keeps incomplete inventory retryable without a support conflict or another c
   expect(advance).toHaveBeenCalledTimes(2);
 });
 
+it("directs the buyer to support when a late object blocks the replacement purchase", async () => {
+  owned = { ...savedPurchase, state: "created" };
+  advance.mockResolvedValueOnce(json({
+    detail: { code: "purchase_late_object_review_required", request_id: "late-object-review" }
+  }, 409));
+  renderProduct();
+  fireEvent.click(await screen.findByRole("button", { name: ru.Purchase.continue }));
+  const alert = await screen.findByRole("alert");
+  expect(alert).toHaveTextContent(ru.Billing.errors.purchaseConflict);
+  expect(alert).toHaveTextContent("late-object-review");
+  expect(screen.queryByRole("link", { name: ru.Billing.pay })).not.toBeInTheDocument();
+  expect(advance).toHaveBeenCalledTimes(1);
+});
+
 it("recovers a concurrent confirmation without a false support warning or another advance", async () => {
   confirm.mockImplementationOnce(async () => {
     owned = { ...savedPurchase, state: "created" };
@@ -314,7 +328,7 @@ it.each(["polling", "successful advance", "advance recovery", "manual check"] as
   expect(advance).toHaveBeenCalledTimes(usesAdvance ? 1 : 0);
 });
 
-it("offers a new terms review when polling confirms release before advance replies", async () => {
+it("offers fresh terms and consent when polling confirms terminal resolution before advance replies", async () => {
   vi.useFakeTimers();
   const reply = Promise.withResolvers<Response>();
   const original = { ...savedPurchase, state: "created" } satisfies PurchaseIntentResponse;
@@ -326,23 +340,36 @@ it("offers a new terms review when polling confirms release before advance repli
   await act(async () => { fireEvent.click(continueButton); });
   expect(advance).toHaveBeenCalledTimes(1);
 
-  owned = { ...original, state: "failed_before_external_effect", scope_held: false, reason: "terms_changed" };
+  owned = { ...original, state: "resolved_external_terminal", scope_held: false };
   await act(async () => vi.advanceTimersByTimeAsync(5_000));
 
-  expect(screen.getByText(ru.Purchase.termsChanged)).toBeVisible();
+  expect(screen.getByText(ru.Purchase.states.resolved_external_terminal)).toBeVisible();
   expect(screen.queryByText(ru.Purchase.working)).not.toBeInTheDocument();
   expect(review).not.toHaveBeenCalled();
   const buyButton = screen.getByRole("button", { name: ru.Purchase.buy });
   expect(buyButton).toHaveFocus();
+  const currentReview = { ...purchaseReview, expected_fingerprint: "sha256:" + "f".repeat(64) };
+  review.mockResolvedValueOnce(json(currentReview));
   owned = null;
   await act(async () => { fireEvent.click(buyButton); });
   expect(screen.getByRole("checkbox")).not.toBeChecked();
+  expect(screen.getByRole("button", { name: ru.Purchase.confirm })).toBeDisabled();
 
-  await act(async () => reply.resolve(json(original)));
+  await act(async () => reply.resolve(json(savedPurchase)));
   expect(screen.getByRole("checkbox")).not.toBeChecked();
+  expect(screen.queryByRole("link", { name: ru.Billing.pay })).not.toBeInTheDocument();
   expect(review).toHaveBeenCalledTimes(1);
   expect(confirm).not.toHaveBeenCalled();
   expect(advance).toHaveBeenCalledTimes(1);
+
+  const replacement = { ...savedPurchase, purchase_intent_id: "55555555-5555-4555-8555-555555555555", accepted: currentReview };
+  confirm.mockResolvedValueOnce(json(replacement));
+  await act(async () => {
+    fireEvent.click(screen.getByRole("checkbox"));
+    fireEvent.click(screen.getByRole("button", { name: ru.Purchase.confirm }));
+  });
+  expect(JSON.parse(String(confirm.mock.calls[0][0].body))).toMatchObject({ expected_fingerprint: currentReview.expected_fingerprint });
+  expect(screen.getByRole("link", { name: ru.Billing.pay })).toHaveAttribute("href", `/ru/account?purchase=${replacement.purchase_intent_id}#billing`);
 });
 
 it("moves focus to the status check when polling confirms release without an available offer", async () => {

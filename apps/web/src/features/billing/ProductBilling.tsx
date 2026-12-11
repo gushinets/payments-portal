@@ -9,12 +9,12 @@ import { advancePurchase, confirmPurchase, currentPurchase, purchaseStatus, revi
 import { ApiError, apiErrorCode } from "@/shared/api/transport";
 import { subscribeToSessionChanges, useSessionOperation } from "@/shared/session/use-session-operation";
 import {
-  billingErrorKey, newRequestId, purchaseReadRefusal, safeRequestId,
+  advanceOutcomeUncertain, billingErrorKey, commandOutcomeUncertain, newRequestId, purchaseReadRefusal, safeRequestId,
   type BillingErrorKey, type PurchaseReadRefusal
 } from "./errors";
 import { requestPaymentOpening } from "./payment-opening";
 import { PurchaseTerms } from "./PurchaseTerms";
-import { purchaseNeedsStatus, usePurchaseStatusPoll } from "./use-purchase-status-poll";
+import { hasMixedHoldStatus, purchaseNeedsStatus, purchaseReleased, usePurchaseStatusPoll } from "./use-purchase-status-poll";
 
 type PurchaseState =
   | { kind: "loading" | "unavailable" | "none" }
@@ -27,26 +27,9 @@ type PurchaseWork = typeof PurchaseWork[keyof typeof PurchaseWork];
 type Failure = { message: `errors.${BillingErrorKey}` | PurchaseReadRefusal["message"]; requestId: string; readRefused?: true };
 type ProductBillingProps = { productId: string; offerAvailable: boolean; user?: SessionUserResponse; headingLevel?: 2 | 4 };
 
-function commandOutcomeUncertain(error: unknown): boolean {
-  if (!(error instanceof ApiError)) return true;
-  const code = apiErrorCode(error);
-  // A gateway or generic server failure can arrive after the transaction committed.
-  return error.status >= 500 && (!code || code === "internal_server_error");
-}
-
 function advanceOutcomeUnknown(purchase: PurchaseIntentResponse | null): boolean {
   // Preparing also covers an original CREATE that may still be in flight.
   return !purchase || (purchase.scope_held && purchaseNeedsStatus(purchase));
-}
-
-function purchaseReleased(purchase: PurchaseIntentResponse): boolean {
-  return !purchase.scope_held &&
-    (purchase.state === "resolved_no_external_effect" || purchase.state === "failed_before_external_effect");
-}
-
-function hasMixedHoldStatus(purchase: PurchaseIntentResponse): boolean {
-  // A status read can see the old purchase state after the hold was removed.
-  return !purchase.scope_held && !purchaseReleased(purchase);
 }
 
 export function ProductBilling({ productId, offerAvailable, user, headingLevel = 2 }: ProductBillingProps) {
@@ -112,7 +95,7 @@ function PurchasePanel({ productId, offerAvailable, user, headingLevel }: { prod
   const Heading = headingLevel === 2 ? "h2" : "h4";
   const ReviewHeading = headingLevel === 2 ? "h3" : "h5";
   const purchase = state.kind === "purchase" ? state.purchase : null;
-  const linked = purchase?.state === "linked";
+  const linked = purchase?.scope_held && purchase.state === "linked";
   const released = purchase !== null && purchaseReleased(purchase);
   const pendingAdvanceFailure = purchase && failure?.message === "errors.financialPending" ? failure : null;
   const uncertainConfirmation = state.kind === "review" && state.submission === ReviewSubmission.Uncertain;
@@ -287,7 +270,7 @@ function PurchasePanel({ productId, offerAvailable, user, headingLevel }: { prod
     try {
       result = await advancePurchase(token, purchase.purchase_intent_id, id);
     } catch (error) {
-      if (!commandOutcomeUncertain(error) && apiErrorCode(error) !== "preflight_deadline_exceeded") throw error;
+      if (!advanceOutcomeUncertain(error)) throw error;
       if (current()) await inspectCommandOutcome(token, id, current, error, purchase.purchase_intent_id);
       return;
     }
@@ -390,7 +373,7 @@ function PurchasePanel({ productId, offerAvailable, user, headingLevel }: { prod
         {resumable && !readRefused &&
           <button ref={resumeButton} className="btn-primary" type="button" aria-disabled={working}
             onClick={() => void run((token, id, current) => prepare(token, purchase, id, current), pendingAdvanceFailure)}>{t(needsRecovery ? "recover" : "continue")}</button>}
-        <p>{t("awaitingVerification")}</p>
+        {!released && <p>{t("awaitingVerification")}</p>}
       </>}
     </div>}
     {!linked && user.email_verified && <>

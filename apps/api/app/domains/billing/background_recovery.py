@@ -34,6 +34,7 @@ from app.models import (
     ExternalBillingCustomerBindingState as Binding,
     ExternalBillingCustomer,
     BillingWorkKind,
+    BillingWorkState,
 )
 
 RECOVERY = "external_create_recovery"
@@ -92,7 +93,7 @@ def hint_inventory(db: Session, customer: ExternalBillingCustomer) -> InventoryA
         reference=str(customer.customer_id),
         due=due,
         priority=1,
-        payload={},
+        payload=None,
         hint=True,
     )
     row = work_queries.by_key(db, BillingWorkKind.CUSTOMER_INVENTORY, key)
@@ -153,7 +154,7 @@ def repair_batch(factory: SessionFactory, configuration: Settings) -> int:
                 reference=str(customer.customer_id),
                 due=now,
                 priority=0,
-                payload={},
+                payload=None,
             )
         db.commit()
         return max(repaired, len(inventory))
@@ -171,6 +172,8 @@ def _repair_operation(factory: SessionFactory, configuration: Settings, identity
             op = billing_customers.customer_operation(db, customer.customer_id)
         else:
             row = purchases.owned(db, customer.user_id, op.purchase_intent_id, lock=True)
+            if row is None or purchases.purchase_is_resolved(db, row.purchase_intent_id):
+                return False
             operations = purchases.operations(db, row.purchase_intent_id, lock=True)
             op = next(item for item in operations if item.create_operation_id == identity)
         db.refresh(op)
@@ -232,6 +235,8 @@ def subject(
             op = billing_customers.customer_operation(db, customer.customer_id)
         else:
             purchase = purchases.owned(db, customer.user_id, op.purchase_intent_id, lock=True)
+            if purchase is None or purchases.purchase_is_resolved(db, purchase.purchase_intent_id):
+                raise BillingRefused("billing_work_stale", 409)
             op = next(
                 item
                 for item in purchases.operations(db, purchase.purchase_intent_id, lock=True)
@@ -336,8 +341,8 @@ def finish_recovery(factory: SessionFactory, claim: WorkClaim) -> None:
         db.commit()
 
 
-def recovery_paused(factory: SessionFactory, claim: WorkClaim) -> bool:
-    """Distinguish an intentional durable pause from a lost/stale acknowledgement."""
+def recovery_is_settled(factory: SessionFactory, claim: WorkClaim) -> bool:
+    """Check whether the exact recovery job was durably paused or completed."""
     with factory() as db:
         row = work_queries.item(db, claim.id)
         return bool(
@@ -345,7 +350,8 @@ def recovery_paused(factory: SessionFactory, claim: WorkClaim) -> bool:
             and claim.kind == RECOVERY
             and row.work_kind == RECOVERY
             and row.scope_reference == claim.reference
-            and row.work_state == "paused"
+            and row.lease_owner is None
+            and row.work_state in {BillingWorkState.PAUSED, BillingWorkState.COMPLETED}
         )
 
 
@@ -363,6 +369,8 @@ def apply_deadline(factory: SessionFactory, claim: WorkClaim) -> RecoveryEscalat
             purchase = None
         else:
             purchase = purchases.owned(db, customer.user_id, op.purchase_intent_id, lock=True)
+            if purchase is None or purchases.purchase_is_resolved(db, purchase.purchase_intent_id):
+                raise BillingRefused("billing_work_stale", 409)
             op = next(
                 item
                 for item in purchases.operations(db, purchase.purchase_intent_id, lock=True)

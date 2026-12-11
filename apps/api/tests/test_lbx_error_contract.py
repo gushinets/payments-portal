@@ -202,7 +202,13 @@ async def test_codes_invalid_envelopes_and_non_provider_failures(
 @pytest.mark.parametrize("method", ["GET", "POST"])
 @pytest.mark.parametrize(
     "transport_error,kind",
-    [(httpx.ReadTimeout, "timeout"), (httpx.ReadError, "network"), (httpx.ConnectError, "network")],
+    [
+        (httpx.ReadTimeout, "timeout"),
+        (httpx.ReadError, "network"),
+        (httpx.WriteError, "network"),
+        (httpx.ConnectError, "network"),
+        (httpx.RemoteProtocolError, "network"),
+    ],
 )
 async def test_no_response_has_safe_context_and_no_post_retry(
     method: str,
@@ -240,6 +246,7 @@ async def test_no_response_has_safe_context_and_no_post_retry(
     facts = caught.value.response_facts
     assert facts.http_status is facts.lbx_code is None
     assert facts.failure_kind == kind and not facts.provider_error_present
+    assert facts.connection_lost is (transport_error in {httpx.ReadError, httpx.WriteError})
     assert calls == (1 if method == "POST" else 3)
     assert PRIVATE not in caplog.text + str(caught.value) + repr(facts)
 

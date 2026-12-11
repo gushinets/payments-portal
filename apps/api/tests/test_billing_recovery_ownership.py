@@ -12,6 +12,8 @@ import pytest
 
 from app.composition import purchase_recovery, reconciliation
 from app.composition.sources import SourceResources
+from app.domains.billing.late_object_contracts import LateRead
+from app.domains.billing.purchase_resolution_audit import object_reference
 from app.domains.billing.reconciliation_contracts import ReconciliationResult, ReconciliationSubject, SubscriptionProof
 from app.domains.billing.work_contracts import WorkLane
 from app.domains.purchases.contracts import FinancialOperation
@@ -78,8 +80,8 @@ async def test_concurrent_binding_keeps_worker_db_ownership(monkeypatch: pytest.
     def claim(*args: Any, **kwargs: Any) -> ReconciliationSubject:
         return boundary("claim", subject)
 
-    def clock(*args: Any, **kwargs: Any) -> datetime:
-        return boundary("clock", datetime.now(UTC))
+    def clock(factory: object, account: str, kind: Kind, provider_id: str, customer_id: UUID) -> LateRead:
+        return boundary("clock", LateRead(object_reference(account, kind, provider_id), datetime.now(UTC), {}))
 
     def apply(*args: Any, **kwargs: Any) -> ReconciliationResult:
         return boundary("apply", ReconciliationResult(uuid4(), subject, proof, current))
@@ -92,7 +94,7 @@ async def test_concurrent_binding_keeps_worker_db_ownership(monkeypatch: pytest.
     monkeypatch.setattr(purchase_recovery.service, "read_purchase", lambda *a, **k: current)
     monkeypatch.setattr(reconciliation.service, "linked_subscription_id", lookup)
     monkeypatch.setattr(reconciliation, "claim_reconciliation", claim)
-    monkeypatch.setattr(reconciliation, "read_source_time", clock)
+    monkeypatch.setattr(reconciliation, "start_late_read", clock)
     monkeypatch.setattr(reconciliation, "read_subscription_proof", read)
     monkeypatch.setattr(reconciliation, "apply_reconciliation", apply)
     admission = worker.admissions[lane]

@@ -8,6 +8,8 @@ import time
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import replace
 from datetime import UTC, date, datetime, timedelta
+from threading import Event
+from types import SimpleNamespace
 from uuid import UUID, uuid4
 
 import pytest
@@ -16,9 +18,11 @@ from sqlalchemy.orm import Session, sessionmaker
 
 from app.composition.purchase_observation import prepared_subscription_observation as _observation
 from app.composition.reconciliation import reconcile_subscription
-from app.domains.billing import work
+from app.domains.billing import reconciliation, work
 from app.domains.billing.contracts import BillingRefused
-from app.domains.billing.work_contracts import WorkLane
+from app.domains.billing.reconciliation_contracts import ReconciliationResult, ReconciliationSubject, SubscriptionProof
+from app.domains.billing.reconciliation_evidence import LockedReconciliation
+from app.domains.billing.work_contracts import WorkClaim, WorkLane
 from app.domains.catalog.link_publication import publish_product_link
 from app.domains.catalog.product_link import current_offer_fingerprint
 from app.domains.purchases import financial, service
@@ -77,6 +81,7 @@ def historical_link(
     product: str,
     number: int,
     *,
+    uncertain_agreement: bool = False,
     uncertain_subscription: bool = False,
     tariff_id: int = 701,
 ) -> Purchase:
@@ -151,6 +156,8 @@ def historical_link(
         )
         claimed = financial.claim_financial(factory, purchase, op, request, configuration=config, token=TOKEN)
         if kind == Kind.AGREEMENT:
+            if uncertain_agreement:
+                return service.read_purchase(factory, purchase.user_id, purchase.id)
             agreement = copy.deepcopy(transport.agreements[0])
             agreement.update(agreement_id=agreement_id, agreement_number=op.key, create_date=request["create_date"])
             transport.agreements.append(agreement)
@@ -218,6 +225,69 @@ async def test_billing_worker_enrolls_three_missing_batches_and_restart_preserve
         db.commit()
     assert work.enroll_batch(factory, config) == 1
     assert jobs(factory)[0].work_state == "pending"
+
+
+@pytest.mark.parametrize("repair_name", ["enroll_batch", "repair_paid_deadlines"])
+async def test_repair_and_foreground_reconciliation_share_business_lock_order(
+    scenario: tuple,
+    postgres_session_factory: sessionmaker[Session],
+    monkeypatch: pytest.MonkeyPatch,
+    repair_name: str,
+) -> None:
+    from apps.api.tests.test_paid_access_rebase_postgres import effective, run_inventory
+    from apps.api.tests.test_paid_access_reconciliation_postgres import Scenario
+
+    transport, sources, purchase = scenario
+    factory = postgres_session_factory
+    config = step1_settings(paid_access_clock_skew_seconds=10)
+    historical_link(factory, purchase, transport, "brief_decoder", 1)
+    for point in transport.subscriptions:
+        point.update(state=2, last_tariffication_period_start="2026-10-01", last_tariffication_period_end="2026-10-31")
+    with factory() as db:
+        first, second = db.scalars(select(ExternalSubscription).order_by(ExternalSubscription.subscription_id)).all()
+    await run_inventory(Scenario(factory, config, transport, sources, second.subscription_id))
+    paid_products = {first.product_id, second.product_id}
+    assert {grant["product_id"] for grant in effective(factory)[1]["grants"]} == paid_products
+
+    with factory.begin() as db:
+        db.execute(delete(BillingWorkItem).where(BillingWorkItem.work_kind.in_((work.RECONCILIATION, work.EXPIRY))))
+
+    reconciliation_locked = Event()
+    repair_finished = Event()
+    lock_reconciliation = reconciliation.lock_reconciliation
+    repair_batch = getattr(work, repair_name)
+
+    def pause_reconciliation(
+        db: Session, subject: ReconciliationSubject, started: datetime, finished: datetime, claim: WorkClaim | None
+    ) -> LockedReconciliation:
+        locked = lock_reconciliation(db, subject, started, finished, claim)
+        assert locked.row.purchase_intent_id == second.purchase_intent_id
+        reconciliation_locked.set()
+        assert repair_finished.wait(5)
+        return locked
+
+    def repair() -> int:
+        try:
+            assert reconciliation_locked.wait(5)
+            return repair_batch(factory, config)
+        finally:
+            repair_finished.set()
+
+    monkeypatch.setattr(reconciliation, "lock_reconciliation", pause_reconciliation)
+    with ThreadPoolExecutor(max_workers=1) as executor:
+        repaired = executor.submit(repair)
+        await reconcile_subscription(
+            sources.require_lbx(), sources.billing, config, factory=factory, subscription_id=second.subscription_id
+        )
+        assert repaired.result(timeout=5) == 0
+
+    repair_batch(factory, config)
+    work.enroll_batch(factory, config)
+    assert {row.scope_reference for row in jobs(factory)} == {str(first.subscription_id), str(second.subscription_id)}
+    deadlines = jobs(factory, work.EXPIRY)
+    assert {row.scope_reference for row in deadlines} == {str(first.subscription_id), str(second.subscription_id)}
+    assert all(row.payload_document["access_basis_observation_id"] for row in deadlines)
+    assert {grant["product_id"] for grant in effective(factory)[1]["grants"]} == paid_products
 
 
 async def test_billing_worker_two_products_link_hint_reconcile_and_restart(
@@ -973,26 +1043,30 @@ async def test_billing_worker_on_time_proof_keeps_delayed_apply_owned(
     monkeypatch: pytest.MonkeyPatch,
     cancel: bool,
 ) -> None:
-    from threading import Event
+    from typing import Any
+
     from app.composition import reconciliation
-    from app.infrastructure.preflight import PreflightCleanupPending
+    from app.infrastructure import preflight
 
     transport, sources, _ = scenario
     factory = postgres_session_factory
     activate(transport)
     before = subs(factory)[0].latest_observation_id
-    entered, release = Event(), Event()
+    entered, release = asyncio.Event(), Event()
+    loop = asyncio.get_running_loop()
     apply = reconciliation.apply_reconciliation
 
-    def delayed(*args: object, **kwargs: object) -> UUID:
-        entered.set()
+    def delayed(
+        factory: sessionmaker[Session], subject: ReconciliationSubject, proof: SubscriptionProof, **kwargs: Any
+    ) -> ReconciliationResult:
+        loop.call_soon_threadsafe(entered.set)
         assert release.wait(5)
-        return apply(*args, **kwargs)
+        assert proof.complete, proof.reasons
+        return apply(factory, subject, proof, **kwargs)
 
     monkeypatch.setattr(reconciliation, "apply_reconciliation", delayed)
     worker = BillingWorker(
         step1_settings(
-            billing_worker_io_timeout_seconds=0.3,
             preflight_cleanup_timeout_seconds=0.01,
             billing_worker_urgent_concurrency=1,
         ),
@@ -1001,12 +1075,11 @@ async def test_billing_worker_on_time_proof_keeps_delayed_apply_owned(
     )
     task = asyncio.create_task(worker.tick(WorkLane.URGENT))
     try:
-        async with asyncio.timeout(2):
-            while not entered.is_set():
-                await asyncio.sleep(0.005)
-        # The read completed in budget. Its short fenced transaction has the
-        # existing 30s apply margin, independent of the source deadline.
-        await asyncio.sleep(0.35)
+        async with asyncio.timeout(5):
+            await entered.wait()
+        # Advance the source clock while the database apply still owns its lease.
+        io_timeout = worker.configuration.billing_worker_io_timeout_seconds
+        monkeypatch.setattr(preflight, "time", SimpleNamespace(monotonic=lambda: time.monotonic() + io_timeout))
         assert not task.done() and worker.db_limiters[WorkLane.URGENT].borrowed_tokens == 1
         assert subs(factory)[0].latest_observation_id == before
         if cancel:
@@ -1014,7 +1087,7 @@ async def test_billing_worker_on_time_proof_keeps_delayed_apply_owned(
             with pytest.raises(asyncio.CancelledError):
                 await task
             assert worker.cleanup_pending == 1
-            with pytest.raises(PreflightCleanupPending):
+            with pytest.raises(preflight.PreflightCleanupPending):
                 await worker.aclose()
         else:
             assert worker.admissions[WorkLane.URGENT].active_count == 1

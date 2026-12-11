@@ -2,19 +2,23 @@
 
 import copy
 from datetime import UTC, datetime, timedelta
+from typing import Any
 
 import pytest
 from sqlalchemy import select
 from sqlalchemy.orm import Session, sessionmaker
 
+from app.composition import reconciliation
 from app.composition.billing_operator import resolve_review
 from app.core.errors import AppError
+from app.domains.billing.contracts import BillingRefused
 from app.domains.billing.operator_diagnostics import inspect_evidence
 from app.domains.billing import paid_access, work
 from app.domains.identity.services.auth import as_utc
 from app.domains.purchases import service
 from app.infrastructure.preflight import PreflightBudget, PreflightDeadlineExceeded
 from app.infrastructure.queries import billing_reconciliation
+from app.infrastructure.queries.billing_customers import recovery_work
 from app.integrations.lbx.errors import LbxAuthenticationFailed, LbxResponseInvalid
 from app.integrations.lbx.financial import Agreement, Subscription
 from app.models import (
@@ -23,12 +27,15 @@ from app.models import (
     BillingStateObservation,
     BillingStateObservationKind,
     BillingWorkItem,
+    ExternalCreateOperationKind as Kind,
     ExternalSubscription,
     ManualReviewCase,
     PurchasedAllowance,
+    User,
 )
 from apps.api.tests.factories.billing_operator import resolution_request
 from apps.api.tests.support.any709_step1 import step1_settings
+from apps.api.tests.support.reconciliation_checkpoint import capture_before_apply
 from apps.api.tests.test_billing_background_recovery_postgres import (
     background_scenario as background_scenario,
     synthetic_prepare,
@@ -194,6 +201,7 @@ async def test_failure_after_overdue_reduction_rolls_back_both_phases(
         delta = end + timedelta(seconds=1) - as_utc(clock(db))
     monkeypatch.setattr(billing_reconciliation, "database_now", lambda db: clock(db) + delta)
     commit = paid_access.commit_paid_state
+    checkpoints = capture_before_apply(monkeypatch, lambda: persisted(scenario.factory))
 
     def fail_after_restoration(db: Session, *args: object, **kwargs: object) -> int:
         revision = commit(db, *args, **kwargs)
@@ -204,7 +212,9 @@ async def test_failure_after_overdue_reduction_rolls_back_both_phases(
     monkeypatch.setattr("app.domains.billing.reconciliation.commit_paid_state", fail_after_restoration)
     with pytest.raises(RuntimeError, match="failure after restored"):
         await reconcile(scenario)
-    assert persisted(scenario.factory) == before
+    [after_point] = checkpoints
+    assert after_point[:5] == before[:5] and after_point[5] == before[5] + 1
+    assert persisted(scenario.factory) == after_point
 
 
 @pytest.mark.parametrize("failure", ["none", "subscription", "agreement", "budget", "auth"])
@@ -288,6 +298,67 @@ async def test_candidate_point_failure_is_scoped_to_its_product(
     assert len(final_lists) == (1 if failure in {"budget", "auth"} else 2)
     granted = {grant["product_id"] for grant in effective(factory)[1]["grants"]}
     assert ("proposal_ai" in granted) is (failure not in {"budget", "auth"})
+
+
+@pytest.mark.parametrize("locked_row", ["user", "recovery"])
+async def test_busy_candidate_point_does_not_block_another_products_first_grant(
+    background_scenario: tuple,
+    postgres_session_factory: sessionmaker[Session],
+    monkeypatch: pytest.MonkeyPatch,
+    locked_row: str,
+) -> None:
+    transport, sources, purchase = background_scenario
+    factory, configuration = postgres_session_factory, step1_settings(paid_access_clock_skew_seconds=10)
+    first = synthetic_prepare(factory, transport, purchase, uncertain=False)
+    other = historical_link(factory, first, transport, "brief_decoder", 1, uncertain_subscription=True)
+    for point in transport.subscriptions:
+        point.update(state=2, last_tariffication_period_start="2026-10-01", last_tariffication_period_end="2026-10-31")
+    with factory() as db:
+        sub_id = db.scalar(
+            select(ExternalSubscription.subscription_id).where(ExternalSubscription.purchase_intent_id == first.id)
+        )
+    retain = reconciliation.retain_original_point
+    blocked = False
+
+    def contend(*args: Any, **kwargs: Any) -> bool:
+        nonlocal blocked
+        assert args[1].id == other.id
+        with factory() as lock:
+            if locked_row == "user":
+                lock.execute(select(User.id).where(User.id == first.user_id).with_for_update()).one()
+            else:
+                assert recovery_work(lock, args[2].id, lock=True) is not None
+            try:
+                return retain(*args, **kwargs)
+            except BillingRefused as error:
+                assert error.code == "billing_busy"
+                blocked = True
+                raise
+
+    monkeypatch.setattr(reconciliation, "retain_original_point", contend)
+    start = len(transport.requests)
+    await run_inventory(Scenario(factory, configuration, transport, sources, sub_id))
+
+    revision, access = effective(factory)
+    assert blocked and revision == 1
+    assert {item["product_id"] for item in access["grants"]} == {first.accepted.selection.product_id}
+    requests = transport.requests[start:]
+    assert sum(request.url.path.endswith("/subscriptions") for request in requests) == 2
+    assert all(request.method == "GET" for request in requests)
+    with factory() as db:
+        assert db.get(ExternalSubscription, sub_id).financial_access_status == "allowed"
+        discoveries = db.scalars(
+            select(BillingStateObservation).where(
+                BillingStateObservation.observation_kind == BillingStateObservationKind.TARGET_PRODUCT_DISCOVERY
+            )
+        )
+        assert {item.product_id: item.evidence_document["complete"] for item in discoveries} == {
+            first.accepted.selection.product_id: True,
+            other.accepted.selection.product_id: False,
+        }
+    saved = service.read_purchase(factory, other.user_id, other.id)
+    original = next(op for op in saved.operations if op.kind == Kind.SUBSCRIPTION)
+    assert saved.held and original.bound_id is None and original.point_history is None
 
 
 async def test_less_precise_proof_cannot_restore_past_finite_end(

@@ -107,9 +107,11 @@ class PurchaseTransport:
                 else [row for row in self.agreements if row["agreement_number"] == body["agreement_number"]]
             )
         if path.startswith("/agreements/"):
-            return self.response(
-                next(row for row in self.agreements if row["agreement_id"] == int(path.split("/")[-1]))
-            )
+            agreement_id = int(path.rsplit("/", 1)[-1])
+            agreement = next((row for row in self.agreements if row["agreement_id"] == agreement_id), None)
+            if agreement is None:
+                return self.response(None, status=404)
+            return self.response(agreement)
         if path == "/subscriptions":
             assert body["user_id"] == 345
             return self.response(
@@ -118,7 +120,8 @@ class PurchaseTransport:
                 else [
                     row
                     for row in self.subscriptions
-                    if "agreement_id" not in body or row["agreement_id"] == body["agreement_id"]
+                    if ("agreement_id" not in body or row["agreement_id"] == body["agreement_id"])
+                    and ("outer_id" not in body or row.get("outer_id") == body["outer_id"])
                 ]
             )
         if path.startswith("/subscriptions/"):

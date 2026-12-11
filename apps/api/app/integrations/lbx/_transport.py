@@ -2,11 +2,12 @@
 
 from __future__ import annotations
 
+import asyncio
 import json
 import logging
 import re
 import time
-from collections.abc import AsyncIterator, Callable, Iterator
+from collections.abc import AsyncIterator, Iterator
 from contextlib import contextmanager
 from contextvars import ContextVar
 from dataclasses import dataclass, replace
@@ -17,9 +18,10 @@ from typing import Any, TypeVar
 
 import httpx
 
+from app.core.errors import AppError
 from app.core.settings import Settings
 from app.core.observability import request_id_context
-from app.infrastructure.preflight import PreflightBudget
+from app.infrastructure.preflight import PreflightBudget, PreflightDeadlineExceeded
 from app.integrations.lbx.dto import LbxEnvelope
 from app.integrations.lbx.errors import (
     LbxAttemptsExhausted,
@@ -67,6 +69,41 @@ class _Retryable(Exception):
         super().__init__(failure.code)
         self.failure = failure
         self.retry_after_seconds = retry_after_seconds
+
+
+@dataclass
+class _CreateAttempt[Result]:
+    task: asyncio.Task[Result] | None = None
+    dispatched: bool = False
+    http_status: int | None = None
+
+    def scheduled(self, task: asyncio.Task[Result]) -> None:
+        self.task = task
+
+    def result_after_wait_failure(self, path: str, error: AppError) -> Result:
+        task = self.task
+        if not self.dispatched and (task is None or task.done()):
+            raise LbxCreateNotSent() from None
+        if (
+            path != "/subscriptions"
+            or not isinstance(error, PreflightDeadlineExceeded)
+            or task is None
+            or not task.done()
+        ):
+            raise error
+        # A timed-out waiter alone cannot authorize replay while its transport
+        # still owns I/O. Prefer a receipt or transport outcome that did finish.
+        if not task.cancelled():
+            outcome = task.exception()
+            if outcome is None:
+                return task.result()
+            if not isinstance(outcome, PreflightDeadlineExceeded):
+                raise outcome
+        failure = LbxTimeout()
+        failure.response_facts = response_facts(
+            http_status=self.http_status, reason="timeout", failure_kind="timeout", method="POST", path=path
+        )
+        raise failure from None
 
 
 class _CleanupProtectedStream(httpx.AsyncByteStream):
@@ -170,6 +207,7 @@ def response_facts(
     provider_error_present: bool = False,
     failure_kind: str,
     retryable_get: bool = False,
+    connection_lost: bool = False,
     method: str,
     path: str,
 ) -> LbxResponseFacts:
@@ -204,6 +242,7 @@ def response_facts(
         endpoint,
         request_id_context.get(),
         _operation_id.get(),
+        connection_lost=connection_lost,
     )
 
 
@@ -346,7 +385,7 @@ async def request_once(
     auth: httpx.Auth | None = None,
     method: str = "GET",
     success_statuses: frozenset[int] = frozenset({200}),
-    on_dispatch: Callable[[], None] | None = None,
+    create_attempt: _CreateAttempt[T] | None = None,
 ) -> T:
     budget.check()
     attempts.take()
@@ -360,15 +399,18 @@ async def request_once(
     )
     status: int | None = None
     facts = None
+    connection_lost = False
     started = time.perf_counter()
     try:
         try:
-            if on_dispatch is not None:
-                on_dispatch()
+            if create_attempt is not None:
+                create_attempt.dispatched = True
             async with pool.stream(
                 method, API_PATH + path, headers=headers, json=body, auth=auth, timeout=timeout
             ) as response:
                 status = response.status_code
+                if create_attempt is not None:
+                    create_attempt.http_status = status
                 assert isinstance(response.stream, httpx.AsyncByteStream)
                 response.stream = _CleanupProtectedStream(response.stream, budget)
                 budget.check()
@@ -395,18 +437,21 @@ async def request_once(
             retry = not isinstance(failure, LbxCreateNotSent)
         except httpx.TimeoutException:
             failure, kind, retry = LbxTimeout(), "timeout", True
-        except (httpx.NetworkError, httpx.RemoteProtocolError):
+        except (httpx.NetworkError, httpx.RemoteProtocolError) as error:
             failure, kind, retry = LbxUnavailable(), "network", True
+            # A protocol error can also be raised while the peer is still connected.
+            connection_lost = isinstance(error, (httpx.ReadError, httpx.WriteError))
         except httpx.TransportError:
             failure, kind, retry = LbxUnavailable(), "network", False
         failure.response_facts = (
-            replace(facts, reason=kind, failure_kind=kind, retryable_get=retry)
+            replace(facts, reason=kind, failure_kind=kind, retryable_get=retry, connection_lost=connection_lost)
             if facts
             else response_facts(
                 http_status=status,
                 reason=kind,
                 failure_kind=kind,
                 retryable_get=retry,
+                connection_lost=connection_lost,
                 method=method,
                 path=path,
             )

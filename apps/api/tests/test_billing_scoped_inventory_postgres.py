@@ -6,12 +6,15 @@ from collections.abc import Awaitable, Callable
 from typing import Any
 
 import pytest
+import httpx
 from sqlalchemy import select
 from sqlalchemy.orm import Session, sessionmaker
 from starlette.concurrency import run_in_threadpool
 
 from app.composition.billing import bootstrap_account
 from app.composition.billing_operator import resolve_review
+from app.composition.purchase_recovery import recover_financial
+from app.composition.purchases import advance_purchase
 from app.composition.sources import SourceResources
 from app.domains.catalog.publication import SessionFactory
 from app.domains.billing.discovery import apply_inventory
@@ -19,20 +22,24 @@ from app.domains.billing.work_contracts import WorkClaim
 from app.domains.purchases.contracts import Purchase
 from app.domains.purchases.inventory_contracts import InventoryResult
 from app.integrations.lbx.errors import LbxScopeMismatch
-from app.integrations.lbx.financial import Subscription
+from app.integrations.lbx.financial import Agreement, Subscription
 from app.jobs.billing import BillingWorker
 from apps.api.tests.support.any709_step3 import PurchaseTransport
 from app.composition.purchase_inventory import collect_inventory
+from app.composition import reconciliation
 from app.domains.billing import background_recovery as recovery, work
 from app.domains.billing.customers import lock_user
 from app.domains.billing.contracts import BillingRefused
 from app.domains.billing.operator_diagnostics import inspect_evidence
+from app.domains.billing.reconciliation_evidence import SUBSCRIPTION_POINT_SCHEMA, retained_subscription_point
 from app.domains.billing.work_contracts import WorkLane
 from app.domains.purchases import service
-from app.domains.purchases.contracts import PurchaseRefused
+from app.domains.purchases.contracts import PurchaseInventoryIncomplete, PurchaseRefused
 from app.domains.purchases.inventory import validate_inventory
 from app.infrastructure.preflight import PreflightBudget
+from app.integrations.lbx.errors import LbxUnavailable
 from app.models import (
+    BillingStateObservation,
     ExternalBillingCustomer,
     ExternalBillingCustomerBindingState as Binding,
     ExternalCreateOperationKind as Kind,
@@ -142,6 +149,201 @@ async def test_busy_known_candidate_is_incomplete_without_unleased_point_reads(
     with factory() as db:
         assert db.scalar(select(ExternalSubscription)).reconciliation_lease_owner == "another-owner"
         assert not list(db.scalars(select(ManualReviewCase)))
+
+
+@pytest.mark.parametrize(
+    ("bound", "terms"),
+    [(True, "mismatch"), (True, "incomplete"), (False, "match"), (False, "mismatch"), (False, "incomplete")],
+)
+async def test_exact_financial_point_survives_inventory_list_failure(
+    background_scenario: tuple,
+    postgres_session_factory: sessionmaker[Session],
+    monkeypatch: pytest.MonkeyPatch,
+    bound: bool,
+    terms: str,
+) -> None:
+    transport, sources, purchase = background_scenario
+    factory = postgres_session_factory
+    purchase = synthetic_prepare(factory, transport, purchase, uncertain=not bound)
+    if terms == "mismatch":
+        transport.subscriptions[0]["services"][0]["price"] = 15
+    elif terms == "incomplete":
+        transport.subscriptions[0]["services"][0]["price"] = None
+    read_at = None
+    sampling_point = False
+    checked_before_tariff = False
+    lists = 0
+    client = sources.require_lbx()
+    discover, read = client.discover_subscriptions, client.get_subscription
+    clock = reconciliation.read_source_time
+
+    async def timed_subscription(*, subscription_id: int, budget: PreflightBudget) -> Subscription:
+        nonlocal read_at, sampling_point
+        point = await read(subscription_id=subscription_id, budget=budget)
+        read_at = clock(factory)
+        sampling_point = True
+        return point
+
+    def source_time(db_factory: SessionFactory) -> datetime:
+        nonlocal sampling_point
+        if sampling_point:
+            sampling_point = False
+            assert read_at is not None
+            return read_at
+        return clock(db_factory)
+
+    async def fail_list(*, user_id: int, budget: PreflightBudget) -> tuple[Subscription, ...]:
+        nonlocal lists
+        lists += 1
+        if bound or lists == 2:
+            raise LbxUnavailable()
+        return await discover(user_id=user_id, budget=budget)
+
+    def check_before_tariff() -> None:
+        nonlocal checked_before_tariff
+        assert read_at is not None
+        if bound:
+            with factory() as db:
+                point = db.scalar(
+                    select(BillingStateObservation).where(
+                        BillingStateObservation.evidence_schema_version == SUBSCRIPTION_POINT_SCHEMA
+                    )
+                )
+                assert point is not None and retained_subscription_point(point, "567").point_read_at == read_at
+                current = db.scalar(select(ExternalSubscription))
+                assert current.latest_observation_id != point.observation_id
+        else:
+            saved = service.read_purchase(factory, purchase.user_id, purchase.id)
+            operation = next(op for op in saved.operations if op.kind == Kind.SUBSCRIPTION)
+            assert (operation.point_history is not None) == (terms == "match")
+        checked_before_tariff = True
+
+    transport.before_offer = check_before_tariff
+    monkeypatch.setattr(reconciliation, "read_source_time", source_time)
+    monkeypatch.setattr(client, "get_subscription", timed_subscription)
+    monkeypatch.setattr(client, "discover_subscriptions", fail_list)
+    before = len(transport.requests)
+    result = await inventory(sources, factory, purchase)
+    assert not result.complete and lists == (1 if bound else 2) and checked_before_tariff
+    point_reads = transport.requests[before:]
+    assert sum(request.url.path.endswith("/subscriptions/567") for request in point_reads) == 1
+    assert all(request.method == "GET" for request in point_reads)
+    assert read_at is not None
+
+    with factory() as db:
+        retained = db.scalar(
+            select(BillingStateObservation).where(
+                BillingStateObservation.evidence_schema_version == SUBSCRIPTION_POINT_SCHEMA
+            )
+        )
+        if bound:
+            assert retained is not None and retained.resulting_access_revision is None
+            assert retained_subscription_point(retained, "567").point_read_at == read_at
+            assert result.sources[0].proof.point_fact.point_read_at == read_at
+        else:
+            assert retained is None and not result.sources
+    snapshot = service.read_purchase(factory, purchase.user_id, purchase.id)
+    subscription = next(op for op in snapshot.operations if op.kind == Kind.SUBSCRIPTION)
+    assert subscription.bound_id == ("567" if bound else None)
+    if not bound and terms == "match":
+        assert subscription.point_history.latest.provider_object_id == "567"
+        assert subscription.point_history.latest.point_read_at == read_at
+    else:
+        assert subscription.point_history is None
+
+
+@pytest.mark.parametrize("date_matches", [True, False])
+async def test_inventory_retains_open_original_agreement_before_repeat_list_failure(
+    background_scenario: tuple,
+    postgres_session_factory: sessionmaker[Session],
+    monkeypatch: pytest.MonkeyPatch,
+    date_matches: bool,
+) -> None:
+    transport, sources, purchase = background_scenario
+    factory, configuration = postgres_session_factory, step1_settings()
+    transport.fail_create = "/agreements"
+    await advance_purchase(sources, configuration, factory=factory, token=TOKEN, purchase_id=purchase.id)
+    purchase = await recover_financial(
+        sources, configuration, factory=factory, user_id=purchase.user_id, purchase_id=purchase.id
+    )
+    original = next(op for op in purchase.operations if op.kind == Kind.AGREEMENT)
+    before = original.point_history.latest
+    assert original.bound_id == "456"
+    assert next(op for op in purchase.operations if op.kind == Kind.SUBSCRIPTION).state == State.PENDING
+    if not date_matches:
+        transport.agreements[0]["create_date"] = (original.agreement_create_date - timedelta(days=1)).isoformat()
+    # The ended listing belongs to the agreement, but cannot be this purchase's never-sent subscription.
+    add_external_subscription(transport, 3)
+    transport.subscriptions[-1]["agreement_id"] = 456
+    client = sources.require_lbx()
+    discover, get_agreement = client.discover_subscriptions, client.get_agreement
+    point_read_at = None
+    lists = 0
+
+    async def track_agreement(*, agreement_id: int, budget: PreflightBudget) -> Agreement:
+        nonlocal point_read_at
+        agreement = await get_agreement(agreement_id=agreement_id, budget=budget)
+        assert agreement_id == 456 and agreement.close_date is None and agreement.user_id == 345
+        assert agreement.organization_id == purchase.accepted.seller_id and agreement.agreement_number == original.key
+        point_read_at = reconciliation.read_source_time(factory)
+        return agreement
+
+    async def fail_repeat(*, user_id: int, budget: PreflightBudget) -> tuple[Subscription, ...]:
+        nonlocal lists
+        lists += 1
+        if lists == 2:
+            assert point_read_at is not None
+            raise LbxUnavailable()
+        return await discover(user_id=user_id, budget=budget)
+
+    monkeypatch.setattr(client, "get_agreement", track_agreement)
+    monkeypatch.setattr(client, "discover_subscriptions", fail_repeat)
+    start = len(transport.requests)
+    result = await inventory(sources, factory, purchase)
+
+    assert not result.complete and lists == 2
+    requests = transport.requests[start:]
+    assert sum(request.url.path.endswith("/agreements/456") for request in requests) == 1
+    assert all(request.method == "GET" for request in requests)
+    saved = service.read_purchase(factory, purchase.user_id, purchase.id)
+    assert next(op for op in saved.operations if op.kind == Kind.SUBSCRIPTION).state == State.PENDING
+    retained = next(op for op in saved.operations if op.id == original.id).point_history.latest
+    if date_matches:
+        assert retained.provider_object_id == "456" and retained.fact == "agreement_open"
+        assert point_read_at is not None and before.point_read_at < point_read_at <= retained.point_read_at
+    else:
+        assert retained == before
+
+
+async def test_reclaimed_subscription_fence_cannot_retain_point(
+    background_scenario: tuple, postgres_session_factory: sessionmaker[Session], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    transport, sources, purchase = background_scenario
+    factory = postgres_session_factory
+    purchase = synthetic_prepare(factory, transport, purchase, uncertain=False)
+    client = sources.require_lbx()
+    read = client.get_subscription
+
+    async def reclaimed(*, subscription_id: int, budget: PreflightBudget) -> Subscription:
+        point = await read(subscription_id=subscription_id, budget=budget)
+        with factory() as db:
+            current = db.scalar(select(ExternalSubscription))
+            current.reconciliation_fencing_token += 1
+            db.commit()
+        return point
+
+    monkeypatch.setattr(client, "get_subscription", reclaimed)
+    result = await inventory(sources, factory, purchase)
+    assert not result.complete and not result.sources
+    with factory() as db:
+        assert (
+            db.scalar(
+                select(BillingStateObservation).where(
+                    BillingStateObservation.evidence_schema_version == SUBSCRIPTION_POINT_SCHEMA
+                )
+            )
+            is None
+        )
 
 
 @pytest.mark.parametrize("bind", [False, True], ids=["restore-canonical", "bind-pending-original"])
@@ -328,17 +530,40 @@ async def test_restore_resolves_only_proved_related_inventory_and_canonical_case
         assert all(case.resolution_document["proof"]["commercial"] == "COMPLETE_MATCH" for case in cases)
 
 
-async def test_closed_foreign_agreement_is_not_a_live_competitor(
+@pytest.mark.parametrize(
+    ("response_id", "response_owner"),
+    [(9999, 345), (9000, 345), (9999, 346)],
+    ids=["matching-body-id", "different-body-id", "different-owner"],
+)
+async def test_closed_foreign_agreement_uses_point_url_and_checks_owner(
     background_scenario: tuple,
     postgres_session_factory: sessionmaker[Session],
+    monkeypatch: pytest.MonkeyPatch,
+    response_id: int,
+    response_owner: int,
 ) -> None:
     transport, sources, purchase = background_scenario
     factory = postgres_session_factory
     add_external_subscription(transport, -2)
     transport.agreements[-1]["close_date"] = "2026-10-28"
+    response = transport.response
+
+    def agreement_response(value: object, *, status: int = 200) -> httpx.Response:
+        if isinstance(value, dict) and value.get("agreement_id") == 9999 and "agreement_number" in value:
+            value = {**value, "agreement_id": response_id, "user_id": response_owner}
+        return response(value, status=status)
+
+    monkeypatch.setattr(transport, "response", agreement_response)
     result = await inventory(sources, factory, purchase)
-    assert result.complete and not result.conflicts and not result.pending
-    result.require_clear(purchase)
+    assert any(request.url.path.endswith("/agreements/9999") for request in transport.requests)
+    assert not result.conflicts and not result.pending
+    if response_owner == 345:
+        assert result.complete
+        result.require_clear(purchase)
+    else:
+        assert not result.complete
+        with pytest.raises(PurchaseInventoryIncomplete):
+            result.require_clear(purchase)
 
 
 async def test_background_competitor_preserves_unsent_history_without_review(
@@ -721,6 +946,41 @@ async def test_known_sibling_is_never_an_unknown_original_candidate(
     assert operation.bound_id is None and operation.state == State.POSSIBLE_SEND
     saved_sibling = service.read_purchase(factory, sibling.user_id, sibling.id)
     assert next(op for op in saved_sibling.operations if op.kind == Kind.SUBSCRIPTION).bound_id == "568"
+    assert not any(req.method == "POST" for req in transport.requests)
+
+
+async def test_explicit_recovery_excludes_object_bound_to_another_purchase(
+    background_scenario: tuple, postgres_session_factory: sessionmaker[Session], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    transport, sources, purchase = background_scenario
+    factory, config = postgres_session_factory, step1_settings()
+    purchase = synthetic_prepare(factory, transport, purchase, uncertain=True)
+    sibling = historical_link(factory, purchase, transport, "brief_decoder", 1)
+    original, confirmed_sibling = transport.subscriptions
+    transport.subscriptions = [confirmed_sibling]
+    confirmed_sibling["agreement_id"] = 456
+
+    async def fail_tariff(*, tariff_id: int, budget: PreflightBudget) -> None:
+        raise LbxUnavailable()
+
+    with monkeypatch.context() as scoped:
+        scoped.setattr(sources.require_lbx(), "get_tariff", fail_tariff)
+        incomplete = await recover_financial(
+            sources, config, factory=factory, user_id=purchase.user_id, purchase_id=purchase.id
+        )
+
+    confirmed_sibling["agreement_id"] = 457
+    transport.subscriptions.insert(0, original)
+    recovered = await recover_financial(
+        sources, config, factory=factory, user_id=purchase.user_id, purchase_id=purchase.id
+    )
+    old = next(op for op in incomplete.operations if op.kind == Kind.SUBSCRIPTION)
+    saved = next(op for op in recovered.operations if op.id == old.id)
+    assert recovered.held and recovered.state == "linked" and saved.bound_id == "567"
+    assert old.bound_id is None and old.point_history is None
+    assert saved.point_history.latest.provider_object_id == "567" and saved.point_history.conflict is None
+    current_sibling = service.read_purchase(factory, sibling.user_id, sibling.id)
+    assert next(op for op in current_sibling.operations if op.kind == Kind.SUBSCRIPTION).bound_id == "568"
     assert not any(req.method == "POST" for req in transport.requests)
 
 

@@ -3,7 +3,6 @@ from __future__ import annotations
 import asyncio
 import math
 import time
-from collections.abc import Callable
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from typing import Any, TypeVar
@@ -17,6 +16,7 @@ from app.infrastructure.preflight import PreflightBudget
 from app.integrations.lbx._transport import (
     API_PATH as API_PATH,
     _Attempts,
+    _CreateAttempt,
     request_once,
     _Retryable,
 )
@@ -221,21 +221,14 @@ class LbxServerClient:
         result = await self._create("/subscriptions", SubscriptionCreated, command.request_document(), budget=budget)
         return result.subscription_id
 
-    async def _create(self, path: str, model: type, body: dict[str, Any], *, budget: PreflightBudget) -> Any:
+    async def _create[T](
+        self, path: str, model: type[LbxEnvelope[T]], body: dict[str, Any], *, budget: PreflightBudget
+    ) -> T:
         # Application has durably claimed possible_send. No POST retry or POST
         # reauthentication is allowed, even for 401/5xx/malformed success.
-        source_task: asyncio.Task[Any] | None = None
-        dispatched = False
+        attempt = _CreateAttempt[T]()
 
-        def mark_scheduled(task: asyncio.Task[Any]) -> None:
-            nonlocal source_task
-            source_task = task
-
-        def mark_dispatch() -> None:
-            nonlocal dispatched
-            dispatched = True
-
-        async def send() -> Any:
+        async def send() -> T:
             with private_http_diagnostics():
                 session = self._session
                 if session is None or time.monotonic() >= session.expires_at:
@@ -250,22 +243,20 @@ class LbxServerClient:
                         body=body,
                         method="POST",
                         success_statuses=frozenset({200, 201}),
-                        on_dispatch=mark_dispatch,
+                        create_attempt=attempt,
                     )
                     return receipt
                 except _Retryable as error:
                     raise error.failure from None
                 except AppError:
-                    if not dispatched:
+                    if not attempt.dispatched:
                         raise LbxCreateNotSent() from None
                     raise
 
         try:
-            return await budget.run(send, on_schedule=mark_scheduled)
-        except AppError:
-            if not dispatched and (source_task is None or source_task.done()):
-                raise LbxCreateNotSent() from None
-            raise
+            return await budget.run(send, on_schedule=attempt.scheduled)
+        except AppError as error:
+            return attempt.result_after_wait_failure(path, error)
 
     async def get_agreement(self, *, agreement_id: int, budget: PreflightBudget) -> Agreement:
         _require_identity(agreement_id)
@@ -293,18 +284,29 @@ class LbxServerClient:
         return await self._read(f"/subscriptions/{subscription_id}", LbxEnvelope[Subscription], budget=budget)
 
     async def discover_subscriptions(
-        self, *, user_id: int, budget: PreflightBudget, agreement_id: int | None = None
+        self,
+        *,
+        user_id: int,
+        budget: PreflightBudget,
+        agreement_id: int | None = None,
+        outer_id: str | None = None,
     ) -> tuple[Subscription, ...]:
         _require_identity(user_id)
-        body = {"user_id": user_id}
+        body: dict[str, int | str] = {"user_id": user_id}
         if agreement_id is not None:
             _require_identity(agreement_id)
             body["agreement_id"] = agreement_id
+        if outer_id is not None:
+            if agreement_id is None or not outer_id:
+                raise LbxScopeMismatch()
+            body["outer_id"] = outer_id
         rows = await self._read("/subscriptions", LbxEnvelope[list[Subscription]], budget=budget, body=body)
         ids = tuple(row.subscription_id for row in rows)
         if len(ids) >= MAX_FINANCIAL_INVENTORY_ROWS or len(set(ids)) != len(ids):
             raise LbxResponseInvalid()
         if agreement_id is not None and any(row.agreement_id != agreement_id for row in rows):
+            raise LbxScopeMismatch()
+        if outer_id is not None and any(row.outer_id != outer_id for row in rows):
             raise LbxScopeMismatch()
         return tuple(rows)
 
@@ -452,7 +454,7 @@ class LbxServerClient:
         auth: httpx.Auth | None = None,
         method: str = "GET",
         success_statuses: frozenset[int] = frozenset({200}),
-        on_dispatch: Callable[[], None] | None = None,
+        create_attempt: _CreateAttempt[T] | None = None,
     ) -> T:
         pool = (
             self._account_http
@@ -471,7 +473,7 @@ class LbxServerClient:
             auth=auth,
             method=method,
             success_statuses=success_statuses,
-            on_dispatch=on_dispatch,
+            create_attempt=create_attempt,
         )
 
     async def aclose(self) -> None:
