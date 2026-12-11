@@ -517,13 +517,13 @@ Use the session of the purchase owner with a verified email for these requests.
 
 For a [one-time package on LBX 043](billing-background-operations.md#one-time-package-checkout-on-lbx-043),
 `advance` prepares the dedicated agreement. Use the same `widget-bootstrap`
-request once the saved response has `one_time_payment_ready=true`. At this point
-the purchase is held in `preparing`, the original agreement is bound and open,
-and the subscription CREATE is still pending. Portal verifies the customer and
-offer, checks that the agreement has no subscriptions, and reads its ledger to
-confirm that it still awaits payment. The worker creates
-the subscription and assigns the service after verifying funding on the
-original agreement.
+request once the saved response has `one_time_payment_ready=true`. The flag
+means that the purchase is held in `preparing`, Portal has bound the original
+agreement with no recorded closure, and the subscription CREATE is still pending.
+At Widget opening, Portal verifies the customer and offer, confirms in LBX that
+the agreement is still open and has no subscriptions, and reads its ledger to
+confirm that it still awaits payment. The worker creates the subscription and
+assigns the service after verifying funding on the original agreement.
 
 The backend owns Widget presentation, payment target and action flags. The
 frontend consumes that successful typed response without rechecking those

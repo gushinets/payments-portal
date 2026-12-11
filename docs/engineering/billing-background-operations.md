@@ -1270,9 +1270,19 @@ a refund. The subscription stays ended and the package keeps its ID and quantity
 
 For an active subscription (`state=2`), `current_blocking=1` blocks new paid
 starts. For an ended subscription (`state=3`) on an open agreement, the same flag
-by itself leaves access evidence inconclusive. A confirmed refund still blocks
-access. An inconclusive read can preserve prior access only up to its saved
-trust deadline. Renewing trust requires an unblocked read with matching settlement.
+by itself leaves access evidence inconclusive. A fresh, identity-matched
+administrative block (`current_blocking=3`) denies access on active and ended
+subscriptions, including when the charge read fails. An inconclusive read can
+preserve prior access only up to its saved trust deadline. Renewing trust
+requires an unblocked read with matching settlement.
+
+A confirmed refund stops new paid starts. If a later read is inconclusive, the
+cabinet shows `no_paid_access` while the original refund observation is within
+its six-hour trust window. Incomplete reads and stale posted-payment responses
+cannot extend that window. After it expires, the cabinet can show `unavailable`
+while access stays revoked. A fresh authoritative block can still establish
+`no_paid_access` independently.
+
 PostgreSQL tests simulate the ordinary end. The
 [live LBX 043 probe](evidence/ANY-937/lbx-043.md) covered a profile without a
 configured ordinary end.

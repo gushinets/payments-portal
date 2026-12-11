@@ -606,13 +606,15 @@ paid-state writer. It retains the allowance UUID, subject, committed R and prove
 membership time, including previous committed membership before reduction on
 upgrade. This is not a claimed first-ever activation time. No-op backfill retains
 R and ordinary delivery semantics; all facts roll back with the caller transaction.
+Historical one-time packages also require that exact activation fact.
 Readers accept reconciliation/primary-selection V1 and V2. Only V1 evidence can
-use the conservative legacy fallback, comparing the cycle semantically against
-the target row, frozen first anchor and saved commercial period. V2 issuance
-without an activation fact grants no historical eligibility. Already-lost history
-with no retained proof remains excluded; GET does not repair it or call Kernel to
-invent proof. Select latest eligible by created_at then allowance_id when no current item exists;
-no eligible row means no item. Unknown/unavailable omit counters. Portal has no
+use the conservative legacy fallback for timestamp history. This compares the
+cycle semantically against the target row, frozen first anchor and saved
+commercial period. V2 issuance without an activation fact grants no historical
+eligibility. Already-lost history with no retained proof remains excluded. GET
+does not repair it or call Kernel to invent proof. Select latest eligible by created_at
+then allowance_id when no current item exists.
+No eligible row means no item. Unknown/unavailable omit counters. Portal has no
 usage ledger. This cabinet composition is implemented in Step 15; Step 14 supplies the
 owner resolver and bounded V1 client, without adding the cabinet endpoint.
 
@@ -986,9 +988,11 @@ returns `503 paid_usage_unavailable`, never zero.
 Selection uses current configured-source allowances. For each product without a
 current allowance, it selects the latest compatible configured-source history
 by `created_at`, then `allowance_id` (both descending). Legacy rows without proven
-unit/terms and SIMULATED evidence are excluded without rewriting them. Timestamp
-history requires an exact `allowance-activation:v1` fact, or the conservative
-legacy proof from V1 reconciliation/primary-selection evidence described above.
+unit/terms and SIMULATED evidence are excluded without rewriting them. Historical
+one-time packages, including refunded packages, require an exact
+`allowance-activation:v1` fact for the same allowance. Timestamp history can also
+use the conservative legacy proof from V1 reconciliation/primary-selection
+evidence described above.
 New V2 evidence without an activation fact cannot establish eligibility; elapsed
 wall time alone cannot turn future issuance into history. Reads never repair
 missing proof. No eligible allowance means no item, including `items: []` for an
