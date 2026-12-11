@@ -323,6 +323,7 @@ class SharedCheckout:
         "returned",
         "closed_returned",
         "refund_before_assignment",
+        "refund_during_assignment_admission",
         "refund_at_create_deadline",
         "refund_during_deadline_escalation",
         "deadline_after_payment_review",
@@ -854,13 +855,15 @@ async def test_one_time_provisioning_recovers_or_parks(
                 return
             if scenario in {
                 "refund_before_assignment",
+                "refund_during_assignment_admission",
                 "refund_at_create_deadline",
                 "refund_during_deadline_escalation",
                 "deadline_after_payment_review",
             }:
                 await tick()
                 assert transport.creates("/subscriptions") == 1 and transport.assignment_count == 0
-                transport.funding = "returned"
+                if scenario != "refund_during_assignment_admission":
+                    transport.funding = "returned"
                 if scenario == "refund_at_create_deadline":
                     await expire_create()
                 else:
@@ -875,6 +878,17 @@ async def test_one_time_provisioning_recovers_or_parks(
                         with monkeypatch.context() as racing:
                             racing.setattr(one_time_purchase, "read_ledger", expire_after_read)
                             await tick()
+                    elif scenario == "refund_during_assignment_admission":
+                        verify_offer = one_time_purchase.verify_one_time_offer
+
+                        async def return_payment_after_offer_check(*args: Any, **kwargs: Any) -> None:
+                            await verify_offer(*args, **kwargs)
+                            transport.funding = "returned"
+
+                        with monkeypatch.context() as racing:
+                            racing.setattr(one_time_purchase, "verify_one_time_offer", return_payment_after_offer_check)
+                            await tick()
+                        assert transport.assignment_count == 0
                     else:
                         await tick()
                     reviewed = service.read_purchase(factory, purchase.user_id, purchase.id)

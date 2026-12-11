@@ -453,6 +453,19 @@ async def _provision(
         raise LbxScopeMismatch()
     await verify_one_time_offer(sources, configuration, purchase, budget)
     await client.prepare_customer_create(budget=budget)
+    # Offer and subscription checks can outlive the earlier funding read.
+    current_agreement, _ = await dedicated_agreement(client, purchase, customer, budget, require_open=False)
+    current_ledger = await read_ledger(client, current_agreement, since, today, budget)
+    if not current_ledger.charges and (payments := current_ledger.conflicting_payments(current_agreement, amount)):
+        return await delegate(
+            _park_purchase, factory, purchase, op, claim, reason=ONE_TIME_PAYMENT_REVIEW, payments=payments
+        )
+    if agreement_is_closed(current_agreement):
+        raise PurchaseRefused("purchase_not_prepared", 409)
+    if not current_ledger.funded(current_agreement, amount, since, today):
+        if target.deadline_review and target.assignment_readback_remaining is None:
+            return await delegate(_pause, factory, claim)
+        return await delegate(_finish, factory, claim, done=False)
     try:
         reserved = await delegate(
             _claim_assignment, factory, claim, purchase, op, customer, point.subscription_id, instance, today
