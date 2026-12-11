@@ -8,6 +8,7 @@ import json
 import sys
 from collections.abc import Mapping
 from uuid import UUID
+from typing import get_args
 
 from pydantic import ValidationError
 from sqlalchemy.exc import SQLAlchemyError
@@ -19,7 +20,7 @@ from app.composition.purchases import recover_financial
 from app.composition.sources import source_resources
 from app.core.errors import AppError
 from app.core.settings import Settings
-from app.domains.billing.operator_contracts import ResolutionRequest
+from app.domains.billing.operator_contracts import ResolutionAction, ResolutionRequest
 from app.domains.billing.operator_diagnostics import inspect_evidence, inspect_operation
 from app.domains.billing.access_invalidation import inspect_delivery
 from app.infrastructure.sentry import Operation, report_exception
@@ -40,7 +41,9 @@ def parser() -> argparse.ArgumentParser:
         action.add_argument("--purchase-id", required=True, type=UUID)
         if command == "resolve-review":
             action.add_argument(
-                "--resolution", required=True, choices=("restore-original", "bind-original", "select-primary")
+                "--resolution",
+                required=True,
+                choices=get_args(ResolutionAction),
             )
             action.add_argument("--case-id", required=True, type=UUID)
             action.add_argument("--expected-case-digest", required=True)

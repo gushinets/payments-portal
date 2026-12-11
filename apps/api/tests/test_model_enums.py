@@ -110,6 +110,7 @@ def test_canonical_enum_layer_contains_approved_vocabularies() -> None:
         "customer_inventory",
         "external_create_deadline",
         "external_create_recovery",
+        "one_time_purchase",
         "access_invalidation",
         "allowance_exhaustion",
         "widget_activation_check",

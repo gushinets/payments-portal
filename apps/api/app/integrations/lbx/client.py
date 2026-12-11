@@ -22,12 +22,11 @@ from app.integrations.lbx._transport import (
 )
 from app.integrations.lbx.customer import CreatedUserEnvelope, LbxUser, NewCustomer
 from app.integrations.lbx.financial import (
+    MAX_FINANCIAL_INVENTORY_ROWS as MAX_FINANCIAL_INVENTORY_ROWS,
+    require_provider_identity as _require_identity,
     Agreement,
-    AgreementCreated,
-    NewAgreement,
+    CreateCancellation,
     Subscription,
-    SubscriptionCreated,
-    NewSubscription,
 )
 from app.integrations.lbx.dto import (
     LbxRead as LbxRead,
@@ -47,10 +46,10 @@ from app.integrations.lbx.errors import (
     LbxResponseInvalid,
     LbxScopeMismatch,
 )
+from app.integrations.lbx.financial_requests import FinancialLbxRequests
 from app.integrations.lbx.privacy import private_http_diagnostics
 
 
-MAX_FINANCIAL_INVENTORY_ROWS = 100
 T = TypeVar("T")
 
 
@@ -60,12 +59,7 @@ class _Session:
     expires_at: float
 
 
-def _require_identity(value: int) -> None:
-    if type(value) is not int or value <= 0:
-        raise LbxScopeMismatch()
-
-
-class LbxServerClient:
+class LbxServerClient(FinancialLbxRequests):
     """One scoped async Server API client; GETs and durably fenced preparation POSTs.
 
     Construct explicitly for source work, never from a DB-only query/startup
@@ -213,15 +207,15 @@ class LbxServerClient:
         result = await self._create("/users", CreatedUserEnvelope, command.request_document(), budget=budget)
         return result.user_id
 
-    async def create_agreement(self, command: NewAgreement, *, budget: PreflightBudget) -> int:
-        result = await self._create("/agreements", AgreementCreated, command.request_document(), budget=budget)
-        return result.agreement_id
-
-    async def create_subscription(self, command: NewSubscription, *, budget: PreflightBudget) -> int:
-        result = await self._create("/subscriptions", SubscriptionCreated, command.request_document(), budget=budget)
-        return result.subscription_id
-
-    async def _create(self, path: str, model: type, body: dict[str, Any], *, budget: PreflightBudget) -> Any:
+    async def _create(
+        self,
+        path: str,
+        model: type,
+        body: dict[str, Any],
+        *,
+        budget: PreflightBudget,
+        cancellation: CreateCancellation | None = None,
+    ) -> Any:
         # Application has durably claimed possible_send. No POST retry or POST
         # reauthentication is allowed, even for 401/5xx/malformed success.
         source_task: asyncio.Task[Any] | None = None
@@ -262,6 +256,18 @@ class LbxServerClient:
 
         try:
             return await budget.run(send, on_schedule=mark_scheduled)
+        except asyncio.CancelledError:
+            # A completed connect failure can prove no send even after the
+            # HTTP dispatch hook ran. An undrained task remains uncertain.
+            if cancellation is not None:
+                cancellation.proven_not_sent = source_task is None or (
+                    source_task.done()
+                    and (
+                        not dispatched
+                        or (not source_task.cancelled() and isinstance(source_task.exception(), LbxCreateNotSent))
+                    )
+                )
+            raise
         except AppError:
             if not dispatched and (source_task is None or source_task.done()):
                 raise LbxCreateNotSent() from None

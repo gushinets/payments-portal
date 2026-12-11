@@ -1,16 +1,20 @@
 """Privileged entrypoints reuse the worker's proof, fenced apply and bind paths."""
 
+from dataclasses import replace
 from uuid import UUID
 
 from starlette.concurrency import run_in_threadpool
 
 from app.composition.purchases import _connection
 from app.composition.purchase_recovery import recover_one
+from app.composition.one_time_agreement import closed_checkout_proof
+from app.composition.purchase_inventory import collect_inventory
 from app.composition.reconciliation import reconcile_subscription
 from app.composition.sources import SourceResources
 from app.core.settings import Settings
 from app.domains.billing.operator_contracts import ResolutionRequest
 from app.domains.billing.operator_diagnostics import purchase_subscription
+from app.domains.billing.closed_checkout import release_closed_checkout
 from app.domains.billing.operator_review import prepare_resolution
 from app.domains.catalog.publication import SessionFactory
 from app.domains.purchases import service
@@ -68,9 +72,37 @@ async def resolve_review(
         operation = next(op for op in purchase.operations if op.id == request.operation_id)
         async with sources.billing.operation(bound_scope=False) as budget:
             customer = await run_in_threadpool(service.customer_for_purchase, factory, configuration, purchase)
-            await recover_one(
-                sources, configuration, purchase, operation, customer, factory, budget=budget, resolution=resolution
-            )
+            if request.resolution == "release-closed-agreement":
+                client = sources.require_lbx()
+                proof = await closed_checkout_proof(
+                    client, purchase, customer, factory, budget, operation, resolution.saved_request
+                )
+                inventory = await collect_inventory(
+                    client,
+                    sources.billing,
+                    configuration,
+                    factory=factory,
+                    customer=customer,
+                    expected=purchase,
+                    budget=budget,
+                )
+                # The agreement and customer listings must identify the same original.
+                candidates = {
+                    (candidate.identity, candidate.purchase_id)
+                    for product in inventory.products
+                    for candidate in product.candidates
+                    if candidate.agreement_id == proof.agreement_id
+                }
+                if candidates != ({(proof.subscription_id, purchase.id)} if proof.subscription_id else set()):
+                    raise PurchaseRefused("billing_review_proof_incomplete", 409)
+                budget.check()
+                await run_in_threadpool(
+                    release_closed_checkout, factory, replace(resolution, inventory=inventory), proof
+                )
+            else:
+                await recover_one(
+                    sources, configuration, purchase, operation, customer, factory, budget=budget, resolution=resolution
+                )
         return {"review_case_id": str(request.case_id), "outcome": "resolved"}
     except InventoryStale:
         raise PurchaseRefused("billing_review_stale", 409) from None

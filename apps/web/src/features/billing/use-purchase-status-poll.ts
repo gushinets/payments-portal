@@ -8,21 +8,27 @@ import { newRequestId, purchaseReadRefusal, reportBillingSessionRefusal, type Pu
 
 const fastPollWindowMs = 120_000;
 const recoveryPollIntervalMs = 60_000;
-// The worker can discover the original operation for two hours. Allow a final status read after that window.
+// Allow a final read after the original discovery window. The same backoff covers queued recovery.
 const recoveryPollWindowMs = 2 * 60 * 60_000 + 2 * recoveryPollIntervalMs;
 
+type PurchaseStatus = Pick<PurchaseIntentResponse, "state"> & Partial<Pick<PurchaseIntentResponse, "reason">>;
 type PurchaseStatusPollOptions = {
   enabled?: boolean;
   initialDelayMs?: number;
   acceptLateSessionRefusal?: boolean;
 };
 
-export function purchaseNeedsStatus(purchase: Pick<PurchaseIntentResponse, "state">): boolean {
-  return purchase.state === "created" || purchase.state === "preparing" || purchase.state === "awaiting_external_result";
+export function purchaseNeedsStatus(purchase: PurchaseStatus): boolean {
+  return purchase.state === "created" || purchase.state === "preparing" || purchase.state === "awaiting_external_result" ||
+    (purchase.state === "manual_review" && purchase.reason === "purchase_pending");
+}
+
+export function purchaseCanPay(purchase?: Pick<PurchaseIntentResponse, "state" | "one_time_payment_ready"> | null): boolean {
+  return purchase?.one_time_payment_ready ?? purchase?.state === "linked";
 }
 
 export function usePurchaseStatusPoll(
-  purchase: Pick<PurchaseIntentResponse, "purchase_intent_id" | "state"> | undefined,
+  purchase: (Pick<PurchaseIntentResponse, "purchase_intent_id"> & PurchaseStatus) | undefined,
   uncertainProductId: string | undefined,
   onStatus: (purchase: PurchaseIntentResponse, readStartedAt: number) => void,
   onRefused: (refusal: PurchaseReadRefusal) => void,
@@ -34,7 +40,8 @@ export function usePurchaseStatusPoll(
   const [pausedKey, setPausedKey] = useState<string>();
   const purchaseId = purchase?.purchase_intent_id;
   const key = purchaseId ?? uncertainProductId;
-  const recovering = purchase?.state === "awaiting_external_result";
+  const recovering = purchase?.state === "awaiting_external_result" ||
+    (purchase?.state === "manual_review" && purchaseNeedsStatus(purchase));
 
   // Invalidate a read when its target changes. A scheduling change alone may
   // still leave the in-flight read relevant to the same purchase and session.

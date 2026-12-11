@@ -1,16 +1,17 @@
 "use client";
 
 import { useCallback, useEffect, useRef, useState } from "react";
-import type { AccountPurchaseResponse, PurchaseIntentResponse } from "@/generated/api-contracts/types.gen";
+import type { AccountPurchaseResponse, PaidAccessResponse, PurchaseIntentResponse } from "@/generated/api-contracts/types.gen";
 import { accountPurchases } from "@/shared/api/purchases";
 import { subscribeToSessionChanges, useSessionOperation } from "@/shared/session/use-session-operation";
 import { newRequestId, reportBillingSessionRefusal, safeRequestId, type OnBillingSessionRefused } from "./errors";
 
-type ReadState = { status: "loading" | "ready" } | { status: "error"; requestId: string };
-type PurchaseSummary = Pick<AccountPurchaseResponse, "purchase_intent_id" | "product_id" | "state">;
-type CabinetPurchase = PurchaseSummary & { checking?: true };
-type ReadWindow = { startedAt: number; finishedAt: number };
-type ObservedStatus = PurchaseSummary & Pick<PurchaseIntentResponse, "scope_held"> & { read: ReadWindow };
+type ReadState = { status: "loading" | "ready" } | { status: "error"; requestId: string; after?: string; refresh?: boolean };
+type PurchaseSummary = Pick<AccountPurchaseResponse, "purchase_intent_id" | "product_id" | "state" | "one_time_payment_ready">;
+type CabinetPurchase = PurchaseSummary & Partial<Pick<PurchaseIntentResponse, "reason">> & { checking?: true };
+type AccessRead = { receivedAt: number; initialProductEvidence?: Set<string> };
+type ReadWindow = { startedAt: number; finishedAt: number; accessRead?: AccessRead };
+type ObservedStatus = PurchaseSummary & Pick<PurchaseIntentResponse, "scope_held" | "reason"> & { read: ReadWindow };
 type Inventory = {
   entries: { purchase: PurchaseSummary; read: ReadWindow }[];
   completeRead?: ReadWindow;
@@ -25,10 +26,23 @@ export function useAccountPurchases(enabled: boolean, onSessionRefused: OnBillin
   const [observed, setObserved] = useState(() => new Map<string, ObservedStatus>());
   const [cursor, setCursor] = useState<string | null>(null);
   const [state, setState] = useState<ReadState>({ status: enabled ? "loading" : "ready" });
+  const [access, setAccess] = useState<AccessRead>();
+  const latestAccess = useRef(access);
+  const observeAccess = useCallback((data: PaidAccessResponse) => {
+    latestAccess.current = {
+      receivedAt: performance.now(),
+      initialProductEvidence: latestAccess.current ? undefined : new Set([
+        ...data.grants.map(({ product_id }) => product_id),
+        ...data.products.filter(({ status }) => status !== "unavailable").map(({ product_id }) => product_id),
+      ]),
+    };
+    setAccess(latestAccess.current);
+  }, []);
   const busy = useRef(false);
+  const loadedPages = useRef(1);
   const { begin, cancel } = useSessionOperation();
-  const fetchPage = useCallback((after?: string) => {
-    if (busy.current || !enabled) return;
+  const fetchPage = useCallback((after?: string, refresh = false) => {
+    if ((busy.current && !refresh) || !enabled) return;
     busy.current = true;
     const operation = begin();
     const requestId = newRequestId();
@@ -36,24 +50,42 @@ export function useAccountPurchases(enabled: boolean, onSessionRefused: OnBillin
     setState({ status: "loading" });
     async function request() {
       if (!operation.token) throw new Error("session_required");
-      return accountPurchases(operation.token, requestId, after);
+      let cursor = after;
+      const entries: Inventory["entries"] = [];
+      const pages = refresh ? loadedPages.current : 1;
+      for (let page = 0; page < pages; page++) {
+        const accessRead = latestAccess.current;
+        const startedAt = performance.now();
+        const result = await accountPurchases(operation.token, requestId, cursor);
+        const read = { startedAt, finishedAt: performance.now(), accessRead };
+        entries.push(...result.purchases.map((purchase) => ({ purchase, read })));
+        cursor = result.next_cursor ?? undefined;
+        if (!cursor || !operation.isCurrent()) return { entries, cursor, pages: page + 1 };
+      }
+      return { entries, cursor, pages };
     }
     void request().then((result) => {
       if (operation.isCurrent()) {
         const read = { startedAt: readStartedAt, finishedAt: performance.now() };
         setListed((previous) => {
-          const page = result.purchases.map((purchase) => ({ purchase, read }));
-          if (!after) return { entries: page, completeRead: result.next_cursor ? undefined : read };
-          const existing = new Set(previous.entries.map(({ purchase }) => purchase.purchase_intent_id));
-          return { entries: [...previous.entries, ...page.filter(({ purchase }) => !existing.has(purchase.purchase_intent_id))] };
+          const entries = after ? [...previous.entries] : [];
+          const existing = new Set(entries.map(({ purchase }) => purchase.purchase_intent_id));
+          for (const entry of result.entries) {
+            if (!existing.has(entry.purchase.purchase_intent_id)) {
+              existing.add(entry.purchase.purchase_intent_id);
+              entries.push(entry);
+            }
+          }
+          return { entries, completeRead: !after && !result.cursor ? read : undefined };
         });
-        setCursor(result.next_cursor);
+        loadedPages.current = after ? loadedPages.current + 1 : result.pages;
+        setCursor(result.cursor ?? null);
         setState({ status: "ready" });
       }
     }, (error: unknown) => {
       if (!operation.isCurrent()) return;
       const id = safeRequestId(error) || requestId;
-      setState({ status: "error", requestId: id });
+      setState({ status: "error", requestId: id, after, refresh });
       reportBillingSessionRefusal(error, id, onSessionRefused);
     }).finally(() => {
       if (operation.isLatest()) busy.current = false;
@@ -67,6 +99,8 @@ export function useAccountPurchases(enabled: boolean, onSessionRefused: OnBillin
       busy.current = false;
       setListed({ entries: [] });
       setObserved(new Map());
+      latestAccess.current = undefined;
+      setAccess(undefined);
       setCursor(null);
       setState({ status: "error", requestId: "" });
     });
@@ -78,24 +112,47 @@ export function useAccountPurchases(enabled: boolean, onSessionRefused: OnBillin
     void fetchPage(after);
   }
 
-  const applyStatus = useCallback(({ purchase_intent_id, product_id, state, scope_held }: PurchaseIntentResponse, readStartedAt: number) => {
-    const read = { startedAt: readStartedAt, finishedAt: performance.now() };
+  const applyStatus = useCallback(({ purchase_intent_id, product_id, state, reason, scope_held, one_time_payment_ready }: PurchaseIntentResponse, readStartedAt: number) => {
+    const access = latestAccess.current;
+    const read = { startedAt: readStartedAt, finishedAt: performance.now(),
+      accessRead: access && readStartedAt > access.receivedAt ? access : undefined };
     setObserved((previous) => {
       const current = previous.get(purchase_intent_id);
       // A released intent cannot regain its hold. Keep proof of release even across in-flight reads.
       if (current && (!current.scope_held || (scope_held && readFollows(current.read, read)))) return previous;
-      return new Map(previous).set(purchase_intent_id, { purchase_intent_id, product_id, state, scope_held, read });
+      return new Map(previous).set(purchase_intent_id, { purchase_intent_id, product_id, state, reason: reason ?? null, scope_held, one_time_payment_ready, read });
     });
   }, []);
+
+  function needsPaymentCheck(purchase: PurchaseSummary, read: ReadWindow): boolean {
+    if (
+      !access || read.accessRead === access ||
+      typeof purchase.one_time_payment_ready !== "boolean" || purchase.state === "linked"
+    ) return false;
+    // Funding and a return before the first grant can change the purchase without changing paid rights.
+    return !access.initialProductEvidence || access.initialProductEvidence.has(purchase.product_id);
+  }
+
+  const needsList = listed.entries.some(({ purchase, read }) => needsPaymentCheck(purchase, read));
+  useEffect(() => {
+    if (needsList && state.status === "ready") fetchPage(undefined, true);
+  }, [needsList, access, fetchPage, state.status]);
+
+  function withPaymentCheck(purchase: CabinetPurchase, read: ReadWindow): CabinetPurchase {
+    return needsPaymentCheck(purchase, read) ? { ...purchase, checking: true } : purchase;
+  }
 
   // Overlapping reads can sample the database in either order. The selected
   // purchase gets a fresh point read before either conflicting status is used.
   const items = listed.entries.flatMap<CabinetPurchase>(({ purchase, read }) => {
     const status = observed.get(purchase.purchase_intent_id);
-    if (!status) return [purchase];
+    if (!status) return [withPaymentCheck(purchase, read)];
     if (!status.scope_held) return [];
-    if (purchase.state === status.state || readFollows(read, status.read)) return [purchase];
-    if (readFollows(status.read, read)) return [status];
+    if (readFollows(read, status.read)) return [withPaymentCheck(purchase, read)];
+    if (purchase.state === status.state && purchase.one_time_payment_ready === status.one_time_payment_ready) {
+      return [withPaymentCheck(status, access && read.accessRead === access ? read : status.read)];
+    }
+    if (readFollows(status.read, read)) return [withPaymentCheck(status, status.read)];
     return [{ ...status, checking: true }];
   });
 
@@ -104,9 +161,11 @@ export function useAccountPurchases(enabled: boolean, onSessionRefused: OnBillin
     if (item) return item;
     const status = observed.get(purchaseId);
     if (!status?.scope_held) return;
-    if (!listed.completeRead || readFollows(status.read, listed.completeRead)) return status;
+    if (!listed.completeRead || readFollows(status.read, listed.completeRead)) return withPaymentCheck(status, status.read);
     if (!readFollows(listed.completeRead, status.read)) return { ...status, checking: true };
   }
 
-  return { items, cursor, status: state.status, requestId: state.status === "error" ? state.requestId : "", load, applyStatus, findPurchase };
+  const refresh = () => fetchPage(undefined, true);
+  const retry = () => { if (state.status === "error") fetchPage(state.after, state.refresh); };
+  return { items, cursor, observeAccess, refresh, retry, status: state.status, requestId: state.status === "error" ? state.requestId : "", load, applyStatus, findPurchase };
 }

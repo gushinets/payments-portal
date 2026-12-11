@@ -71,6 +71,8 @@ def was_activated(db: Session, row: PurchasedAllowance) -> bool:
             and receipt.subscription_id == row.subscription_id
             and receipt.product_id == row.product_id
         )
+    if row.cycle_schema_version == "one-time:v1":
+        return False
     # Only pre-receipt writers may use the conservative legacy proof. Never
     # infer V2 activation from issuance or from the passage of wall-clock time.
     candidates = paid_usage.legacy_activation_candidates(

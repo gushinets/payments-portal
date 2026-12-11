@@ -3,14 +3,17 @@ from __future__ import annotations
 import json
 import logging
 from pathlib import Path
+from typing import Any
+from uuid import uuid4
 
 import pytest
 from alembic import command
 from alembic.script import ScriptDirectory
-from sqlalchemy import inspect, text
+from sqlalchemy import event, inspect, text
 from sqlalchemy.dialects.postgresql import JSONB
 from sqlalchemy.engine import Engine, URL
 from sqlalchemy.exc import IntegrityError, ProgrammingError
+from sqlalchemy.orm import Session
 
 from apps.api.tests.support.postgres import alembic_test_config, reset_public_schema
 
@@ -19,7 +22,7 @@ BASELINE_REVISION = "20260924_0001"
 EMAIL_VERIFICATION_REVISION = "20261001_0002"
 BILLING_PREPARATION_REVISION = "20261029_0003"
 WORKER_REVISION = "20261028_0005"
-HEAD_REVISION = "20261123_0014"
+HEAD_REVISION = "20261211_0016"
 
 SURVIVOR_TABLES = {
     "regions",
@@ -331,6 +334,9 @@ EXPECTED_COLUMNS = {
     "purchased_allowances": {
         "allowance_id",
         "subscription_id",
+        "purchase_intent_id",
+        "source_billing_account_id",
+        "source_payment_id",
         "source_component_id",
         "product_id",
         "metric_key",
@@ -503,6 +509,7 @@ EXPECTED_CHECKS = {
     },
     "purchased_allowances": {
         "ck_purchased_allowances_cycle_shape",
+        "ck_purchased_allowances_one_time_identity",
         "ck_purchased_allowances_quantity_nonnegative",
         "ck_purchased_allowances_provider_cycle_pair",
         "ck_purchased_allowances_period_order",
@@ -700,6 +707,7 @@ EXPECTED_INDEXES = {
         "ix_billing_state_observations_user_product_time",
         "ix_billing_state_observations_scope_time",
         "ix_billing_state_observations_subscription_time",
+        "ix_billing_observations_one_time_settlement",
         "ix_billing_state_observations_purchase_time",
         "ix_billing_state_observations_work_item",
         "ix_billing_state_observations_basis",
@@ -713,6 +721,8 @@ EXPECTED_INDEXES = {
         "ix_purchased_allowances_subscription_cycle",
         "ix_purchased_allowances_subscription_component_cycle",
         "ix_purchased_allowances_product_metric",
+        "uq_purchased_allowances_one_time_item",
+        "uq_purchased_allowances_one_time_payment",
     },
     "external_billing_webhook_deliveries": {
         "ix_external_billing_webhook_deliveries_account_received",
@@ -805,6 +815,8 @@ def test_clean_first_install_has_expected_revisions_and_exact_application_schema
         assert script.get_bases() == [BASELINE_REVISION]
         assert [item.revision for item in script.walk_revisions()] == [
             HEAD_REVISION,
+            "20261207_0015",
+            "20261123_0014",
             "20261113_0013",
             "20261113_0012",
             "20261111_0011",
@@ -860,7 +872,9 @@ def test_clean_first_install_has_expected_revisions_and_exact_application_schema
                     "SELECT indexname, indexdef FROM pg_indexes WHERE schemaname = 'public' "
                     "AND indexname IN ('uq_document_versions_active_doc', "
                     "'uq_external_create_operations_unresolved_customer', "
-                    "'uq_external_subscriptions_purchase_intent')"
+                    "'uq_external_subscriptions_purchase_intent', "
+                    "'uq_purchased_allowances_one_time_item', "
+                    "'uq_purchased_allowances_one_time_payment')"
                 )
             ).all()
         )
@@ -875,6 +889,9 @@ def test_clean_first_install_has_expected_revisions_and_exact_application_schema
     assert normalized_predicates["uq_external_subscriptions_purchase_intent"].endswith(
         "WHERE PURCHASE_INTENT_ID IS NOT NULL"
     )
+    for index_name in ("uq_purchased_allowances_one_time_item", "uq_purchased_allowances_one_time_payment"):
+        assert normalized_predicates[index_name].startswith("CREATE UNIQUE INDEX ")
+        assert normalized_predicates[index_name].endswith("WHERE CYCLE_SCHEMA_VERSION = 'ONE-TIME:V1'::TEXT")
 
     all_foreign_keys = {
         foreign_key["name"]: (
@@ -911,6 +928,7 @@ def test_clean_first_install_has_expected_revisions_and_exact_application_schema
         "fk_billing_state_observations_purchase_scope",
         "fk_billing_state_observations_basis_scope",
         "fk_purchased_allowances_subscription_product",
+        "fk_purchased_allowances_one_time_purchase",
         "fk_paid_access_states_user_scope",
         "fk_access_invalidation_outbox_user_scope",
     }
@@ -938,6 +956,12 @@ def test_clean_first_install_has_expected_revisions_and_exact_application_schema
         ("latest_observation_id", "subscription_id"),
         "billing_state_observations",
         ("observation_id", "subscription_id"),
+    )
+    assert all_foreign_keys["fk_purchased_allowances_one_time_purchase"] == (
+        "purchased_allowances",
+        ("purchase_intent_id",),
+        "purchase_intents",
+        ("purchase_intent_id",),
     )
 
     json_columns = {
@@ -1216,6 +1240,26 @@ def test_email_verification_migration_clears_false_timestamp_without_revoking_se
                 ).scalar_one_or_none()
                 is None
             )
+
+
+def test_one_time_settlement_lookup_uses_the_ordered_index(migrated_database: Engine) -> None:
+    from app.infrastructure.queries.billing_reconciliation import retained_one_time_settlement
+
+    statements: list[tuple[str, Any]] = []
+
+    def capture(_conn: Any, _cursor: Any, statement: str, parameters: Any, _context: Any, _executemany: bool) -> None:
+        statements.append((statement, parameters))
+
+    with migrated_database.connect() as connection:
+        connection.exec_driver_sql("SET LOCAL enable_seqscan = off")
+        event.listen(connection, "before_cursor_execute", capture)
+        with Session(connection) as db:
+            assert retained_one_time_settlement(db, uuid4()) is None
+        event.remove(connection, "before_cursor_execute", capture)
+        ((statement, parameters),) = statements
+        plan = connection.exec_driver_sql(f"EXPLAIN (FORMAT JSON) {statement}", parameters).scalar_one()[0]["Plan"]
+        assert plan["Node Type"] == "Limit"
+        assert plan["Plans"][0].get("Index Name") == "ix_billing_observations_one_time_settlement", plan
 
 
 def test_clean_first_install_downgrades_to_empty_public_schema(

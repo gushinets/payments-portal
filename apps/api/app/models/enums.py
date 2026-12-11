@@ -103,6 +103,7 @@ class BillingWorkKind(StrEnum):
     CUSTOMER_INVENTORY = "customer_inventory"
     EXTERNAL_CREATE_DEADLINE = "external_create_deadline"
     EXTERNAL_CREATE_RECOVERY = "external_create_recovery"
+    ONE_TIME_PURCHASE = "one_time_purchase"
     ACCESS_INVALIDATION = "access_invalidation"
     ALLOWANCE_EXHAUSTION = "allowance_exhaustion"
     WIDGET_ACTIVATION_CHECK = "widget_activation_check"

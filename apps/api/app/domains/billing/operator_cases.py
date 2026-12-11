@@ -5,7 +5,12 @@ from sqlalchemy.orm import Session
 
 from app.domains.billing.operator_contracts import ResolutionRequest
 from app.domains.catalog.commercial_offer import canonical_document, commercial_digest
-from app.domains.purchases.contracts import Purchase, PurchaseRefused
+from app.domains.purchases.contracts import (
+    ONE_TIME_CLOSED_AGREEMENT_REVIEW,
+    ONE_TIME_PAYMENT_REVIEW,
+    Purchase,
+    PurchaseRefused,
+)
 from app.infrastructure.queries import billing_operator as queries
 from app.models import (
     ExternalCreateOperation,
@@ -25,6 +30,10 @@ RESTORABLE = {
     "customer_inventory_conflict",
 }
 BINDABLE = {"financial_binding_conflict", "accepted_terms_changed_after_preparation", "customer_inventory_conflict"}
+
+
+def unknown_outcome_reason(kind: Kind) -> str:
+    return f"external_create_outcome_unknown:{kind.value}"
 
 
 def digest(value: object) -> str:
@@ -136,6 +145,57 @@ def validate_case(
         raise PurchaseRefused("billing_review_unrelated_cases", 409)
     if case.case_state != "open" or case_digest(case) != request.expected_case_digest:
         raise PurchaseRefused("billing_review_stale", 409)
+    if request.resolution == "release-closed-agreement":
+        deadline_reason = unknown_outcome_reason(Kind.SUBSCRIPTION)
+        checkout_review_reasons = {ONE_TIME_PAYMENT_REVIEW, "accepted_terms_changed_after_preparation"}
+        if case.reason_code not in checkout_review_reasons | {deadline_reason, ONE_TIME_CLOSED_AGREEMENT_REVIEW}:
+            raise PurchaseRefused("billing_review_resolution_unsupported", 409)
+        related = [other for other in cases if other.review_case_id != case.review_case_id]
+        if related and not (
+            len(related) == 1
+            and related[0].reason_code == deadline_reason
+            and case.reason_code in checkout_review_reasons
+            and related[0].scope_reference == case.scope_reference
+            and related[0].scope_kind == case.scope_kind
+            and original_possible_send(related[0], [case], purchase)
+        ):
+            raise PurchaseRefused("billing_review_unrelated_cases", 409)
+        agreement = next((op for op in purchase.operations if op.kind == Kind.AGREEMENT), None)
+        target = next((op for op in purchase.operations if op.kind == Kind.SUBSCRIPTION), None)
+        if target is None or request.operation_id != target.id or request.expected_operation_fence != target.fence:
+            raise PurchaseRefused("billing_review_stale", 409)
+        evidence = case.evidence_document
+        if (
+            purchase.accepted.offer.one_time_amount is None
+            or not purchase.held
+            or purchase.state != PurchaseIntentState.MANUAL_REVIEW
+            or len(purchase.operations) != 2
+            or subscription is not None
+            or agreement is None
+            or not agreement.bound_id
+            or agreement.state != State.BOUND
+            or target.state != State.MANUAL_REVIEW
+            or target.bound_id
+            or (case.scope_kind, case.scope_reference) != ("create_operation", str(target.id))
+            or case.evidence_schema_version != "financial-review:v1"
+            or not isinstance(evidence, dict)
+            or evidence.get("purchase_intent_id") != str(purchase.id)
+            or evidence.get("create_operation_id") != str(target.id)
+        ):
+            raise PurchaseRefused("purchase_history_unproven", 409)
+        if evidence.get("operation_state_at_conflict") in {State.PENDING, State.PROVEN_NOT_SENT}:
+            if (
+                related
+                or target.candidate_id
+                or case.reason_code == deadline_reason
+                or (evidence["operation_state_at_conflict"] == State.PENDING and target.deadline is not None)
+            ):
+                raise PurchaseRefused("purchase_history_unproven", 409)
+        elif case.reason_code == ONE_TIME_CLOSED_AGREEMENT_REVIEW or not original_possible_send(
+            case, related, purchase
+        ):
+            raise PurchaseRefused("purchase_history_unproven", 409)
+        return case, related
     supported = (
         {"primary_selection_required"}
         if request.resolution == "select-primary"
@@ -143,6 +203,8 @@ def validate_case(
         if request.resolution == "restore-original"
         else BINDABLE
     )
+    if request.resolution == "bind-original" and purchase.accepted.offer.one_time_amount is not None:
+        supported = supported | {unknown_outcome_reason(Kind.SUBSCRIPTION)}
     if case.reason_code not in supported:
         raise PurchaseRefused("billing_review_resolution_unsupported", 409)
     if request.resolution == "bind-original" and (case.scope_kind, case.scope_reference) != (

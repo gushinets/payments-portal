@@ -18,7 +18,7 @@ from app.domains.billing.contracts import BillingAccountFailure, BillingRefused
 from app.infrastructure.sentry import FailureCategory, Operation, report_exception
 from app.domains.catalog.commercial_offer import canonical_decimal
 from app.domains.catalog.contracts import MAX_PRODUCT_ID_LENGTH
-from app.domains.catalog.product_link import CurrentOffer
+from app.domains.catalog.product_link import CurrentOffer, ProductLinkRequest
 from app.domains.catalog.publication import SessionFactory
 from app.domains.purchases.contracts import (
     MAX_PURCHASE_LEGAL_DOCUMENTS,
@@ -69,6 +69,7 @@ class PurchaseConfirmRequest(PurchaseReviewRequest):
 
 
 class PurchaseTermsResponse(BaseModel):
+    product_name: str | None = Field(default=None, exclude_if=lambda value: value is None)
     recurring_unit_amount: PurchaseAmount
     recurring_amount: PurchaseAmount
     connection_unit_amount: PurchaseAmount
@@ -82,6 +83,7 @@ class PurchaseTermsResponse(BaseModel):
     period_anchor: Literal["calendar_month", "instance_start", "first_instance_start"]
     prepaid: bool
     full_funding_required: bool
+    one_time_amount: PurchaseAmount | None = Field(default=None, exclude_if=lambda value: value is None)
 
 
 class PurchaseTechnicalTermsResponse(BaseModel):
@@ -111,6 +113,7 @@ class PurchaseIntentResponse(BaseModel):
     scope_held: bool
     accepted: PurchaseReviewResponse
     paid_access_granted: Literal[False] = False
+    one_time_payment_ready: bool | None = Field(default=None, exclude_if=lambda value: value is None)
 
 
 class CurrentPurchaseResponse(BaseModel):
@@ -122,6 +125,7 @@ class AccountPurchaseResponse(BaseModel):
     product_id: str
     state: PurchaseIntentState
     created_at: datetime
+    one_time_payment_ready: bool | None = Field(default=None, exclude_if=lambda value: value is None)
 
 
 class AccountPurchasesResponse(BaseModel):
@@ -130,7 +134,7 @@ class AccountPurchasesResponse(BaseModel):
 
 
 def present_review(
-    product_id: str,
+    selection: ProductLinkRequest,
     revision_id: UUID,
     offer: CurrentOffer,
     documents: tuple[LegalEvidence, ...],
@@ -138,7 +142,7 @@ def present_review(
 ) -> PurchaseReviewResponse:
     money = offer.money
     return PurchaseReviewResponse(
-        product_id=product_id,
+        product_id=selection.product_id,
         revision_id=revision_id,
         expected_fingerprint=offer.fingerprint,
         expected_technical_terms_digest=technical_terms.confirmation_digest() if technical_terms else None,
@@ -152,6 +156,7 @@ def present_review(
         if technical_terms
         else None,
         terms=PurchaseTermsResponse(
+            product_name=selection.product_name,
             recurring_unit_amount=canonical_decimal(money.recurring_unit_amount),
             recurring_amount=canonical_decimal(money.recurring_amount),
             connection_unit_amount=canonical_decimal(money.connection_unit_amount),
@@ -164,6 +169,7 @@ def present_review(
             period_anchor=offer.period.anchor,
             prepaid=offer.prepaid,
             full_funding_required=offer.full_funding_required,
+            one_time_amount=canonical_decimal(offer.one_time_amount) if offer.one_time_amount is not None else None,
         ),
         documents=list(documents),
     )
@@ -176,8 +182,11 @@ def present_purchase(purchase: Purchase) -> PurchaseIntentResponse:
         state=purchase.state,
         reason=purchase.reason,
         scope_held=purchase.held,
+        one_time_payment_ready=purchase.one_time_payment_ready
+        if purchase.accepted.offer.one_time_amount is not None
+        else None,
         accepted=present_review(
-            purchase.accepted.meaning.product_id,
+            purchase.accepted.selection,
             purchase.accepted.meaning.revision_id,
             purchase.accepted.offer,
             purchase.accepted.documents,
@@ -239,7 +248,7 @@ async def review(
             product_id=payload.product_id,
         )
     )
-    return present_review(payload.product_id, link.mapping_revision_id, offer, documents, technical_terms)
+    return present_review(link.document.selection, link.mapping_revision_id, offer, documents, technical_terms)
 
 
 @router.post("/purchase-intents", response_model=PurchaseIntentResponse)
@@ -297,7 +306,11 @@ async def account_purchases(
     return AccountPurchasesResponse(
         purchases=[
             AccountPurchaseResponse(
-                purchase_intent_id=item.id, product_id=item.product_id, state=item.state, created_at=item.created_at
+                purchase_intent_id=item.id,
+                product_id=item.product_id,
+                state=item.state,
+                created_at=item.created_at,
+                one_time_payment_ready=item.one_time_payment_ready,
             )
             for item in items
         ],

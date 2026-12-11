@@ -2,15 +2,17 @@
 
 from __future__ import annotations
 
+from collections.abc import Sequence
 from dataclasses import dataclass, replace
-from datetime import date, datetime
+from datetime import date, datetime, timedelta
+from decimal import Decimal
 from typing import Literal
 from uuid import UUID
 
-from pydantic import BaseModel, ConfigDict, Field, model_validator
+from pydantic import BaseModel, ConfigDict, Field, StrictInt, model_validator
 
 from app.domains.billing.contracts import BillingRefused
-from app.domains.catalog.product_link import CurrentOffer, ProductLinkRequest
+from app.domains.catalog.product_link import CurrentOffer, OfferKind, ProductLinkRequest
 from app.domains.catalog.mapping_evidence import Digest
 from app.domains.purchases.technical_terms import AcceptedTechnicalTerms
 from app.domains.catalog.technical_source import LEGACY_KERNEL_OWNERSHIP, TechnicalOwnership
@@ -18,7 +20,19 @@ from app.models import ExternalCreateOperationKind, ExternalCreateOperationState
 
 type FinancialRequestDocument = dict[str, str | int | bool | list[dict[str, int]]]
 type FinancialFailureFacts = dict[str, str | int | None]
+RECOVERY_WINDOW = timedelta(hours=2)
 MAX_PURCHASE_LEGAL_DOCUMENTS = 20
+ONE_TIME_CLOSED_AGREEMENT_REVIEW = "one_time_closed_agreement_review"
+ONE_TIME_PAYMENT_REVIEW = "one_time_payment_review"
+ONE_TIME_WORK_SCHEMA = "one-time-purchase:v1"
+
+
+class CheckoutPayment(BaseModel):
+    model_config = ConfigDict(frozen=True, extra="forbid")
+
+    payment_id: StrictInt
+    amount: Decimal
+    currency: str
 
 
 @dataclass(frozen=True)
@@ -47,6 +61,11 @@ class PreparedSubscriptionObservation:
 
 class PurchaseRefused(BillingRefused):
     pass
+
+
+class OneTimeFundingMismatch(PurchaseRefused):
+    def __init__(self) -> None:
+        super().__init__("purchase_review_required", 409)
 
 
 class PurchaseInventoryIncomplete(PurchaseRefused):
@@ -100,6 +119,21 @@ class AcceptedPurchase(BaseModel):
     @model_validator(mode="after")
     def verify_technical_meaning(self) -> AcceptedPurchase:
         terms = self.technical_terms
+        one_time = self.selection.offer_kind == OfferKind.ONE_TIME
+        if (
+            one_time != (self.offer.one_time_amount is not None)
+            or (terms is not None and terms.offer.is_one_time != one_time)
+            or (
+                one_time
+                and (
+                    terms is None
+                    or terms.offer.quantity <= 0
+                    or self.offer.one_time_amount is None
+                    or self.offer.one_time_amount <= 0
+                )
+            )
+        ):
+            raise ValueError("inconsistent accepted offer kind")
         if self.schema_version == "accepted-purchase:v1" and (terms or self.meaning.expected_technical_terms_digest):
             raise ValueError("legacy purchase has no technical evidence")
         if self.schema_version in ("accepted-purchase:v3", "accepted-purchase:v4"):
@@ -149,10 +183,22 @@ class FinancialOperation:
     last_failure_code: str | None = None
     agreement_create_date: date | None = None
     agreement_closed: bool = False
+    one_time_start_date: date | None = None
 
     def admission_snapshot(self) -> FinancialOperation:
         """Keep every admission field except mutable failure observations."""
         return replace(self, last_failure=None, last_failure_code=None)
+
+
+def one_time_operations_ready(
+    operations: Sequence[tuple[ExternalCreateOperationKind, ExternalCreateOperationState, bool]],
+) -> bool:
+    return len(operations) == 2 and all(
+        state == ExternalCreateOperationState.BOUND and not agreement_closed
+        if kind == ExternalCreateOperationKind.AGREEMENT
+        else state == ExternalCreateOperationState.PENDING
+        for kind, state, agreement_closed in operations
+    )
 
 
 @dataclass(frozen=True)
@@ -167,3 +213,12 @@ class Purchase:
     held: bool
     operations: tuple[FinancialOperation, ...]
     reason: str | None = None
+
+    @property
+    def one_time_payment_ready(self) -> bool:
+        return (
+            self.accepted.offer.one_time_amount is not None
+            and self.held
+            and self.state == PurchaseIntentState.PREPARING
+            and one_time_operations_ready([(op.kind, op.state, op.agreement_closed) for op in self.operations])
+        )

@@ -1,10 +1,12 @@
 """Local cabinet reads. The shared user lock stabilizes all projection tuples."""
 
+from datetime import datetime
 from uuid import UUID
 
-from sqlalchemy import or_, select, union
+from sqlalchemy import func, or_, select, union
 from sqlalchemy.orm import Session
 
+from app.infrastructure.queries.billing_reconciliation import linked_refund_time, original_refund_query
 from app.models import (
     BillingProductAccessScope,
     BillingPurchaseScopeHold,
@@ -59,15 +61,39 @@ def product_ids(db: Session, user_id: UUID) -> list[str]:
 
 
 def sources(
-    db: Session, user_id: UUID, products: list[str]
+    db: Session, user_id: UUID, products: list[str], *, refund_schema: str
 ) -> list[
     tuple[
-        PurchaseIntent, ExternalSubscription | None, BillingStateObservation | None, ExternalBillingCustomerBindingState
+        PurchaseIntent,
+        ExternalSubscription | None,
+        BillingStateObservation | None,
+        ExternalBillingCustomerBindingState,
+        datetime | None,
     ]
 ]:
+    original_refund_at = (
+        original_refund_query(PurchaseIntent.purchase_intent_id, schema=refund_schema)
+        .where(
+            or_(
+                ExternalSubscription.subscription_id.is_(None),
+                BillingStateObservation.evidence_document["provider_subscription_id"].as_string()
+                == ExternalSubscription.external_subscription_id,
+            )
+        )
+        .with_only_columns(BillingStateObservation.observed_at)
+        .correlate(PurchaseIntent, ExternalSubscription)
+        .scalar_subquery()
+    )
+    linked_refund_at = linked_refund_time(ExternalSubscription.subscription_id).correlate(ExternalSubscription)
     return list(
         db.execute(
-            select(PurchaseIntent, ExternalSubscription, BillingStateObservation, ExternalBillingCustomer.binding_state)
+            select(
+                PurchaseIntent,
+                ExternalSubscription,
+                BillingStateObservation,
+                ExternalBillingCustomer.binding_state,
+                func.coalesce(original_refund_at, linked_refund_at.scalar_subquery()),
+            )
             .join(
                 BillingPurchaseScopeHold,
                 BillingPurchaseScopeHold.purchase_intent_id == PurchaseIntent.purchase_intent_id,

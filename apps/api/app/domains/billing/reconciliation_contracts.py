@@ -4,8 +4,10 @@ from collections.abc import Callable
 from dataclasses import asdict, dataclass
 from datetime import date, datetime
 from enum import StrEnum
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Annotated
 from uuid import UUID
+
+from pydantic import AfterValidator, ConfigDict, Field, StrictBool, StrictStr, with_config
 
 from app.domains.billing.contracts import BillingRefused, CustomerOpen
 from app.domains.billing.paid_cycles import CalendarEvidence
@@ -39,6 +41,22 @@ class IdentityProof(StrEnum):
     INCOMPLETE = "incomplete"
 
 
+def _iso_payment_day(value: str) -> str:
+    if date.fromisoformat(value).isoformat() != value:
+        raise ValueError("expected canonical payment date")
+    return value
+
+
+@with_config(ConfigDict(extra="forbid"))
+@dataclass(frozen=True)
+class OneTimeSettlement:
+    payment_id: Annotated[int, Field(strict=True, gt=0)]
+    charge_id: Annotated[int, Field(strict=True, gt=0)]
+    service_id: Annotated[int, Field(strict=True, gt=0)]
+    paid_on: Annotated[StrictStr, AfterValidator(_iso_payment_day)]
+    reversed: StrictBool
+
+
 class SubscriptionLifecycleReason(StrEnum):
     WAITING = "waiting"
     INACTIVE = "inactive"
@@ -46,6 +64,7 @@ class SubscriptionLifecycleReason(StrEnum):
     FINANCIAL_BLOCK = "financial_block"
     ADMINISTRATIVE_BLOCK = "administrative_block"
     ENDED = "ended"
+    AGREEMENT_CLOSED = "agreement_closed"
 
 
 @dataclass(frozen=True)
@@ -57,6 +76,7 @@ class SubscriptionCandidateSubject:
     agreement_id: str
     agreement_key: str
     provider_subscription_id: str
+    subscription_key: str | None = None
 
 
 @dataclass(frozen=True)
@@ -104,15 +124,22 @@ class SubscriptionProof:
     existing_allowance_only: bool = False
     preserved_close_day: date | None = None
     reencoded_close_restricted_cycle: CalendarEvidence | None = None
+    one_time_settlement: OneTimeSettlement | None = None
+    # Retain a verified inventory lifecycle when the ledger cannot establish its paid meaning.
+    source_lifecycle: Lifecycle | None = None
 
     def document(self) -> dict[str, object]:
         """Redacted JSON evidence shared by preparation and authoritative apply."""
         fields = asdict(self)
+        if self.source_lifecycle is None:
+            fields.pop("source_lifecycle")
         fields.pop("existing_allowance_only")
         fields.pop("preserved_close_day")
         if self.preserved_close_day is not None:
             fields["preserved_close_day"] = self.preserved_close_day.isoformat()
         fields.pop("reencoded_close_restricted_cycle")
+        if self.one_time_settlement is None:
+            fields.pop("one_time_settlement")
         if self.reencoded_close_restricted_cycle is not None:
             fields["reencoded_close_restricted_cycle"] = self.reencoded_close_restricted_cycle.model_dump(mode="json")
         return {

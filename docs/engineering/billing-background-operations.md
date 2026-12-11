@@ -17,14 +17,17 @@ reads precede tariff policy so an unavailable slow policy cannot erase an
 already timely negative. Every point result and scope error is checked against
 the same absolute budget; late responses are discarded. Current catalog prices,
 sale visibility and Kernel publication do not reprice accepted history. Balances,
-payments and charges are not a separate Portal settlement authority.
+payments and charges are not a separate Portal settlement authority. The
+[ANY-937 sandbox profile](#one-time-package-checkout-on-lbx-043) additionally
+requires scoped settlement evidence from the LBX ledger.
 
 LBX's `block_to_close_days` is informational lifecycle metadata under the
 [2026-11-09 decision](../architecture/decisions/0005-external-billing-boundary.md#accepted-unknown-recovery-and-lifecycle-metadata-decisions---2026-11-09).
-It is optional for current-offer admission and excluded from current material
-fingerprints. Its absence or change alone does not affect Widget admission or
-source trust. Portal uses the concrete subscription's blocking/ended facts;
-LBX owns automatic closure. Existing accepted snapshots/digests remain intact.
+It is optional for periodic offer admission and excluded from current material
+fingerprints. The [one-time LBX 043 profile](#one-time-package-checkout-on-lbx-043)
+requires an explicit zero when verifying the live offer. Portal uses the
+concrete subscription's blocking and ended facts for source trust. LBX owns
+automatic closure. Existing accepted snapshots and digests remain intact.
 
 Commercial proof is `COMPLETE_MATCH`, `COMPLETE_MISMATCH` or `INCOMPLETE`.
 Missing material effective terms, applicable policy or currency interpretation
@@ -42,10 +45,10 @@ unavailable; it cannot establish a first binding from an unknown candidate.
 Ended is terminal; a later nonterminal state for the same canonical ID
 opens subscription_terminal_revival_conflict.
 
-Payment Widget opening also reads the original agreement's bounded subscription
-inventory under the same reconciliation lease and I/O budget. Unexpected live
-subscriptions conflict regardless of tariff; terminal subscriptions are excluded
-using the shared lifecycle rules. A stable complete re-list is required before
+Opening the payment Widget for a periodic purchase also reads the original
+agreement's bounded subscription inventory under the same reconciliation lease
+and I/O budget. Unexpected live subscriptions conflict regardless of tariff.
+The shared lifecycle rules exclude terminal subscriptions. A stable complete re-list is required before
 payment presentation. Incomplete discovery cannot mint a payment Widget or renew
 source trust; confirmed conflicts use the canonical fenced apply immediately,
 without waiting for the background inventory cadence. Account-only viewing does
@@ -70,13 +73,14 @@ Customer inventory applies its collected evidence separately, as described
 below. Polling cannot clear a known financial/subscription conflict merely
 because later terms match.
 
-Provider calendar dates retain their original precision. Otherwise complete
-ownership, commercial and ACTIVE/ALLOWED proof may establish or refresh finite
-source trust and independently supported product access even with missing,
-sentinel, contradictory or unresolved cycle evidence. That read cannot issue or
-reuse an allowance without a proven cycle. Dates alone imply no timezone or UTC
-boundary; allowance identity requires the accepted period and cycle
-classification in the handoff below.
+For periodic offers, complete ownership, commercial and ACTIVE/ALLOWED proof
+can establish finite source trust and product access even when cycle dates
+are missing or contradictory. Issuing or reusing a periodic allowance requires
+the accepted period and a proven cycle. Provider dates retain their original
+precision and do not imply a timezone or UTC boundary. For a
+[one-time package](#one-time-package-checkout-on-lbx-043),
+fresh proof of the original payment and service charge reuses the purchase's
+allowance ID and quantity across billing runs. Its allowance has no cycle.
 
 Purchase consent, original terms, permanent bindings and held product scope
 survive reconciliation, outages and ended state. Existing proven account scope
@@ -97,9 +101,10 @@ explicit provenance policy. Production permits accepted
 with `CONFIGURED_SOURCE` provenance. Development
 and tests also permit the historical SIMULATED terms. Legacy purchases without
 technical terms can retain independently proven product access but receive no
-invented allowance. Accepted quantities, units and initial cycle anchors stay
-fixed through republication and renewal. Same-cycle block/recovery reuses allowance
-IDs; a proven new cycle issues new IDs without rewriting historical allowances.
+invented allowance. For periodic offers, accepted quantities, units and initial
+cycle anchors stay fixed through republication and renewal. Recovery within a
+cycle reuses its allowance IDs. A proven new cycle issues new IDs without
+rewriting historical allowances.
 No sale flags, mappings or deployed settings are enabled by this implementation.
 Step 11 records source/backend ownership in new terms and preserves the exact
 old `terms_document` representation used by this writer. Its
@@ -455,11 +460,15 @@ purchase owner to check its saved state. See the
 The enrolled worker looks for the original operation while the outcome is
 uncertain. If recovery binds an open agreement while the purchase is
 `awaiting_external_result` and the subscription operation is PENDING or
-PROVEN_NOT_SENT, the purchase returns to `preparing`. The buyer can explicitly
-continue. That advance checks admission again before sending the subscription.
+PROVEN_NOT_SENT, the purchase returns to `preparing`. For a periodic purchase,
+the buyer can select **Continue**. That `advance` checks admission again before
+sending the subscription CREATE. For a one-time purchase, `advance` prepares
+or recovers the dedicated agreement for Widget payment. The `one_time_purchase`
+worker verifies funding before sending the subscription CREATE.
 If an in-flight advance receives a successful agreement CREATE reply for the
 same provider ID that the original operation already bound, it uses the saved
-binding and proceeds through the usual subscription admission checks.
+binding. A periodic advance then proceeds through the usual subscription
+admission checks.
 Recovery requires the original saved command, possible-send history and fresh
 proof of ownership and effective terms. The recovery worker skips operations
 with a committed binding. If another caller binds an operation during ordinary
@@ -479,11 +488,13 @@ or uncertain-hold release is introduced.
 
 `external_create_deadline` uses the current fixed active financial recovery
 window. Legacy rows without an active deadline use original unknown_since + 2h.
-Only an explicit authenticated continuation after completed typed PROVEN_NOT_SENT
-may start a new two-hour active window for that same command. UNKNOWN, GETs,
+After completed typed PROVEN_NOT_SENT, an explicit authenticated continuation
+can claim a new send for that command. For a funded one-time subscription the
+provisioning worker claims the retry after fresh admission. Each such send
+starts a new two-hour active window. UNKNOWN, GETs,
 backoff and restart cannot extend the window or permit another financial CREATE.
 PENDING and completed PROVEN_NOT_SENT are excluded from overdue UNKNOWN
-escalation and authorize no background send.
+escalation.
 
 At the fixed deadline, unresolved customer/agreement/subscription discovery work
 becomes `paused`; its lease is revoked while the original operation/hold remains.
@@ -508,8 +519,11 @@ product scope does not prevent cleanup. Escalating an unresolved financial
 operation still requires its original hold.
 
 Customer creation keeps its separate explicit-open retry policy. An active
-customer-send: lease excludes competing recovery. Background execution never
-creates customers, agreements, subscriptions, payments or renewals.
+customer-send: lease excludes competing recovery. Background recovery uses
+GETs for an uncertain operation. The [one-time provisioning job](#one-time-package-checkout-on-lbx-043)
+can send a subscription CREATE and the first service assignment after proving
+funding. Customer and agreement creation require a foreground action. The Widget
+handles payment and LBX owns renewal.
 A `billing_busy` / PostgreSQL `55P03` refusal is local contention: retry the same
 work without changing send authority, deadlines or holds. Use
 `last_error_classification` to distinguish local contention from source errors.
@@ -612,7 +626,8 @@ not that payment or positive source proof was established. Exit 1 returns only
 - `recover`: bounded GET-only recovery of the original possible-send operation.
   It may prove a binding or close deadline-only review, but cannot send CREATE,
   adopt PENDING/PROVEN_NOT_SENT or clear known conflicts. For a bound subscription,
-  use `reconcile`.
+  use `reconcile`. For a [one-time package](#one-time-package-checkout-on-lbx-043),
+  it can queue the first assignment of a proven original blank subscription.
 - `reconcile`: bounded authoritative recheck of the canonical subscription.
   It records waiting/active/blocked/ended/incomplete/conflicting evidence and
   schedules follow-up. Known conflicts remain open. The budget is
@@ -623,6 +638,9 @@ not that payment or positive source proof was established. Exit 1 returns only
   `--case-id`, `--expected-case-digest`, `--reason` and `--reference`. Copy the current
   case ID and `sha256:` digest from `inspect`. Reason/reference are nonempty bounded
   single-line text (500/300 characters); include no secrets or personal data.
+  For a [one-time checkout](#one-time-package-checkout-on-lbx-043) with no service
+  assignment, `release-closed-agreement` verifies the financial outcome before
+  releasing the hold.
 
 Examples; replace placeholders with local IDs and current expectations:
 
@@ -656,7 +674,9 @@ the saved result without source calls.
 `bind-original` also requires `--operation-id` and `--expected-operation-fence`, with
 no reconciliation expectations. Supported cases are financial_binding_conflict /
 accepted_terms_changed_after_preparation / customer_inventory_conflict on an
-unbound possible-send financial operation. Complete bounded discovery must prove exactly one original candidate,
+unbound possible-send financial operation. For a one-time subscription, the
+deadline review also accepts `bind-original` under the same evidence rules.
+Complete bounded discovery must prove exactly one original candidate,
 even with a saved receipt. Saved request/correlation/accepted terms, original
 agreement date and supported subscription lifecycle/policy must match. Binding
 enrolls reconciliation without itself renewing trust. This includes a proved
@@ -826,7 +846,9 @@ alone translates LBX codes; Kernel does not become a settlement verifier.
 `prepared-subscription:v1` is preparation-only: `paid_verified=false`, financially
 unverified and without positive paid trust. Binding only enrolls monitoring.
 Worker/operator/HTTP source application, not payment/Widget callbacks, supplies
-the authoritative facts consumed below.
+the authoritative facts consumed below. The cycle and lifecycle rules in this
+handoff describe periodic offers. The [one-time checkout](#one-time-package-checkout-on-lbx-043)
+uses the original settlement to determine package eligibility.
 
 | Normalized input | Product/metric result | Revision and follow-up |
 | --- | --- | --- |
@@ -1098,3 +1120,189 @@ from Steps 5/12. Pending paid-state/deadline refusals wait for the existing
 worker/reconciliation commit; reads never repair authority. Missing saved-owner
 configuration must be repaired without redirecting history. The contract above
 lists the inherited `paid_access_*` and usage-specific `503` codes and recovery.
+
+## One-time package checkout on LBX 043
+
+The `one_time_purchase` worker follows the dedicated agreement from Widget
+credit to one-time charge. A closed Widget with no payment leaves the same
+purchase available to resume. Funding and settlement both require exactly one
+row in the agreement's `/payments` response. Returned payments count toward
+that total. To confirm a paid package, the posted Widget prepayment must
+identify the original payment. The single service charge must match the
+assigned service and accepted amount. The dedicated agreement
+must have a zero balance and exactly two movements. The credit references the
+payment ID and the debit references the charge ID, both for the accepted amount.
+Missing, extra, mismatched or unreadable movements cannot confirm paid access.
+For a confirmed full refund after settlement on 043, the original payment
+records the return and cancellation time, only the charge debit remains and the
+balance is negative by the refunded amount.
+Inspect the original agreement, payment, prepayment, subscription instance,
+assigned service and charge using the saved purchase and correlation keys.
+
+Widget admission and funded provisioning resolve the original customer on the
+configured provider origin. An existing account retained across credential
+rotation can complete its accepted purchase. Before creating the subscription,
+the worker checks the customer's current subscriptions across agreements and
+rechecks the local inventory under the purchase lock. Incomplete inventory
+defers creation. An owned ordinary end with verified original terms establishes
+the inventory lifecycle even if charge history is unavailable. Paid access for
+that package keeps its existing trust deadline until the ledger is verified.
+A proven competing subscription on the same tariff opens review.
+
+Once the dedicated agreement exists, a changed offer fingerprint or an explicitly
+unsellable offer at Widget opening or funded provisioning parks the purchase for
+manual review. The buyer sees that payment is unavailable. The accepted terms,
+agreement and any funding stay with the original purchase. An incomplete offer
+read leaves the purchase available for retry. Widget admission, subscription
+creation and the first service assignment each verify the pinned capability
+in the accepted technical owner's manifest. Payment or provisioning waits
+while the selected product, metric or unit is unavailable. Recovery of an already sent assignment reads
+the original settlement independently of current sale admission.
+A proven identity or commercial scope conflict also parks
+the purchase. A later matching catalog or subscription read does not authorize
+renewed provisioning. Resolve the financial outcome using the original
+agreement and payment in LBX. An agreement or subscription conflict during
+Widget admission affects its purchase only. A proven customer identity conflict
+still follows the customer-wide path.
+
+Before subscription creation, a posted payment for a different amount or currency, multiple
+payments including a posted one, or a return sends the purchase to operator
+review. The same rule applies after creation of the blank subscription while
+the first assignment is still unsent and the ledger has no charges. The worker
+rechecks the agreement and ledger just before the subscription CREATE. The
+Widget reopening check also retains conflicting payment evidence while the
+assignment is unsent. A later read showing the payment as posted cannot restart
+provisioning. The buyer can check the purchase status and contact support with
+the purchase number.
+
+The first assignment uses the payment saved before subscription CREATE. The
+first subscription binding and any refund recorded during its recovery require
+the same payment ID. A different payment on the agreement sends the purchase
+to review.
+
+To release the purchase, verify the outcome of each payment attempt in LBX and
+the full return of any funds received. Then close the dedicated agreement with
+zero balance and credit. Use the subscription operation and its fence from
+`inspect`. Select the payment review if present. The worker opens a pre-send
+review for a closed, unfunded agreement. The operator can release it after
+verifying that no payment attempt remains. A terms-change review also
+qualifies before subscription CREATE or after a possible CREATE with no service
+assignment. For a terms-change or deadline review after a possible CREATE,
+verify the returned funding and the original blank subscription.
+
+```bash
+.venv/bin/python scripts/repo.py billing-purchase resolve-review --user-id <portal-user-uuid> --purchase-id <purchase-intent-uuid> --resolution release-closed-agreement --case-id <case-uuid> --expected-case-digest <sha256:digest> --operation-id <subscription-operation-uuid> --expected-operation-fence <send-fence-uuid> --reason 'Closed agreement and payment outcome verified' --reference <support-reference>
+```
+
+The command uses GETs to verify the original customer, agreement, current
+inventory and ledger. An unsent subscription CREATE requires an empty
+subscription list. After a possible CREATE, the command verifies the original
+blank subscription against the saved request and retains its external ID.
+Both paths require an unsent assignment and empty charge, movement and saved
+payment-method lists. Every payment must be fully returned in RUB and match a
+posted prepayment by payment ID and amount. A foreign-currency return or a
+pending or unmatched prepayment leaves the hold in place. Every retained payment
+requires a return matching its ID, amount and currency. After a possible CREATE,
+the hold stays in place if the funding snapshot is missing. Older reviews
+containing only payment IDs retain their hold because the original amount cannot
+be verified. Empty payment history qualifies only for an unfunded pre-send review
+with no remaining prepayments. On success the audit records the agreement, any
+blank subscription and the verified returns. The buyer can accept the current
+offer in a new purchase. This release grants no paid access.
+Repeating the same command replays the audited result.
+
+At the original subscription CREATE deadline, automatic discovery pauses if
+Portal has no recorded candidate. The pause survives queue repair and customer
+inventory. If a blank subscription appears later, the buyer can use the product
+page's recovery action or the operator can run `billing-purchase recover`.
+Those actions use GET to prove the original blank and re-enroll its assignment
+while the deadline is the sole review and no possible assignment is recorded.
+The worker verifies funding, terms and the blank instance again before the
+first assignment. Its reservation records the deadline review and the worker
+attempt that owns it. Customer inventory can classify terminal subscriptions
+on a paused purchase as ineligible. Live or unproven candidates still defer
+admission. The provisioning job stays paused throughout the inventory check.
+
+After the first assignment under a deadline review, the worker retries reads
+of the original candidate and ledger for up to two hours. The bind transaction
+checks both the current work lease and the assignment readback deadline. An empty list or a
+point still showing no services preserves the reservation. At expiry the worker
+pauses. Explicit recovery can bind a settled original or reopen readback after
+proving the same blank. During recovery the purchase page and cabinet use
+[bounded status polling](ANY-709-billing-runbook.md#browser-operation-and-diagnostics).
+If the browser reaches its polling limit, the buyer can check status on the
+product page while the worker continues on its own schedule.
+
+`bind-original` requires a subscription with an established assignment and
+settlement. A proven settlement permits binding the original history on a closed
+agreement or an administratively blocked subscription. Its blocked status denies
+paid access and allowance issuance. An ambiguous
+assignment is recovered through reads of the original subscription and scoped
+ledger. Use the recorded instance and date when
+investigating it. Repeating the POST or charging the buyer again can duplicate
+the service.
+
+A proven pre-dispatch cancellation of an agreement or subscription CREATE checks
+the attempt's fence, records no send and rotates the fence. The next claim uses
+a fresh fence. For an assignment, proof of no dispatch releases only the
+reservation owned by that attempt, including after lease turnover. A later
+reservation and its lease survive a delayed cleanup. A negative provider read
+alone cannot authorize another POST. The provider's API
+history retention horizon remains unmeasured on this profile. If authoritative
+history becomes unavailable, source trust expires while the original allowance
+and historical usage remain durable.
+
+A timely, identity-matched full refund remains a block if the reconciliation
+budget expires after the refund proof. Before the first subscription binding,
+Portal records the refund against the original purchase and provider
+subscription when either recovery or customer inventory proves it. The binding
+carries this block forward even if LBX next returns stale posted-payment
+evidence. If the operator's inventory check expires, the source writer retains
+the refund and the review stays open. A repeat inventory review can make
+`bind-original` return `billing_review_stale` after Portal has saved the refund.
+Use `inspect` to obtain the current case and operation fence before retrying the
+audited bind.
+
+An ordinary subscription end can preserve access to the same package. A fresh
+read must confirm an end date on or before the current LBX billing date, an open
+agreement, `current_blocking=0` and full proof of the original settlement without
+a refund. The subscription stays ended and the package keeps its ID and quantity.
+
+For an active subscription (`state=2`), `current_blocking=1` blocks new paid
+starts. For an ended subscription (`state=3`) on an open agreement, the same flag
+by itself leaves access evidence inconclusive. A fresh, identity-matched
+administrative block (`current_blocking=3`) denies access on active and ended
+subscriptions, including when the charge read fails. An inconclusive read can
+preserve prior access only up to its saved trust deadline. Renewing trust
+requires an unblocked read with matching settlement.
+
+A confirmed refund stops new paid starts. If a later read is inconclusive, the
+cabinet shows `no_paid_access` while the original refund observation is within
+its six-hour trust window. Incomplete reads and stale posted-payment responses
+cannot extend that window. After it expires, the cabinet can show `unavailable`
+while access stays revoked. A fresh authoritative block can still establish
+`no_paid_access` independently.
+
+PostgreSQL tests simulate the ordinary end. The
+[live LBX 043 probe](evidence/ANY-937/lbx-043.md) covered a profile without a
+configured ordinary end.
+
+Apply the current Alembic head through `20261211_0016` before enabling one-time
+links on the sandbox.
+Pass `--offer-kind one_time` and `--product-name "<buyer-facing product name>"`
+to the operator dry-run and publication. The catalog and consent use this name.
+Publish a new revision to rename the product or enable new sales on an older
+unnamed link. Each saved purchase keeps the name from its accepted revision.
+The verified LBX 043 selection uses seller 21, tariff 38, period 4 and tariff
+service 1. The tariff must report `block_to_close_days=0`. A missing or different
+value returns `one_time_profile_unsupported`. Set `--allowance-quantity` to the
+positive integer size of the technical package. The commercial service quantity
+remains one.
+See [product linking](ANY-709-billing-runbook.md#cli-execution-and-product-linking)
+for the operator command and the revision guard.
+
+Stop writers and disable new one-time offers before rollback planning.
+Migration `20261207_0015` refuses downgrade once a one-time mapping revision or
+accepted purchase snapshot has been saved, even before financial preparation.
+Retain the migration and use a release with ANY-937 one-time support for saved
+terms, the queue, observations and the allowance shape.

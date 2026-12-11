@@ -12,12 +12,14 @@ from app.domains.billing import customers, work
 from app.domains.billing.contracts import BillingRefused, CustomerOpen
 from app.domains.billing.customer_scope import connection_account
 from app.domains.billing.customer_reviews import record_customer_review
+from app.domains.billing.operator_cases import unknown_outcome_reason
 from app.domains.billing.work_contracts import WorkClaim, RecoveryEscalation
 from app.domains.billing.first_activation import InventoryAttempt
 from app.domains.catalog.publication import SessionFactory
 from app.domains.identity.services.auth import as_utc
 from app.domains.purchases import financial, service
 from app.domains.purchases.contracts import Purchase
+from app.domains.purchases.preparation import FINANCIAL_HINT_SCHEMA
 from app.infrastructure.persistence.billing_work import coalesce, ensure_recovery
 from app.infrastructure.queries import (
     billing_background as queries,
@@ -33,7 +35,9 @@ from app.models import (
     User,
     ExternalBillingCustomerBindingState as Binding,
     ExternalBillingCustomer,
+    BillingWorkItem,
     BillingWorkKind,
+    BillingWorkState,
 )
 
 RECOVERY = "external_create_recovery"
@@ -50,15 +54,30 @@ def _recovery_deadline(db: Session, op: ExternalCreateOperation) -> datetime | N
     )
 
 
+def pause_recovery_work(row: BillingWorkItem) -> None:
+    row.work_state = BillingWorkState.PAUSED
+    row.lease_owner = None
+    row.lease_expires_at = None
+    row.last_error_classification = "recovery_deadline_reached"
+
+
 def _pause_recovery(db: Session, op: ExternalCreateOperation, account: str) -> None:
     """Caller holds business locks; revoke automatic work, never its scope hold."""
     row = billing_customers.recovery_work(db, op.create_operation_id)
     if row is not None:
-        row.work_state = "paused"
+        pause_recovery_work(row)
         row.priority = 1
-        row.lease_owner = None
-        row.lease_expires_at = None
-        row.last_error_classification = "recovery_deadline_reached"
+    if op.operation_kind == Kind.SUBSCRIPTION and (row is None or row.payload_document.get("candidate_id") is None):
+        provisioning = work_queries.item(db, op.create_operation_id)
+        if (
+            provisioning is not None
+            and provisioning.work_kind == BillingWorkKind.ONE_TIME_PURCHASE
+            and provisioning.work_state in {BillingWorkState.PENDING, BillingWorkState.RUNNING}
+            # Escalation into review has already rotated the operation fence.
+            # Keep an in-flight read's lease so it can record an observed refund.
+            and not (provisioning.work_state == BillingWorkState.RUNNING and op.operation_state == State.MANUAL_REVIEW)
+        ):
+            pause_recovery_work(provisioning)
     deadline = work_queries.by_key(db, DEADLINE, f"{account}:{op.create_operation_id}")
     if deadline is None:
         enroll_operation(db, op, account)
@@ -142,7 +161,8 @@ def repair_batch(factory: SessionFactory, configuration: Settings) -> int:
             # Another local flow owns the user; the next sweep retries the same
             # original missing set. No no-send/result evidence is manufactured.
     with factory() as db:
-        inventory = queries.missing_inventory(db, configuration, account=connection_account(db, configuration))
+        account = connection_account(db, configuration)
+        inventory = queries.missing_inventory(db, configuration, account=account)
         now = as_utc(billing_reconciliation.database_now(db))
         for customer in inventory:
             coalesce(
@@ -155,8 +175,16 @@ def repair_batch(factory: SessionFactory, configuration: Settings) -> int:
                 priority=0,
                 payload={},
             )
+        # Earlier workers completed one-time jobs at the original CREATE deadline.
+        # Re-enroll their readback without dropping a prior assignment marker.
+        resumed = queries.completed_one_time_deadline_work(
+            db, configuration, account=account, deadline_reason=unknown_outcome_reason(Kind.SUBSCRIPTION)
+        )
+        for item in resumed:
+            item.work_state = BillingWorkState.PENDING
+            item.next_attempt_at = now
         db.commit()
-        return max(repaired, len(inventory))
+        return max(repaired, len(inventory), len(resumed))
 
 
 def _repair_operation(factory: SessionFactory, configuration: Settings, identity: UUID) -> bool:
@@ -194,7 +222,7 @@ def _repair_operation(factory: SessionFactory, configuration: Settings, identity
                 valid = (
                     valid
                     and evidence.provider_origin == customer.provider_origin
-                    and op.recovery_hint_schema_version == financial.FINANCIAL_HINT_SCHEMA
+                    and op.recovery_hint_schema_version == FINANCIAL_HINT_SCHEMA
                     and held is not None
                     and held.purchase_intent_id == row.purchase_intent_id
                 )
@@ -379,7 +407,7 @@ def apply_deadline(factory: SessionFactory, claim: WorkClaim) -> RecoveryEscalat
             op.bound_external_object_id is None
         )
         if due is None and deadline and unresolved:
-            reason = "external_create_outcome_unknown:" + op.operation_kind.value
+            reason = unknown_outcome_reason(op.operation_kind)
             cases = billing_customers.open_customer_reviews(db, op.create_operation_id)
             if not any(case.reason_code == reason for case in cases):
                 if purchase is None:

@@ -14,6 +14,7 @@ from app.domains.catalog.preview import (
     ProductPreview,
     require_enabled_product,
 )
+from app.domains.catalog.product_link import OfferKind
 from app.domains.catalog.publication import SessionFactory
 from app.integrations.lbx.current_offer import read_current_offer
 
@@ -54,9 +55,16 @@ async def catalog_preview(
         if link is None:
             return (ProductPreview(product_id, manifest.provenance, "UNMAPPED"),)
         sources.technical_source(product_id, expected=link.document.ownership)
+        selection = link.document.selection
+        if selection.offer_kind == OfferKind.ONE_TIME and selection.product_name is None:
+            return (
+                ProductPreview(
+                    product_id, manifest.provenance, "OFFER_INCOMPLETE", link, reason="mapping_product_name_required"
+                ),
+            )
         try:
             offer = await read_current_offer(
-                sources.require_lbx(), selection=link.document.selection, configuration=configuration, budget=budget
+                sources.require_lbx(), selection=selection, configuration=configuration, budget=budget
             )
         except SelectedOfferSourceFailed:
             raise

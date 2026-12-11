@@ -20,7 +20,7 @@ class EffectiveAllowance(BaseModel):
     metric_key: str
     unit: str
     quantity: int = Field(strict=True, ge=0)
-    cycle: CalendarEvidence
+    cycle: CalendarEvidence | None
     period_start: str | None = None
     period_end: str | None = None
 

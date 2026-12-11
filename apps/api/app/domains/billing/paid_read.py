@@ -13,6 +13,7 @@ from app.core.settings import Settings
 from app.domains.billing.contracts import BillingRefused
 from app.domains.billing.customers import authenticate
 from app.domains.billing.first_activation import ActivationWindowKey, ReconciliationQueuePayload, inventory_key
+from app.domains.billing.one_time_settlement import ONE_TIME_REFUND_RETAINED, ORIGINAL_REFUND_SCHEMA
 from app.domains.billing.paid_contracts import EffectiveState
 from app.domains.billing.paid_deadlines import effective_deadline
 from app.domains.billing.paid_policy import MeteringPolicy
@@ -21,6 +22,7 @@ from app.domains.billing.reconciliation_contracts import (
     RECONCILIATION_READ_SCHEMAS,
     CommercialProof,
     IdentityProof,
+    OneTimeSettlement,
     SubscriptionLifecycleReason,
 )
 from app.domains.billing.work import key
@@ -199,6 +201,8 @@ class _RetainedProof(BaseModel):
     commercial: CommercialProof
     financial: Financial | None
     lifecycle: Lifecycle | None
+    complete: bool = False
+    one_time_settlement: OneTimeSettlement | None = None
     reasons: tuple[str, ...] = ()
 
     def fresh_match(self, now: datetime) -> bool:
@@ -215,15 +219,32 @@ def _retained_proof(observation: BillingStateObservation | None) -> _RetainedPro
 
 
 def _negative(proof: _RetainedProof | None, now: datetime) -> bool:
-    return (
-        proof is not None
-        and proof.fresh_match(now)
-        and (
-            proof.commercial == CommercialProof.MISMATCH
-            or proof.financial == Financial.BLOCKED
-            or proof.lifecycle in (Lifecycle.INACTIVE, Lifecycle.ENDED)
+    if proof is None or not proof.fresh_match(now):
+        return False
+    if proof.commercial == CommercialProof.MISMATCH:
+        return True
+    if ONE_TIME_REFUND_RETAINED in proof.reasons:
+        # A retained refund can supply the financial status or lifecycle. Use
+        # the lifecycle reasons from the current read for an independent denial.
+        return any(
+            reason in proof.reasons
+            for reason in (
+                SubscriptionLifecycleReason.WAITING,
+                SubscriptionLifecycleReason.INACTIVE,
+                SubscriptionLifecycleReason.FINANCIAL_BLOCK,
+                SubscriptionLifecycleReason.ADMINISTRATIVE_BLOCK,
+                SubscriptionLifecycleReason.AGREEMENT_CLOSED,
+            )
         )
-    )
+    if proof.lifecycle == Lifecycle.ENDED:
+        return not (
+            proof.complete
+            and proof.commercial == CommercialProof.MATCH
+            and proof.financial == Financial.ALLOWED
+            and proof.one_time_settlement is not None
+            and not proof.one_time_settlement.reversed
+        )
+    return proof.financial == Financial.BLOCKED or proof.lifecycle == Lifecycle.INACTIVE
 
 
 def _handoff_in_progress(job: BillingWorkItem | None, due_at: datetime | None, now: datetime) -> bool:
@@ -314,13 +335,15 @@ def read_paid_access(factory: SessionFactory, configuration: Settings, token: st
         ids = queries.product_ids(db, user.id)
         visible = ids[: queries.MAX_EVIDENCE_PRODUCTS]
         sources = {
-            purchase.product_id: (purchase, sub, observation, binding)
-            for purchase, sub, observation, binding in queries.sources(db, user.id, visible)
+            purchase.product_id: (purchase, sub, observation, binding, refund_at)
+            for purchase, sub, observation, binding, refund_at in queries.sources(
+                db, user.id, visible, refund_schema=ORIGINAL_REFUND_SCHEMA
+            )
         }
         granted = {grant.product_id for grant in state.document.grants}
         candidates = {
             product: (purchase.purchase_intent_id, sub)
-            for product, (purchase, sub, _, binding) in sources.items()
+            for product, (purchase, sub, _, binding, _) in sources.items()
             if product not in granted
             and purchase.state == PurchaseIntentState.LINKED
             and binding == Binding.BOUND
@@ -342,17 +365,42 @@ def read_paid_access(factory: SessionFactory, configuration: Settings, token: st
         state.require_current(now, MeteringPolicy.for_environment(configuration.app_env))
         products = []
         for product in visible:
-            _, sub, observation, _ = sources.get(product, (None, None, None, None))
+            purchase, sub, observation, binding, refund_at = sources.get(product, (None, None, None, None, None))
             scope = scopes.get(product)
             proof = _retained_proof(observation)
+            negative_at = None
+            if observation is not None and _negative(proof, now):
+                negative_at = as_utc(observation.observed_at)
+            elif refund_at is not None and as_utc(refund_at) + SOURCE_TRUST > now:
+                # A retained refund keeps its own observation time.
+                negative_at = as_utc(refund_at)
             if product in granted:
                 status = ProductPaidStatus.CONFIRMED
-            elif _negative(proof, now):
+            elif negative_at is not None:
                 status = ProductPaidStatus.ABSENT
             else:
                 status = ProductPaidStatus.UNAVAILABLE
             activation_check = None
-            if candidate := candidates.get(product):
+            if (
+                status == ProductPaidStatus.UNAVAILABLE
+                and purchase is not None
+                and purchase.state == PurchaseIntentState.LINKED
+                and binding == Binding.BOUND
+                and sub is not None
+                and sub.commercial_access_status == Commercial.ELIGIBLE
+                and (scope is None or scope.primary_subscription_id is None)
+                and (
+                    (
+                        sub.financial_access_status == Financial.UNVERIFIED
+                        and as_utc(sub.last_authoritative_read_at) + SOURCE_TRUST > now
+                    )
+                    or (sub.financial_access_status == Financial.ALLOWED and as_utc(sub.projection_valid_until) > now)
+                )
+                and accepted(purchase).offer.one_time_amount is not None
+            ):
+                # One-time binding and the first paid projection are separate worker commits.
+                activation_check = ActivationCheckStatus.CHECKING
+            elif candidate := candidates.get(product):
                 purchase_id, pending = candidate
                 active_block = pending.lifecycle_status == Lifecycle.ACTIVE and (
                     pending.financial_access_status == Financial.BLOCKED
@@ -378,8 +426,8 @@ def read_paid_access(factory: SessionFactory, configuration: Settings, token: st
                 ProductEvidence(
                     product,
                     status,
-                    as_utc(observation.observed_at)
-                    if status == ProductPaidStatus.ABSENT and observation
+                    negative_at
+                    if status == ProductPaidStatus.ABSENT
                     else (
                         as_utc(sub.last_authoritative_read_at)
                         if sub and sub.projection_valid_until > sub.last_authoritative_read_at

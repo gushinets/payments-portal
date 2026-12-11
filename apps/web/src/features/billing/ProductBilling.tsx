@@ -14,7 +14,7 @@ import {
 } from "./errors";
 import { requestPaymentOpening } from "./payment-opening";
 import { PurchaseTerms } from "./PurchaseTerms";
-import { purchaseNeedsStatus, usePurchaseStatusPoll } from "./use-purchase-status-poll";
+import { purchaseCanPay, purchaseNeedsStatus, usePurchaseStatusPoll } from "./use-purchase-status-poll";
 
 type PurchaseState =
   | { kind: "loading" | "unavailable" | "none" }
@@ -36,7 +36,7 @@ function commandOutcomeUncertain(error: unknown): boolean {
 
 function advanceOutcomeUnknown(purchase: PurchaseIntentResponse | null): boolean {
   // Preparing also covers an original CREATE that may still be in flight.
-  return !purchase || (purchase.scope_held && purchaseNeedsStatus(purchase));
+  return !purchase || (purchase.scope_held && !purchaseCanPay(purchase) && purchaseNeedsStatus(purchase));
 }
 
 function purchaseReleased(purchase: PurchaseIntentResponse): boolean {
@@ -113,6 +113,10 @@ function PurchasePanel({ productId, offerAvailable, user, headingLevel }: { prod
   const ReviewHeading = headingLevel === 2 ? "h3" : "h5";
   const purchase = state.kind === "purchase" ? state.purchase : null;
   const linked = purchase?.state === "linked";
+  const needsRecovery = purchase?.state === "manual_review";
+  const recoveryPending = needsRecovery && purchaseNeedsStatus(purchase);
+  const oneTime = purchase?.accepted.terms.one_time_amount != null;
+  const payable = purchaseCanPay(purchase);
   const released = purchase !== null && purchaseReleased(purchase);
   const pendingAdvanceFailure = purchase && failure?.message === "errors.financialPending" ? failure : null;
   const uncertainConfirmation = state.kind === "review" && state.submission === ReviewSubmission.Uncertain;
@@ -132,18 +136,18 @@ function PurchasePanel({ productId, offerAvailable, user, headingLevel }: { prod
     const focused = document.activeElement;
     const disabledConfirmationFocused = readRefused && focused === confirmButton.current;
     if (focused !== document.body && !disabledConfirmationFocused) return;
-    if (linked) paymentLink.current?.focus();
+    if (payable) paymentLink.current?.focus();
     else if (released) (offerAvailable ? buyButton.current : refreshButton.current)?.focus();
     else if (readRefused) refreshButton.current?.focus();
     else if (state.kind === "purchase") (resumeButton.current ?? refreshButton.current)?.focus();
-  }, [linked, offerAvailable, readRefused, released, state.kind]);
+  }, [payable, offerAvailable, readRefused, released, recoveryPending, state.kind]);
 
   function showPurchase(saved: PurchaseIntentResponse) {
     const focused = document.activeElement;
     const resumeFocused = focused === resumeButton.current;
     focusAfterStatus.current = reviewPanel.current?.contains(focused) ||
-      (resumeFocused && purchaseReleased(saved)) ||
-      (saved.scope_held && saved.state === "linked" && (resumeFocused || focused === refreshButton.current));
+      (resumeFocused && (purchaseReleased(saved) || (saved.state === "manual_review" && purchaseNeedsStatus(saved)))) ||
+      (saved.scope_held && purchaseCanPay(saved) && (resumeFocused || focused === refreshButton.current));
     setState({ kind: "purchase", purchase: saved });
   }
 
@@ -159,9 +163,9 @@ function PurchasePanel({ productId, offerAvailable, user, headingLevel }: { prod
     (saved, readStartedAt) => {
       if (readStartedAt < workFinishedAt.current || hasMixedHoldStatus(saved)) return;
       const released = purchaseReleased(saved);
-      const linked = saved.scope_held && saved.state === "linked";
+      const prepared = saved.scope_held && (saved.state === "linked" || purchaseCanPay(saved));
       if (busy.current) {
-        if (!advancing || !(linked || released)) return;
+        if (!advancing || !(prepared || released)) return;
         // A saved binding or release supersedes the pending advance's UI update.
         cancel();
         finishWork();
@@ -335,18 +339,24 @@ function PurchasePanel({ productId, offerAvailable, user, headingLevel }: { prod
     });
   }
 
-  const resumable = purchase && purchase.scope_held && !linked;
-  const needsRecovery = purchase?.state === "manual_review";
+  const reviewMessage = oneTime && needsRecovery
+    ? purchase.reason === "one_time_payment_review" ? "paymentReview"
+      : purchase.reason === "purchase_terms_changed_after_preparation" ? "preparedTermsReview" : null
+    : null;
+  const resumable = purchase && purchase.scope_held && !linked && !payable && !reviewMessage;
   return <section className={linked ? "purchase-panel purchase-complete" : "purchase-panel"} aria-label={t("title")}>
     {!linked && <Heading>{t("title")}</Heading>}
     <div role="status">
-      {linked ? <Heading>{t("states.linked")}</Heading> : purchase && <p>{t(`states.${purchase.state}`)}</p>}
+      {linked ? <Heading>{t(oneTime ? "oneTimePackage" : "states.linked")}</Heading> : purchase && !payable &&
+        <p>{t(recoveryPending ? "states.awaiting_external_result" : `states.${purchase.state}`)}</p>}
     </div>
     {linked ? <>
-      <p className="card-copy">{t("managedInAccount")}</p>
-      <p className="card-copy">{t("accessInAccount")}</p>
-      <Link ref={paymentLink} className="btn-primary" href={`/account?purchase=${encodeURIComponent(purchase.purchase_intent_id)}#billing`}
-        onNavigate={() => requestPaymentOpening(purchase.purchase_intent_id, user.user_id)}>{b("pay")}</Link>
+      {oneTime ? <p className="card-copy">{t("oneTimeInAccount")}</p> : <>
+        <p className="card-copy">{t("managedInAccount")}</p>
+        <p className="card-copy">{t("accessInAccount")}</p>
+      </>}
+      {payable && <Link ref={paymentLink} className="btn-primary" href={`/account?purchase=${encodeURIComponent(purchase.purchase_intent_id)}#billing`}
+        onNavigate={() => requestPaymentOpening(purchase.purchase_intent_id, user.user_id)}>{b("pay")}</Link>}
     </> : !user.email_verified ? <>
       <p>{t("verification")}</p>
       <Link className="btn-secondary" href="/account">{t("verifyAction")}</Link>
@@ -382,20 +392,22 @@ function PurchasePanel({ productId, offerAvailable, user, headingLevel }: { prod
     </>}
     {purchase && (linked || user.email_verified) && <div key={purchase.purchase_intent_id} className={linked ? undefined : "purchase-status"}>
       {!linked && <>
-        {purchase.reason && <p>{t(purchase.reason === "terms_changed" ? "termsChanged" : purchase.reason === "purchase_pending" ? "pending" : "reviewRequired")}</p>}
+        {payable && <Link ref={paymentLink} className="btn-primary" href={`/account?purchase=${encodeURIComponent(purchase.purchase_intent_id)}#billing`}
+          onNavigate={() => requestPaymentOpening(purchase.purchase_intent_id, user.user_id)}>{b("pay")}</Link>}
+        {purchase.reason && !payable && !recoveryPending && <p>{t(reviewMessage ?? (purchase.reason === "terms_changed" ? "termsChanged" : purchase.reason === "purchase_pending" ? "pending" : "reviewRequired"))}</p>}
         <p className="catalog-product-id">{t("reference", { id: purchase.purchase_intent_id })}</p>
       </>}
       <details><summary>{t("acceptedTerms")}</summary><PurchaseTerms review={purchase.accepted} /></details>
       {!linked && <>
-        {resumable && !readRefused &&
+        {resumable && !readRefused && !recoveryPending &&
           <button ref={resumeButton} className="btn-primary" type="button" aria-disabled={working}
             onClick={() => void run((token, id, current) => prepare(token, purchase, id, current), pendingAdvanceFailure)}>{t(needsRecovery ? "recover" : "continue")}</button>}
-        <p>{t("awaitingVerification")}</p>
+        {!payable && !(oneTime && released) && <p>{t("awaitingVerification")}</p>}
       </>}
     </div>}
     {!linked && user.email_verified && <>
       {failure && <div className="notice error" role="alert">{b(failure.message)}{failure.requestId && <p>{b("requestId", { id: failure.requestId })}</p>}</div>}
-      <p className="card-copy">{t("accessInAccount")}</p>
+      <p className="card-copy">{t(oneTime ? "oneTimeInAccount" : "accessInAccount")}</p>
     </>}
   </section>;
 }

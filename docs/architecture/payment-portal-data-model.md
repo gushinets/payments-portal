@@ -1,14 +1,14 @@
 # Payment Portal Data Model and Backend Invariants
 
 Status: authoritative current-state schema reference
-Last updated: 2026-11-23 (ANY-897 Widget activation windows)
+Last updated: 2026-12-07 (ANY-937 one-time allowances)
 
 > **CURRENT AS-BUILT SCHEMA REFERENCE**
 
 This document describes the schema produced by the current Alembic chain:
 
 ```text
-20260924_0001 -> 20261001_0002 -> 20261029_0003 -> 20261028_0005 -> 20261031_0006 -> 20261110_0007 -> 20261110_0008 -> 20261111_0009 -> 20261111_0010 -> 20261111_0011 -> 20261113_0012 -> 20261113_0013 -> 20261123_0014 (head)
+20260924_0001 -> 20261001_0002 -> 20261029_0003 -> 20261028_0005 -> 20261031_0006 -> 20261110_0007 -> 20261110_0008 -> 20261111_0009 -> 20261111_0010 -> 20261111_0011 -> 20261113_0012 -> 20261113_0013 -> 20261123_0014 -> 20261207_0015 -> 20261211_0016 (head)
 ```
 
 `20260924_0001_clean_first_install` creates the 25-table first-install schema.
@@ -111,7 +111,7 @@ to a Portal-managed routing catalog.
 | `billing_product_access_scopes` | Reconciliation | One user/product access scope and its selected primary external subscription. |
 | `external_subscriptions` | Reconciliation | Normalized external-subscription projection with lifecycle and access statuses. |
 | `billing_state_observations` | Evidence | Normalized evidence with immutable core fields and a one-time resulting-access revision assignment. |
-| `purchased_allowances` | Reconciliation | Purchased metric quantities and their effective periods. |
+| `purchased_allowances` | Reconciliation | Purchased metric quantities with a periodic cycle or a one-time purchase identity. |
 | `external_billing_webhook_deliveries` | Operations | Redacted webhook receipt/correlation evidence; never raw payload or access authority. |
 | `billing_work_items` | Operations | Shared durable scheduling/lease substrate; not business authority. |
 | `manual_review_cases` | Operations | Durable conflict/uncertainty evidence and audited resolution slots. |
@@ -289,14 +289,16 @@ unique intent/kind identity and a unique permanent account/kind/provider-object
 binding. Their account/customer composite FK prevents
 cross-connection ownership. Financial evidence guards prevent deletion, identity
 changes, deadline/request replacement and resetting a possibly sent operation to
-pending. A completed typed no-send result may persist `proven_not_sent`; a later
-explicit advance claims the same immutable request/key/history with a fresh fence
-and reused work item. Its new send has an independent two-hour active recovery
+pending. A completed typed no-send result may persist `proven_not_sent`. A later
+send claims the same immutable request/key/history with a fresh fence and reuses
+the work item. Its new send has an independent two-hour active recovery
 deadline on that work item; the original operation deadline stays immutable.
 UNKNOWN, empty GET and deadline expiry never authorize this
-transition or a replay. Customer retry semantics remain separate. ANY-715 runs
-GET-only background recovery and local deadlines through its embedded worker;
-background execution never acquires CREATE authority.
+transition or a replay. Customer retry semantics remain separate. The embedded
+worker uses GETs to recover uncertain creates. Its separate
+[`one_time_purchase` job](../engineering/billing-background-operations.md#one-time-package-checkout-on-lbx-043)
+can claim a pending or proven-unsent subscription CREATE after verifying funding
+and admission. The first service assignment has a separate reservation.
 
 `billing_purchase_scope_holds` has `(user_id, product_id)` as its primary key,
 a unique intent and a composite FK to its exact purchase scope. A linked unpaid
@@ -380,7 +382,18 @@ preserves existing UTC rows as `legacy-utc:v1` without inferring dates. New
 documents without UTC bounds; `timestamp:v1` rows retain explicitly zoned source
 and frozen UTC bounds. Technical unit and terms are required for both new
 shapes. Logical subscription/component/metric/cycle identity is unique.
-PostgreSQL triggers prevent updates/deletes, including all new fields.
+PostgreSQL triggers prevent updates and deletes.
+
+Migration `20261207_0015` adds the `one-time:v1` shape. It stores a positive
+quantity, unit and immutable terms with the original purchase and provider
+payment. Cycle keys, calendar evidence and period bounds are absent. Partial
+unique indexes enforce one allowance per purchase/component/metric and one
+allowance per provider payment within its billing account.
+
+Migration `20261211_0016` indexes one-time settlement observations by
+subscription, refund priority and observation time. Reconciliation and
+the cabinet can look up the earliest verified refund or original settlement
+as observation history grows.
 
 `paid_access_states` has at most one row per `(tenant_id, region, user_id)` and
 stores a complete effective-state document with a non-null `access_revision`

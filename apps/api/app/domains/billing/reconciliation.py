@@ -5,6 +5,7 @@ from uuid import UUID, uuid4
 
 from app.core.settings import Settings
 from app.domains.billing.contracts import BillingRefused, CustomerOpen
+from app.domains.billing.one_time_settlement import retain_one_time_settlement
 from app.domains.billing.first_activation import (
     InventoryAttempt,
     ReconciliationAttempt,
@@ -283,21 +284,16 @@ def apply_reconciliation(
         )
         if latest is not None and as_utc(latest.observed_at) > proof.read_started_at:
             raise BillingRefused("subscription_reconciliation_stale", 409)
-        if retain_calendar is not None:
+        if purchase.accepted.offer.one_time_amount is not None:
+            proof = retain_one_time_settlement(db, current, proof)
+        elif retain_calendar is not None:
             proof = retain_calendar(db, current, purchase.accepted, proof, latest)
         service._verify_original_consent(db, row, purchase.accepted)
         due = effective_deadline(scope)
         if due is not None and due <= now:
             # Preserve the expired revision before applying new proof in the same transaction.
             # The final writer schedules work from the resulting state.
-            commit_paid_state(
-                db,
-                user,
-                None,
-                now,
-                metering_policy=metering_policy,
-                schedule_deadlines=False,
-            )
+            commit_paid_state(db, user, None, now, metering_policy=metering_policy, schedule_deadlines=False)
         resolved_case = None
         if resolution is not None:
             from app.domains.billing.operator_review import authorize_resolution

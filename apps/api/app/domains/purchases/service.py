@@ -28,6 +28,7 @@ from app.domains.legal.acceptance_text import (
 from app.domains.legal.service import create_document_acceptance
 from app.domains.purchases.admission import lock_purchase_link
 from app.domains.purchases.contracts import (
+    ONE_TIME_PAYMENT_REVIEW,
     AcceptedPurchase,
     FinancialOperation,
     MAX_PURCHASE_LEGAL_DOCUMENTS,
@@ -38,10 +39,11 @@ from app.domains.purchases.contracts import (
 )
 from app.domains.purchases.technical_terms import AcceptedTechnicalTerms
 from app.domains.purchases.evidence import accepted as accepted
+from app.domains.purchases.preparation import pending_one_time_recovery
 from app.infrastructure.queries.billing_customers import (
     customer_operation,
-    recovery_work,
     open_customer_reviews,
+    recovery_work,
     diagnostic_user,
 )
 from app.infrastructure.queries import purchases as queries
@@ -121,11 +123,24 @@ def verify_original_consent(factory: SessionFactory, purchase: Purchase) -> None
 
 def _operation(db: Session, operation: ExternalCreateOperation, *, may_send: bool = False) -> FinancialOperation:
     agreement_date = None
+    one_time_start_date = None
     if operation.operation_kind == Kind.AGREEMENT and operation.recovery_hint_schema_version == "financial-create:v1":
         try:
             agreement_date = date.fromisoformat(operation.recovery_hint_document["request"]["create_date"])
         except (KeyError, TypeError, ValueError):
             raise PurchaseRefused("purchase_history_unproven", 409) from None
+    if (
+        operation.operation_kind == Kind.SUBSCRIPTION
+        and operation.recovery_hint_schema_version == "financial-create:v1"
+    ):
+        request = operation.recovery_hint_document.get("request")
+        if not isinstance(request, dict):
+            raise PurchaseRefused("purchase_history_unproven", 409)
+        if "subscription_start_date" in request:
+            try:
+                one_time_start_date = datetime.fromisoformat(request["subscription_start_date"]).date()
+            except (TypeError, ValueError):
+                raise PurchaseRefused("purchase_history_unproven", 409) from None
     work = recovery_work(db, operation.create_operation_id)
     candidate = work.payload_document.get("candidate_id") if work else None
     for value in (candidate, operation.bound_external_object_id):
@@ -193,26 +208,28 @@ def _operation(db: Session, operation: ExternalCreateOperation, *, may_send: boo
         operation.operation_kind == Kind.AGREEMENT
         and operation.bound_external_object_id is not None
         and queries.closed_original_agreement(db, operation.purchase_intent_id, operation.bound_external_object_id),
+        one_time_start_date,
     )
 
 
 def _snapshot(db: Session, row: PurchaseIntent) -> Purchase:
     scope = queries.hold(db, row.user_id, row.product_id)
-    operations = queries.operations(db, row.purchase_intent_id)
-    reasons = {
-        case.reason_code
-        for operation in operations
-        for case in open_customer_reviews(db, operation.create_operation_id)
-    }
+    operations = tuple(_operation(db, op) for op in queries.operations(db, row.purchase_intent_id))
     reason = None
     if row.state == IntentState.FAILED_BEFORE_EXTERNAL_EFFECT:
         reason = "terms_changed"
     elif row.state == IntentState.MANUAL_REVIEW:
+        cases = [case for op in operations for case in open_customer_reviews(db, op.id)]
+        reasons = {case.reason_code for case in cases}
         reason = (
-            "purchase_binding_conflict"
+            "purchase_pending"
+            if pending_one_time_recovery(db, operations, cases)
+            else "purchase_binding_conflict"
             if "financial_binding_conflict" in reasons
             else "purchase_terms_changed_after_preparation"
             if "accepted_terms_changed_after_preparation" in reasons
+            else ONE_TIME_PAYMENT_REVIEW
+            if ONE_TIME_PAYMENT_REVIEW in reasons
             else "purchase_outcome_unknown"
             if any(value.startswith("external_create_outcome_unknown:") for value in reasons)
             else "purchase_review_required"
@@ -228,7 +245,7 @@ def _snapshot(db: Session, row: PurchaseIntent) -> Purchase:
         accepted(row),
         row.created_at,
         bool(scope and scope.purchase_intent_id == row.purchase_intent_id),
-        tuple(_operation(db, op) for op in operations),
+        operations,
         reason,
     )
 

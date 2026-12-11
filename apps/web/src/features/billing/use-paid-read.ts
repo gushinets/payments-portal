@@ -26,6 +26,7 @@ export function usePaidRead<T>(
   read: (token: string, requestId: string) => Promise<T>,
   onSessionRefused: OnBillingSessionRefused,
   expiry: (data: T, started: number) => number | null = noExpiry,
+  onReady?: (data: T) => void,
 ) {
   const [state, setState] = useState<PaidReadState<T>>({ status: PaidReadStatus.Loading });
   const { begin, cancel } = useSessionOperation();
@@ -62,9 +63,10 @@ export function usePaidRead<T>(
       // the browser never extends a paid deadline using its wall clock.
       const expiresAt = expiry(data, started);
       if (!isVisible()) setState({ status: PaidReadStatus.Loading });
-      else setState(expiresAt === null || expiresAt > performance.now()
-        ? { status: PaidReadStatus.Ready, data, expiresAt }
-        : { status: PaidReadStatus.Unavailable, requestId, deadlinePending: true });
+      else if (expiresAt === null || expiresAt > performance.now()) {
+        onReady?.(data);
+        setState({ status: PaidReadStatus.Ready, data, expiresAt });
+      } else setState({ status: PaidReadStatus.Unavailable, requestId, deadlinePending: true });
     } catch (error) {
       if (!operation.isCurrent()) return;
       const id = safeRequestId(error) || requestId;
@@ -96,7 +98,7 @@ export function usePaidRead<T>(
         }
       }
     }
-  }, [begin, cancel, enabled, expiry, onSessionRefused, read]);
+  }, [begin, cancel, enabled, expiry, onReady, onSessionRefused, read]);
 
   useEffect(() => {
     if (!enabled) return;

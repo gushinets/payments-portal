@@ -183,7 +183,8 @@
         "deadlinePending": "Access is being updated after a deadline. Try again shortly.",
         "empty": "There is no paid access yet.",
         "openProduct": "Open product",
-        "launchUnavailable": "Product launch is not configured."
+        "launchUnavailable": "Product launch is not configured.",
+        "promptOptimizerLaunchHint": "Open Prompt Optimizer from the Chrome extensions menu. If prompted to sign in, use the same account you used to buy the package."
       },
       "usage": {
         "current": "Current allowance usage",
@@ -313,6 +314,8 @@
       "instance_start": "From the instance start",
       "first_instance_start": "From the first instance start"
     },
+    "oneTimePrice": "One-time price",
+    "oneTimeTerms": "Pay once. The package has no expiration date. There are no automatic payments.",
     "periodUnits": {
       "day": "{count, plural, one {# day} other {# days}}",
       "week": "{count, plural, one {# week} other {# weeks}}",
@@ -456,6 +459,8 @@
     "preparationRequired": "Complete purchase preparation on the product page first."
   },
   "Purchase": {
+    "oneTimePackage": "One-time package",
+    "oneTimeInAccount": "View the package status and usage in your account.",
     "title": "Product billing",
     "loading": "Loading your purchase…",
     "guest": "Sign in to review and buy this product. Public terms remain available.",
@@ -479,12 +484,15 @@
     "manage": "Manage subscription",
     "termsChanged": "Terms changed before preparation. Review the current offer and consent again.",
     "pending": "Preparation is unresolved. Continue with this purchase; no replacement will be created.",
+    "paymentReview": "The payment could not be applied to this package. Contact support with your purchase number so they can check the payment.",
+    "preparedTermsReview": "The terms changed after your billing agreement was prepared. Contact support with your purchase number before starting a new purchase.",
     "reviewRequired": "This purchase needs review. Keep its reference when contacting support.",
     "reference": "Purchase reference: {id}",
     "acceptedTerms": "Originally accepted terms",
     "awaitingVerification": "Payment status is awaiting authoritative verification. Checking saved status reads Portal records only; it does not refresh billing facts.",
     "statusPollingPaused": "Automatic updates have stopped. Check the status on the purchase page.",
     "technicalLimit": "Limit per confirmed cycle",
+    "packageQuantity": "Package quantity",
     "simulatedTerms": "SIMULATED · test terms",
     "technicalUnknown": "Technical limit is unproven; metered execution is unavailable.",
     "fullFunding": "Full funding is required.",

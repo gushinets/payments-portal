@@ -183,7 +183,8 @@
         "deadlinePending": "Der Zugriff wird nach einer Frist aktualisiert. Bitte später erneut versuchen.",
         "empty": "Es besteht noch kein bezahlter Zugriff.",
         "openProduct": "Produkt öffnen",
-        "launchUnavailable": "Der Produktstart ist nicht konfiguriert."
+        "launchUnavailable": "Der Produktstart ist nicht konfiguriert.",
+        "promptOptimizerLaunchHint": "Öffnen Sie Prompt Optimizer über das Erweiterungsmenü von Chrome. Falls eine Anmeldung erforderlich ist, verwenden Sie das Konto, mit dem Sie das Paket gekauft haben."
       },
       "usage": {
         "current": "Nutzung des aktuellen Kontingents",
@@ -313,6 +314,8 @@
       "instance_start": "Ab Beginn der Instanz",
       "first_instance_start": "Ab dem ersten Beginn der Instanz"
     },
+    "oneTimePrice": "Einmaliger Preis",
+    "oneTimeTerms": "Einmalige Zahlung. Das Paket läuft nicht ab. Es gibt keine automatischen Zahlungen.",
     "periodUnits": {
       "day": "{count, plural, one {# Tag} other {# Tage}}",
       "week": "{count, plural, one {# Woche} other {# Wochen}}",
@@ -456,6 +459,8 @@
     "preparationRequired": "Schließe zuerst die Kaufvorbereitung auf der Produktseite ab."
   },
   "Purchase": {
+    "oneTimePackage": "Einmalpaket",
+    "oneTimeInAccount": "Status und Verbrauch des Pakets findest du in deinem Konto.",
     "title": "Produktabrechnung",
     "loading": "Ihr Kauf wird geladen…",
     "guest": "Melden Sie sich an, um die Bedingungen zu prüfen und das Produkt zu kaufen. Öffentliche Bedingungen bleiben zugänglich.",
@@ -479,12 +484,15 @@
     "manage": "Abonnement verwalten",
     "termsChanged": "Die Bedingungen haben sich vor der Vorbereitung geändert. Prüfen Sie das aktuelle Angebot und stimmen Sie erneut zu.",
     "pending": "Die Vorbereitung ist ungeklärt. Setzen Sie diesen Kauf fort; es wird kein Ersatzkauf angelegt.",
+    "paymentReview": "Die Zahlung konnte diesem Paket nicht zugeordnet werden. Wenden Sie sich mit Ihrer Kaufnummer an den Support, damit die Zahlung geprüft werden kann.",
+    "preparedTermsReview": "Die Bedingungen haben sich nach der Vorbereitung Ihres Vertrags geändert. Wenden Sie sich vor einem neuen Kauf mit Ihrer Kaufnummer an den Support.",
     "reviewRequired": "Dieser Kauf muss geprüft werden. Bewahren Sie die Referenz für den Support auf.",
     "reference": "Kaufreferenz: {id}",
     "acceptedTerms": "Ursprünglich akzeptierte Bedingungen",
     "awaitingVerification": "Der Zahlungsstatus wartet auf eine verbindliche Prüfung. Die Statusabfrage liest nur Portal-Daten und aktualisiert keine Abrechnungsdaten.",
     "statusPollingPaused": "Die automatische Aktualisierung ist beendet. Prüfen Sie den Status auf der Kaufseite.",
     "technicalLimit": "Limit je bestätigtem Zyklus",
+    "packageQuantity": "Einheiten im Paket",
     "simulatedTerms": "SIMULATED · Testbedingungen",
     "technicalUnknown": "Technisches Limit nicht bestätigt; Ausführung mit Kontingent nicht verfügbar.",
     "fullFunding": "Vollständige Deckung ist erforderlich.",

@@ -3,10 +3,11 @@ import { NextIntlClientProvider } from "next-intl";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { AccountBilling } from "@/features/billing";
 import { requestPaymentOpening } from "@/features/billing/payment-opening";
-import type { AccountPurchaseResponse } from "@/generated/api-contracts/types.gen";
+import type { AccountPurchaseResponse, PaidAccessResponse } from "@/generated/api-contracts/types.gen";
 import ru from "@/messages/ru.json";
 import pt from "@/messages/pt.json";
 import { sessionChangedEvent, sessionStorageKey } from "@/shared/api/auth";
+import { emptyPaidState, paidState } from "../fixtures/paid-access";
 import { purchaseUser, savedPurchase, widgetResponse } from "../fixtures/purchase";
 import { renderWithIntl } from "../setup/render-with-intl";
 
@@ -89,6 +90,40 @@ it("selects a single owned purchase and uses the same verified payment bootstrap
   await waitFor(() => expect(mount).toHaveBeenCalledTimes(2));
   expect(payloads()).toEqual([{ purchase_intent_id: first.purchase_intent_id }, { purchase_intent_id: first.purchase_intent_id }]);
   expect(document.querySelectorAll("iframe")).toHaveLength(1);
+});
+
+it("labels a ready one-time card as payment and keeps the recurring management action", async () => {
+  const oneTime = { ...first, state: "preparing", one_time_payment_ready: true };
+  list.mockResolvedValue(json({ purchases: [oneTime, second], next_cursor: null }));
+  status.mockImplementation(async () => json({ ...savedPurchase, ...oneTime, scope_held: true }));
+  renderCabinet();
+
+  const [oneTimeCard, recurringCard] = await screen.findAllByRole("article");
+  const pay = await within(oneTimeCard).findByRole("button", { name: ru.Billing.pay });
+  expect(within(recurringCard).getByRole("button", { name: ru.Purchase.manage })).toBeEnabled();
+  fireEvent.click(pay);
+  await waitFor(() => expect(payloads()).toEqual([{ purchase_intent_id: first.purchase_intent_id }]));
+});
+
+it("rereads the purchase and removes payment after the Widget rejects changed terms", async () => {
+  vi.useFakeTimers();
+  try {
+    const ready = { ...first, state: "preparing", one_time_payment_ready: true };
+    list.mockResolvedValueOnce(json({ purchases: [ready], next_cursor: null }));
+    bootstrap.mockResolvedValueOnce(json({ detail: { code: "purchase_terms_changed_after_preparation" } }, 409));
+    status.mockResolvedValueOnce(json({ ...savedPurchase, state: "manual_review", reason: "purchase_terms_changed_after_preparation", one_time_payment_ready: false }));
+    await act(async () => { renderCabinet(); });
+    const card = screen.getByRole("article");
+    await act(async () => vi.advanceTimersByTimeAsync(1));
+    await act(async () => { fireEvent.click(within(card).getByRole("button", { name: ru.Billing.pay })); });
+    await act(async () => vi.advanceTimersByTimeAsync(0));
+    expect(status).toHaveBeenCalledTimes(1);
+    expect(within(card).queryByRole("button", { name: ru.Billing.pay })).not.toBeInTheDocument();
+    expect(screen.getByText(ru.Billing.errors.purchaseConflict)).toBeVisible();
+    expect(mount).not.toHaveBeenCalled();
+  } finally {
+    vi.useRealTimers();
+  }
 });
 
 it("loads a deep link outside the first page and requires an explicit action before payment", async () => {
@@ -844,4 +879,197 @@ it.each([
   expect(document.querySelector("iframe")).toBeVisible();
   expect(selector()).toHaveValue(second.purchase_intent_id);
   expect(screen.queryByText("old-bootstrap", { exact: false })).not.toBeInTheDocument();
+});
+
+it.each(["preparing", "manual_review"] as const)("polls a recovering one-time purchase listed as %s until linked", async (initialState) => {
+  vi.useFakeTimers();
+  try {
+    list.mockResolvedValueOnce(json({ purchases: [{ ...first, state: initialState, one_time_payment_ready: false }], next_cursor: null }));
+    status.mockResolvedValueOnce(json({ ...savedPurchase, state: "manual_review", reason: "purchase_pending", one_time_payment_ready: false }))
+      .mockResolvedValueOnce(json({ ...savedPurchase, state: "linked", reason: null, one_time_payment_ready: false }));
+    await act(async () => { renderCabinet(); });
+    await act(async () => vi.advanceTimersByTimeAsync(initialState === "manual_review" ? 0 : 2_000));
+    await act(async () => vi.advanceTimersByTimeAsync(2_000));
+    await act(async () => vi.advanceTimersByTimeAsync(10_000));
+    expect(status).toHaveBeenCalledTimes(2);
+    expect(screen.getByText(ru.Purchase.oneTimePackage)).toBeVisible();
+  } finally {
+    vi.useRealTimers();
+  }
+});
+
+it("stops polling after a one-time purchase confirms operator review", async () => {
+  vi.useFakeTimers();
+  try {
+    const reviewing = { ...first, state: "manual_review", one_time_payment_ready: false };
+    list.mockResolvedValueOnce(json({ purchases: [reviewing], next_cursor: null }));
+    status.mockResolvedValueOnce(json({ ...savedPurchase, ...reviewing, reason: "purchase_outcome_unknown" }));
+    await act(async () => { renderCabinet(); });
+    await act(async () => vi.advanceTimersByTimeAsync(0));
+    await act(async () => vi.advanceTimersByTimeAsync(30_000));
+    expect(status).toHaveBeenCalledTimes(1);
+    expect(mount).not.toHaveBeenCalled();
+  } finally {
+    vi.useRealTimers();
+  }
+});
+
+it.each([false, true])("refreshes an unselected one-time card across loaded pages (paginated: %s)", async (paginated) => {
+  const payable = { ...first, state: "preparing", one_time_payment_ready: true };
+  let issued = false;
+  list.mockImplementation(async (after: string | null) => {
+    const oneTime = issued ? { ...first, one_time_payment_ready: false } : payable;
+    if (paginated && !after) return json({ purchases: [second], next_cursor: second.purchase_intent_id });
+    return json({ purchases: paginated ? [oneTime] : [oneTime, second], next_cursor: null });
+  });
+  renderCabinet();
+  if (paginated) fireEvent.click(await screen.findByRole("button", { name: ru.Account.products.loadMore }));
+  const heading = await screen.findByRole("heading", { name: first.product_id });
+  const card = within(heading.closest("article")!);
+  expect(selector()).toHaveValue("");
+  expect(card.getByRole("button", { name: ru.Billing.pay })).toBeEnabled();
+  issued = true;
+  fireEvent.click(screen.getByRole("button", { name: ru.Account.products.paid.refresh }));
+  await card.findByText(ru.Purchase.oneTimePackage);
+  expect(card.queryByRole("button", { name: ru.Billing.pay })).not.toBeInTheDocument();
+  expect(screen.getByRole("heading", { name: second.product_id })).toBeVisible();
+});
+
+it.each([
+  { fullyRefunded: false, revision: 1 },
+  { fullyRefunded: true, revision: 2 },
+  { fullyRefunded: true, revision: 0 },
+])("refreshes an unselected one-time card after settlement (refund: $fullyRefunded, revision: $revision)", async ({ fullyRefunded, revision }) => {
+  const pending: AccountPurchaseResponse = {
+    ...first,
+    product_id: "prompt_optimizer",
+    state: "preparing",
+    one_time_payment_ready: false,
+  };
+  const linked: AccountPurchaseResponse = { ...pending, state: "linked" };
+  const updatedAccess: PaidAccessResponse = fullyRefunded
+    ? {
+        ...emptyPaidState(),
+        // A return before the first grant leaves the effective access revision at zero.
+        access_revision: revision,
+        products: [{
+          product_id: pending.product_id,
+          status: "no_paid_access",
+          observed_at: new Date().toISOString(),
+          effective_until: null,
+        }],
+      }
+    : paidState({
+        grants: [{ product_id: pending.product_id, valid_until: null }],
+        allowances: [{
+          allowance_id: "77777777-7777-4777-8777-777777777777",
+          product_id: pending.product_id,
+          metric_key: "prompt_optimizer.improvements",
+          unit: "improvement",
+          quantity: 100,
+          provenance: "SIMULATED",
+        }],
+        products: [],
+      });
+  let settled = false;
+  const originalFetch = fetcher.getMockImplementation()!;
+  fetcher.mockImplementation(async (input, init) => {
+    if (new URL(String(input)).pathname === "/api/paid-access") return json(settled ? updatedAccess : emptyPaidState());
+    return originalFetch(input, init);
+  });
+  list.mockImplementation(async () => json({ purchases: [settled ? linked : pending, second], next_cursor: null }));
+
+  renderCabinet();
+  const card = within((await screen.findByRole("heading", { name: pending.product_id })).closest("article")!);
+  expect(await card.findByText(ru.Account.products.paid.unavailable)).toBeVisible();
+  expect(selector()).toHaveValue("");
+  expect(card.getByText(ru.Account.products.pending)).toBeVisible();
+  expect(card.getByRole("link", { name: ru.Purchase.continue })).toBeVisible();
+
+  settled = true;
+  fireEvent.focus(window);
+
+  const hint = ru.Account.products.paid.promptOptimizerLaunchHint;
+  if (fullyRefunded) {
+    expect(await card.findByText(ru.Account.products.paid.no_paid_access)).toBeVisible();
+    expect(card.queryByText(hint)).not.toBeInTheDocument();
+  } else {
+    expect(await card.findByText(hint)).toBeVisible();
+  }
+  expect(await card.findByText(ru.Purchase.oneTimePackage)).toBeVisible();
+  expect(card.queryByText(ru.Account.products.pending)).not.toBeInTheDocument();
+  expect(card.queryByRole("link", { name: ru.Purchase.continue })).not.toBeInTheDocument();
+  expect(screen.getByRole("heading", { name: second.product_id })).toBeVisible();
+  expect(status).not.toHaveBeenCalled();
+});
+
+it("removes an unselected payment action when funding advances the purchase without a paid access change", async () => {
+  const payable = { ...first, state: "preparing", one_time_payment_ready: true };
+  const pending = { ...payable, one_time_payment_ready: false };
+  let funded = false;
+  list.mockImplementation(async () => json({ purchases: [funded ? pending : payable, second], next_cursor: null }));
+
+  renderCabinet();
+  const card = within((await screen.findByRole("heading", { name: first.product_id })).closest("article")!);
+  expect(await card.findByText(ru.Account.products.paid.unavailable)).toBeVisible();
+  expect(card.getByRole("button", { name: ru.Billing.pay })).toBeEnabled();
+  expect(selector()).toHaveValue("");
+
+  funded = true;
+  fireEvent.focus(window);
+
+  await card.findByRole("link", { name: ru.Purchase.continue });
+  expect(list).toHaveBeenCalledTimes(2);
+  expect(card.queryByRole("button", { name: ru.Billing.pay })).not.toBeInTheDocument();
+  expect(status).not.toHaveBeenCalled();
+});
+
+it.each([
+  { trigger: "focus", thisPurchaseSettled: true, refunded: false },
+  { trigger: "manual", thisPurchaseSettled: true, refunded: false },
+  { trigger: "focus", thisPurchaseSettled: false, refunded: false },
+  { trigger: "focus", thisPurchaseSettled: true, refunded: true },
+])("rechecks an unselected payment action on $trigger (settled: $thisPurchaseSettled, refunded: $refunded)", async ({ trigger, thisPurchaseSettled, refunded }) => {
+  const payable = { ...first, state: "preparing", one_time_payment_ready: true };
+  const linked = { ...first, state: "linked", one_time_payment_ready: false };
+  let funded = false;
+  let refreshing = false;
+  let finishList!: () => void;
+  const updatedAccess = refunded
+    ? paidState({ access_revision: 2, grants: [], allowances: [], products: [], effective_until: null })
+    : paidState();
+  const originalFetch = fetcher.getMockImplementation()!;
+  fetcher.mockImplementation(async (input, init) => {
+    if (new URL(String(input)).pathname === "/api/paid-access") return json(funded ? updatedAccess : emptyPaidState());
+    return originalFetch(input, init);
+  });
+  list.mockImplementation(async () => {
+    const summary = funded && thisPurchaseSettled ? linked : payable;
+    if (refreshing && funded) await new Promise<void>((resolve) => { finishList = resolve; });
+    if (refreshing && trigger === "manual") funded = true; // Worker commits after the list was sampled.
+    return json({ purchases: [summary, second], next_cursor: null });
+  });
+  renderCabinet();
+  const card = within((await screen.findByRole("heading", { name: first.product_id })).closest("article")!);
+  expect(card.getByRole("button", { name: ru.Billing.pay })).toBeEnabled();
+  expect(selector()).toHaveValue("");
+  refreshing = true;
+  if (trigger === "focus") {
+    funded = true;
+    fireEvent.focus(window);
+  } else {
+    fireEvent.click(screen.getByRole("button", { name: ru.Account.products.paid.refresh }));
+  }
+  if (!refunded) expect(await card.findByText(ru.Account.products.paid.confirmed)).toBeVisible();
+  await waitFor(() => expect(finishList).toBeDefined());
+  expect(card.queryByRole("button", { name: ru.Billing.pay })).not.toBeInTheDocument();
+  await act(async () => { finishList(); });
+  if (thisPurchaseSettled) {
+    expect(await card.findByText(ru.Purchase.oneTimePackage)).toBeVisible();
+    expect(card.queryByRole("button", { name: ru.Billing.pay })).not.toBeInTheDocument();
+  } else {
+    expect(await card.findByRole("button", { name: ru.Billing.pay })).toBeEnabled();
+  }
+  expect(within(screen.getByRole("heading", { name: second.product_id }).closest("article")!)
+    .getByRole("button", { name: ru.Purchase.manage })).toBeEnabled();
 });

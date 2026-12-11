@@ -183,7 +183,8 @@
         "deadlinePending": "El acceso se está actualizando tras un vencimiento. Inténtalo más tarde.",
         "empty": "Aún no hay acceso de pago.",
         "openProduct": "Abrir producto",
-        "launchUnavailable": "El inicio del producto no está configurado."
+        "launchUnavailable": "El inicio del producto no está configurado.",
+        "promptOptimizerLaunchHint": "Abre Prompt Optimizer desde el menú de extensiones de Chrome. Si se te pide que inicies sesión, usa la misma cuenta con la que compraste el paquete."
       },
       "usage": {
         "current": "Uso del límite actual",
@@ -313,6 +314,8 @@
       "instance_start": "Desde el inicio de la instancia",
       "first_instance_start": "Desde el primer inicio de la instancia"
     },
+    "oneTimePrice": "Precio único",
+    "oneTimeTerms": "Un solo pago. El paquete no caduca. No hay pagos automáticos.",
     "periodUnits": {
       "day": "{count, plural, one {# día} other {# días}}",
       "week": "{count, plural, one {# semana} other {# semanas}}",
@@ -456,6 +459,8 @@
     "preparationRequired": "Primero completa la preparación de la compra en la página del producto."
   },
   "Purchase": {
+    "oneTimePackage": "Paquete de pago único",
+    "oneTimeInAccount": "Consulta el estado y el uso del paquete en tu cuenta.",
     "title": "Facturación del producto",
     "loading": "Cargando tu compra…",
     "guest": "Inicia sesión para revisar las condiciones y comprar este producto. Las condiciones públicas siguen disponibles.",
@@ -479,12 +484,15 @@
     "manage": "Gestionar suscripción",
     "termsChanged": "Las condiciones cambiaron antes de la preparación. Revisa la oferta actual y vuelve a dar tu consentimiento.",
     "pending": "La preparación sigue sin resolverse. Continúa esta compra; no se creará otra para sustituirla.",
+    "paymentReview": "No se ha podido aplicar el pago a este paquete. Facilita tu número de compra al equipo de soporte para que revise el pago.",
+    "preparedTermsReview": "Las condiciones han cambiado después de preparar el contrato. Antes de iniciar otra compra, facilita el número de esta compra al equipo de soporte.",
     "reviewRequired": "Esta compra necesita revisión. Conserva su referencia para contactar con soporte.",
     "reference": "Referencia de compra: {id}",
     "acceptedTerms": "Condiciones aceptadas originalmente",
     "awaitingVerification": "El pago espera una verificación autorizada. Consultar el estado guardado solo lee los registros del Portal y no actualiza los datos de facturación.",
     "statusPollingPaused": "La actualización automática ha terminado. Comprueba el estado en la página de compra.",
     "technicalLimit": "Límite por ciclo confirmado",
+    "packageQuantity": "Unidades del paquete",
     "simulatedTerms": "SIMULATED · condiciones de prueba",
     "technicalUnknown": "Límite técnico sin confirmar; ejecución con cuota no disponible.",
     "fullFunding": "Se requiere financiación completa.",
