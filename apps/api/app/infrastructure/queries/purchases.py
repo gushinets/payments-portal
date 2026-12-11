@@ -6,7 +6,8 @@ from datetime import datetime
 from uuid import UUID
 
 from sqlalchemy import and_, select, text
-from sqlalchemy.orm import Session
+from sqlalchemy.orm import InstrumentedAttribute, Session
+from sqlalchemy.sql.expression import Exists
 
 from app.core.time import utc_now
 from app.infrastructure.queries.legal import list_active_required_documents
@@ -16,10 +17,13 @@ from app.models import (
     BillingWorkItem,
     CommercialProductHead,
     ExternalCreateOperation,
+    ExternalCreateOperationKind,
+    ExternalCreateOperationState,
     ExternalSubscription,
     DocumentVersion,
     DocumentAcceptance,
     PurchaseIntent,
+    PurchaseIntentState,
 )
 
 
@@ -37,6 +41,29 @@ def account_purchases(db: Session, user_id: UUID, *, after: UUID | None, limit: 
     if after is not None:
         query = query.where(PurchaseIntent.purchase_intent_id > after)
     return list(db.scalars(query))
+
+
+def preparing_payment_operations(
+    db: Session, purchase_ids: tuple[UUID, ...]
+) -> dict[UUID, list[tuple[ExternalCreateOperationKind, ExternalCreateOperationState, bool]]]:
+    op = ExternalCreateOperation
+    purchase_id = PurchaseIntent.purchase_intent_id
+    agreement_closed = and_(
+        op.operation_kind == ExternalCreateOperationKind.AGREEMENT,
+        _closed_agreement_exists(purchase_id, op.bound_external_object_id),
+    )
+    # Recheck the page's state and hold in the same read as the operation facts.
+    rows = db.execute(
+        select(purchase_id, op.operation_kind, op.operation_state, agreement_closed)
+        .select_from(PurchaseIntent)
+        .join(BillingPurchaseScopeHold, BillingPurchaseScopeHold.purchase_intent_id == purchase_id)
+        .join(op, op.purchase_intent_id == purchase_id)
+        .where(purchase_id.in_(purchase_ids), PurchaseIntent.state == PurchaseIntentState.PREPARING)
+    ).tuples()
+    operations: dict[UUID, list[tuple[ExternalCreateOperationKind, ExternalCreateOperationState, bool]]] = {}
+    for identity, kind, state, closed in rows:
+        operations.setdefault(identity, []).append((kind, state, closed))
+    return operations
 
 
 def confirmation_lookup(db: Session, user_id: UUID, key: str, product_id: str) -> tuple[list[PurchaseIntent], bool]:
@@ -131,17 +158,20 @@ def financial_recovery_deadline(operation: ExternalCreateOperation, work: Billin
     return operation.unknown_recovery_deadline_at
 
 
-def closed_original_agreement(db: Session, purchase_id: UUID, agreement_id: str) -> bool:
+def _closed_agreement_exists(
+    purchase_id: UUID | InstrumentedAttribute[UUID], agreement_id: str | InstrumentedAttribute[str | None]
+) -> Exists:
     return (
-        db.scalar(
-            select(BillingStateObservation.observation_id)
-            .where(
-                BillingStateObservation.purchase_intent_id == purchase_id,
-                BillingStateObservation.evidence_schema_version == "prepared-agreement:v1",
-                BillingStateObservation.result_classification == "source_negative",
-                BillingStateObservation.evidence_document["agreement_id"].as_string() == agreement_id,
-            )
-            .limit(1)
+        select(BillingStateObservation.observation_id)
+        .where(
+            BillingStateObservation.purchase_intent_id == purchase_id,
+            BillingStateObservation.evidence_schema_version == "prepared-agreement:v1",
+            BillingStateObservation.result_classification == "source_negative",
+            BillingStateObservation.evidence_document["agreement_id"].as_string() == agreement_id,
         )
-        is not None
+        .exists()
     )
+
+
+def closed_original_agreement(db: Session, purchase_id: UUID, agreement_id: str) -> bool:
+    return db.scalar(select(_closed_agreement_exists(purchase_id, agreement_id))) is True

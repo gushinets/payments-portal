@@ -14,7 +14,7 @@ from uuid import uuid4
 
 import httpx
 import pytest
-from sqlalchemy import select, text
+from sqlalchemy import event, select, text
 from sqlalchemy.engine import Engine
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session, sessionmaker
@@ -49,6 +49,7 @@ from app.domains.catalog.link_publication import publish_product_link
 from app.domains.catalog.technical_offer import TechnicalQuantityMode
 from app.domains.purchases import service
 from app.domains.purchases import financial
+from app.domains.purchases.account import list_account_purchases
 from app.domains.purchases.contracts import FinancialOperation, Purchase, PurchaseRefused
 from app.domains.purchases.one_time_assignment import claim_assignment, record_assignment_not_sent
 from app.jobs.billing import BillingWorker
@@ -69,6 +70,7 @@ from app.models import (
     ExternalCreateOperationKind,
     ExternalCreateOperationState,
     ManualReviewCase,
+    PurchaseIntentState,
     PurchasedAllowance,
 )
 from apps.api.tests.factories.billing_operator import resolution_request
@@ -308,6 +310,109 @@ class SharedCheckout:
             or (route == "/agreements" and request.method == "POST" and self.accepting_second_agreement)
         )
         return (self.second if selected else self.first).respond(request)
+
+
+async def test_cabinet_loads_payment_readiness_in_a_batch(
+    migrated_database: Engine, postgres_session_factory: sessionmaker[Session], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr("app.integrations.lbx.current_offer.utc_now", lambda: datetime.combine(DAY, time(10), UTC))
+    factory = postgres_session_factory
+    seed(factory)
+    first, second = CheckoutTransport(), CheckoutTransport(offset=1)
+    first.pool = second.pool = migrated_database.pool
+    checkout = SharedCheckout(first, second)
+    config = step1_settings(
+        lbx_base_url="https://043.lbxbilling.ru",
+        kernel_mock_enabled=False,
+    ).model_copy(update={"backend_consumers": (backend_consumer(), second_consumer())})
+    kernel = httpx.MockTransport(
+        lambda request: httpx.Response(
+            200, json=summary_manifest() if request.url.host == "summary.example.test" else configured_manifest()
+        )
+    )
+
+    def close_second_agreement(request: httpx.Request) -> httpx.Response:
+        response = checkout.respond(request)
+        if (
+            checkout.accepting_second_agreement
+            and request.method == "POST"
+            and request.url.path.endswith("/agreements")
+        ):
+            second.agreements[-1]["close_date"] = DAY.isoformat()
+        return response
+
+    lbx = httpx.MockTransport(close_second_agreement)
+    ready_by_purchase = {}
+    async with source_resources(config, kernel_transport=kernel, lbx_transport=lbx) as sources:
+        for offer, transport in ((technical_offer(), first), (summary_offer(), second)):
+            product = offer.product_id
+            selection = link_selection(
+                product_id=product, tariff_id=transport.tariff_id, offer_kind="one_time", product_name=product
+            )
+            evaluation = await fresh_link_evaluation(
+                config,
+                selection=selection,
+                principal="os-euid:29001",
+                technical_offer=offer.model_copy(update={"quantity_mode": TechnicalQuantityMode.FIXED_PER_PURCHASE}),
+                kernel_transport=kernel,
+                lbx_transport=lbx,
+            )
+            publish_product_link(
+                factory,
+                evaluation=evaluation.document,
+                expected_previous_revision=0,
+                deadline=evaluation.deadline,
+                lock_timeout_seconds=1,
+                provider_origin=config.lbx_provider_origin,
+            )
+            link, current_offer, docs, terms = await purchases.review_purchase(
+                sources, config, factory=factory, token=TOKEN, product_id=product
+            )
+            purchase = await purchases.confirm_purchase(
+                sources,
+                config,
+                factory=factory,
+                token=TOKEN,
+                key=product,
+                meaning=reviewed_meaning(product, link.mapping_revision_id, current_offer.fingerprint, docs, terms),
+            )
+            checkout.accepting_second_agreement = transport is second
+            prepared = await purchases.advance_purchase(
+                sources, config, factory=factory, token=TOKEN, purchase_id=purchase.id
+            )
+            ready = transport is first
+            assert prepared.state == PurchaseIntentState.PREPARING
+            assert prepared.one_time_payment_ready is ready
+            ready_by_purchase[prepared.id] = ready
+
+    purchase_tables = (
+        "purchase_intents",
+        "billing_purchase_scope_holds",
+        "external_create_operations",
+        "billing_work_items",
+        "billing_state_observations",
+    )
+    statement_count = 0
+
+    def count_purchase_reads(
+        _conn: object, _cursor: object, sql: str, _parameters: object, _context: object, _executemany: bool
+    ) -> None:
+        nonlocal statement_count
+        if any(table in sql for table in purchase_tables):
+            statement_count += 1
+
+    event.listen(migrated_database, "before_cursor_execute", count_purchase_reads)
+    try:
+        first_page, cursor = list_account_purchases(factory, config, TOKEN, after=None, limit=1)
+        single_count = statement_count
+        statement_count = 0
+        both, next_cursor = list_account_purchases(factory, config, TOKEN, after=None, limit=2)
+        batch_count = statement_count
+    finally:
+        event.remove(migrated_database, "before_cursor_execute", count_purchase_reads)
+    assert len(both) == 2 and {row.id: row.one_time_payment_ready for row in both} == ready_by_purchase
+    assert first_page == both[:1] and cursor == both[0].id and next_cursor is None
+    assert (single_count, batch_count) == (2, 2)
 
 
 @pytest.mark.parametrize(

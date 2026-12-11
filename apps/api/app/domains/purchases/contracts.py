@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from collections.abc import Sequence
 from dataclasses import dataclass, replace
 from datetime import date, datetime, timedelta
 from decimal import Decimal
@@ -189,6 +190,17 @@ class FinancialOperation:
         return replace(self, last_failure=None, last_failure_code=None)
 
 
+def one_time_operations_ready(
+    operations: Sequence[tuple[ExternalCreateOperationKind, ExternalCreateOperationState, bool]],
+) -> bool:
+    return len(operations) == 2 and all(
+        state == ExternalCreateOperationState.BOUND and not agreement_closed
+        if kind == ExternalCreateOperationKind.AGREEMENT
+        else state == ExternalCreateOperationState.PENDING
+        for kind, state, agreement_closed in operations
+    )
+
+
 @dataclass(frozen=True)
 class Purchase:
     id: UUID
@@ -208,11 +220,5 @@ class Purchase:
             self.accepted.offer.one_time_amount is not None
             and self.held
             and self.state == PurchaseIntentState.PREPARING
-            and len(self.operations) == 2
-            and all(
-                op.state == ExternalCreateOperationState.BOUND and not op.agreement_closed
-                if op.kind == ExternalCreateOperationKind.AGREEMENT
-                else op.state == ExternalCreateOperationState.PENDING
-                for op in self.operations
-            )
+            and one_time_operations_ready([(op.kind, op.state, op.agreement_closed) for op in self.operations])
         )

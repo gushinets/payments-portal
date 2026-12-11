@@ -9,7 +9,8 @@ from uuid import UUID
 from app.core.settings import Settings
 from app.domains.billing.customers import authenticate
 from app.domains.catalog.publication import SessionFactory
-from app.domains.purchases.service import _snapshot, accepted
+from app.domains.purchases.contracts import one_time_operations_ready
+from app.domains.purchases.evidence import accepted
 from app.infrastructure.queries import purchases as queries
 from app.models import PurchaseIntentState
 
@@ -29,12 +30,18 @@ def list_account_purchases(
     with factory() as db:
         user = authenticate(db, configuration, token)
         rows = queries.account_purchases(db, user.id, after=after, limit=limit + 1)
+        page = [(row, accepted(row)) for row in rows[:limit]]
+        preparing = tuple(
+            row.purchase_intent_id
+            for row, evidence in page
+            if evidence.offer.one_time_amount is not None and row.state == PurchaseIntentState.PREPARING
+        )
+        operations = queries.preparing_payment_operations(db, preparing) if preparing else {}
         items: list[AccountPurchase] = []
-        for row in rows[:limit]:
-            evidence = accepted(row)
+        for row, evidence in page:
             ready = None
             if evidence.offer.one_time_amount is not None:
-                ready = row.state == PurchaseIntentState.PREPARING and _snapshot(db, row).one_time_payment_ready
+                ready = one_time_operations_ready(operations.get(row.purchase_intent_id, []))
             items.append(
                 AccountPurchase(row.purchase_intent_id, evidence.selection.product_id, row.state, row.created_at, ready)
             )
