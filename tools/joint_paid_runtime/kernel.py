@@ -11,6 +11,7 @@ import os
 import shutil
 import signal
 import sys
+from collections.abc import Mapping
 from pathlib import Path
 
 import uvicorn
@@ -18,7 +19,7 @@ import yaml
 from alembic import command
 from alembic.config import Config
 from anytoolai_platform_api.bootstrap import DEFAULT_PRODUCT_BUNDLES
-from anytoolai_platform_sdk import ProductBundle
+from anytoolai_platform_sdk.bundle import ProductBundle, ResultProjector
 
 RUN = Path(os.environ["ANY766_RUN_DIR"])
 ROOT = Path.cwd()
@@ -29,6 +30,13 @@ class LocalProducts(ProductBundle):
 
     def config_roots(self) -> list[Path]:
         return sorted((RUN / "products").iterdir())
+
+    def result_projectors(self) -> Mapping[str, ResultProjector]:
+        return {
+            workflow_id: projector
+            for bundle in DEFAULT_PRODUCT_BUNDLES
+            for workflow_id, projector in bundle.result_projectors().items()
+        }
 
 
 def prepare() -> None:
