@@ -322,6 +322,54 @@ def test_teardown_never_uses_stale_settings(
     assert repo.load_runtime() == isolated_runtime
 
 
+@pytest.mark.parametrize("reset", [False, True])
+@pytest.mark.parametrize("invalid_origin", ["", "https://invalid.example/launch-only"])
+def test_teardown_ignores_invalid_launch_origin(
+    isolated_runtime: repo.RuntimeConfig, monkeypatch: pytest.MonkeyPatch, reset: bool, invalid_origin: str
+) -> None:
+    source = repo.ROOT / ".env"
+    source.write_text("APP_PUBLIC_BASE_URL=https://previous.example\n", encoding="utf-8")
+    repo.write_runtime(isolated_runtime)
+    with repo.RUNTIME_ENV.open("a", encoding="utf-8") as legacy:
+        legacy.write("SMTP_PASSWORD=synthetic-legacy\n")
+    source.write_text(f"APP_PUBLIC_BASE_URL={invalid_origin}\n", encoding="utf-8")
+    command = Mock()
+    monkeypatch.setattr(repo, "run", command)
+    with pytest.raises(repo.HarnessError, match="APP_PUBLIC_BASE_URL"):
+        repo.cmd_up(Namespace(reuse=True, port_offset=None))
+    command.assert_not_called()
+
+    if reset:
+        repo.cmd_reset(Namespace(confirm=isolated_runtime.worktree_id))
+    else:
+        repo.cmd_down(Namespace())
+
+    command.assert_called_once()
+    args = command.call_args.args[0]
+    assert args[args.index("--project-name") + 1] == isolated_runtime.compose_project
+    assert "down" in args
+    assert ("--volumes" in args) is reset
+    metadata = repo.RUNTIME_ENV.read_text(encoding="utf-8")
+    local_origin = f"http://localhost:{repo.runtime_caddy_port(isolated_runtime)}"
+    assert f"APP_PUBLIC_BASE_URL={local_origin}" in metadata.splitlines()
+    assert f"CORS_ALLOW_ORIGINS={local_origin}" in metadata.splitlines()
+    assert "synthetic-legacy" not in metadata
+    assert_private_path(repo.RUNTIME_ENV)
+    assert repo.load_runtime() == isolated_runtime
+
+
+def test_teardown_cannot_override_worktree_origin_from_shell(
+    isolated_runtime: repo.RuntimeConfig, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    repo.write_runtime(isolated_runtime)
+    monkeypatch.setenv("APP_PUBLIC_BASE_URL", "invalid-origin")
+    monkeypatch.setenv("CORS_ALLOW_ORIGINS", "invalid-origin")
+    _, environment = repo.development_compose_invocation(isolated_runtime, "down")
+    # Compose reads these values from the protected worktree file.
+    assert "APP_PUBLIC_BASE_URL" not in environment
+    assert "CORS_ALLOW_ORIGINS" not in environment
+
+
 def test_rewrite_failure_blocks_legacy_reuse(
     isolated_runtime: repo.RuntimeConfig, monkeypatch: pytest.MonkeyPatch
 ) -> None:

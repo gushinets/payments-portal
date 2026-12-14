@@ -29,7 +29,8 @@ name and port even when the shell has unrelated `POSTGRES_DB` or `POSTGRES_PORT`
 values. Compose keeps the API and migrations on that database. Direct API
 commands accept a complete shell `DATABASE_URL` without a separate role password.
 Playwright accepts an explicit `PLAYWRIGHT_DATABASE_URL`. Teardown does not need
-the startup credentials.
+the startup credentials. If `APP_PUBLIC_BASE_URL` is empty or invalid, teardown
+uses the saved worktree's local origin. Correct the value before starting again.
 
 On first use by the harness, a legacy generated env file is replaced from
 worktree metadata. Do not rely on it as the only copy of private inputs.

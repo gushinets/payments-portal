@@ -45,6 +45,15 @@ Four follow-up checks reproduced a redundant password field for explicit
 development URLs. Remove the placeholder at the Settings boundary. Preserve
 password validation for production, test and derived development connections.
 
+## Teardown after an origin change
+
+Four regressions on `cc62166a` reproduced a failure before Compose ran for
+both down and confirmed reset with an empty or path-bearing public origin.
+Use the saved worktree port for teardown interpolation. Check that invalid
+launch inputs still block startup, ownership and reset confirmation still
+apply, and protected replacement removes stale private entries. A fifth
+regression covers shell overrides of the protected origin during teardown.
+
 ## Follow-up after merge
 
 Confirm CodeQL alert #7 against the updated default branch. Review any
