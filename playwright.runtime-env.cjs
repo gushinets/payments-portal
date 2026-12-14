@@ -30,7 +30,8 @@ function readRuntimeEnv(repositoryRoot) {
 function loadRuntimeEnv(repositoryRoot, targetEnv = process.env) {
   const values = readRuntimeEnv(repositoryRoot);
   for (const [key, value] of Object.entries(values)) {
-    if (targetEnv[key] === undefined || targetEnv[key] === "") {
+    const worktreeCoordinate = key === "POSTGRES_DB" || key === "POSTGRES_PORT";
+    if (worktreeCoordinate || targetEnv[key] === undefined || targetEnv[key] === "") {
       targetEnv[key] = value;
     }
   }

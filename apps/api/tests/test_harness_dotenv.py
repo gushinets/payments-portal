@@ -7,6 +7,7 @@ import hashlib
 import hmac
 import json
 from argparse import Namespace
+from collections.abc import Callable
 from pathlib import Path
 from unittest.mock import Mock, patch
 from urllib.parse import unquote, urlsplit
@@ -120,6 +121,83 @@ def test_unknown_database_role_cannot_use_the_local_default(monkeypatch: pytest.
                 "POSTGRES_PORT": "5432",
             }
         )
+
+
+def test_compose_and_host_use_saved_worktree_coordinates(
+    isolated_runtime: repo.RuntimeConfig, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    repo.write_runtime(isolated_runtime)
+    monkeypatch.setenv("POSTGRES_DB", "unrelated_database")
+    monkeypatch.setenv("POSTGRES_PORT", "1")
+    monkeypatch.delenv("DATABASE_URL", raising=False)
+    command = Mock()
+    monkeypatch.setattr(repo, "run", command)
+    repo.cmd_up(repo.build_parser().parse_args(["up", "--reuse"]))
+    child = command.call_args.kwargs["env"]
+    direct = repo.direct_api_environment()
+    for env in (child, direct):
+        assert env["POSTGRES_DB"] == isolated_runtime.database_name
+        assert env["POSTGRES_PORT"] == str(isolated_runtime.postgres_port)
+        assert urlsplit(env["DATABASE_URL"]).path == f"/{isolated_runtime.database_name}"
+    assert urlsplit(child["DATABASE_URL"]).port == 5432
+    assert urlsplit(direct["DATABASE_URL"]).port == isolated_runtime.postgres_port
+
+
+@pytest.mark.parametrize("reset", [False, True])
+def test_teardown_allows_missing_custom_role_password(
+    isolated_runtime: repo.RuntimeConfig, monkeypatch: pytest.MonkeyPatch, reset: bool
+) -> None:
+    command = Mock()
+    monkeypatch.setattr(repo, "run", command)
+    monkeypatch.setenv("POSTGRES_USER", "custom_role")
+    monkeypatch.setenv("POSTGRES_PASSWORD", "synthetic-before-removal")
+    repo.cmd_up(Namespace(port_offset=37, reuse=False))
+    monkeypatch.delenv("POSTGRES_PASSWORD")
+    monkeypatch.setenv("DATABASE_URL", "synthetic-unrelated")
+    with pytest.raises(repo.HarnessError, match="POSTGRES_PASSWORD"):
+        repo.cmd_up(Namespace(port_offset=None, reuse=True))
+    command.reset_mock()
+    if reset:
+        with pytest.raises(repo.HarnessError, match="Refusing reset"):
+            repo.cmd_reset(Namespace(confirm="wrong-worktree"))
+        command.assert_not_called()
+        repo.cmd_reset(Namespace(confirm=isolated_runtime.worktree_id))
+    else:
+        repo.cmd_down(Namespace())
+    command.assert_called_once()
+    args = command.call_args.args[0]
+    assert args[args.index("--project-name") + 1] == isolated_runtime.compose_project
+    assert "down" in args
+    assert ("--volumes" in args) is reset
+    assert not command.call_args.kwargs["env"].get("DATABASE_URL")
+    assert not command.call_args.kwargs["env"].get("POSTGRES_PASSWORD")
+
+
+@pytest.mark.parametrize("saved", [False, True])
+@pytest.mark.parametrize("action", [repo.cmd_dev_api, repo.cmd_migrate_api])
+def test_explicit_url_without_separate_login(
+    isolated_runtime: repo.RuntimeConfig,
+    monkeypatch: pytest.MonkeyPatch,
+    saved: bool,
+    action: Callable[[Namespace], None],
+) -> None:
+    if saved:
+        repo.write_runtime(isolated_runtime)
+    explicit = "postgresql+psycopg://localhost:5432/synthetic_explicit"
+    monkeypatch.setenv("POSTGRES_USER", "custom_role")
+    monkeypatch.delenv("POSTGRES_PASSWORD", raising=False)
+    monkeypatch.setenv("DATABASE_URL", explicit)
+    command = Mock()
+    monkeypatch.setattr(repo, "run", command)
+    action(Namespace())
+    child = command.call_args.kwargs["env"]
+    with patch.dict(repo.os.environ, child, clear=True):
+        assert Settings(_env_file=None).database_url == explicit
+    assert "synthetic_explicit" not in repo.RUNTIME_ENV.read_text()
+    monkeypatch.delenv("DATABASE_URL")
+    with pytest.raises(repo.HarnessError, match="POSTGRES_PASSWORD"):
+        action(Namespace())
+    command.assert_called_once()
 
 
 def test_legacy_file_is_not_a_credential_source(isolated_runtime: repo.RuntimeConfig) -> None:

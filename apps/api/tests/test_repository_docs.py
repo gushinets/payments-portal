@@ -1220,6 +1220,13 @@ def test_alembic_uses_validated_application_database_url() -> None:
     assert 'config.set_main_option("sqlalchemy.url", settings.database_url.replace("%", "%%"))' in alembic_env
 
 
+def test_documented_compose_helpers_use_the_harness_invocation() -> None:
+    docs = Path(__file__).resolve().parents[3] / "docs" / "engineering"
+    for filename, helper in (("ANY-709-billing-runbook.md", "portal_compose"), ("DEVELOPMENT.md", "dc")):
+        body = (docs / filename).read_text(encoding="utf-8").split(f"{helper}() {{", 1)[1].split("\n}", 1)[0]
+        assert "repo.development_compose_invocation(repo.load_worktree_runtime(), *sys.argv[1:])" in body
+
+
 def test_direct_api_environment_uses_host_database_url_from_runtime(
     monkeypatch,
 ) -> None:

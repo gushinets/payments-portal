@@ -70,6 +70,21 @@ test("Playwright runtime env loader exposes a host database URL", async () => {
   assert.equal("POSTGRES_PASSWORD" in targetEnv, false);
 });
 
+test("Playwright derives its database URL from saved worktree coordinates", async () => {
+  const repositoryRoot = await mkdtemp(`${tmpdir()}/payments-playwright-env-`);
+  await mkdir(`${repositoryRoot}/.harness`);
+  await writeFile(
+    `${repositoryRoot}/.harness/runtime.env`,
+    "POSTGRES_DB=payments_test\nPOSTGRES_PORT=32053\nPOSTGRES_USER=anytoolai\n",
+    "utf8"
+  );
+  const targetEnv = { POSTGRES_DB: "unrelated_database", POSTGRES_PORT: "1" };
+  loadRuntimeEnv(repositoryRoot, targetEnv);
+  const url = new URL(targetEnv.PLAYWRIGHT_DATABASE_URL);
+  assert.equal(url.port, "32053");
+  assert.equal(url.pathname, "/payments_test");
+});
+
 test("Playwright runtime env loader preserves explicit database URL override", async () => {
   const repositoryRoot = await mkdtemp(`${tmpdir()}/payments-playwright-env-`);
   await mkdir(`${repositoryRoot}/.harness`);

@@ -24,8 +24,12 @@ until recreated. Treat process inspection and Compose diagnostics as sensitive.
 The default local database role still works with existing volumes. When using
 a custom local role, supply its matching `POSTGRES_USER` and `POSTGRES_PASSWORD`
 in the shell. The harness does not rotate an existing database password.
-Compose runs the API and migrations against the worktree database, even
-when a host `DATABASE_URL` is set. Direct API launches still honor that override.
+Compose, direct API launches and Playwright use the saved worktree database
+name and port even when the shell has unrelated `POSTGRES_DB` or `POSTGRES_PORT`
+values. Compose keeps the API and migrations on that database. Direct API
+commands accept a complete shell `DATABASE_URL` without a separate role password.
+Playwright accepts an explicit `PLAYWRIGHT_DATABASE_URL`. Teardown does not need
+the startup credentials.
 
 On first use by the harness, a legacy generated env file is replaced from
 worktree metadata. Do not rely on it as the only copy of private inputs.
@@ -409,13 +413,11 @@ npm run repo:up -- --reuse
 
 dc() {
   ./.venv/bin/python -c '
-import subprocess, sys
+import os, sys
 from scripts import repo
 
-config = repo.load_worktree_runtime()
-repo.ensure_runtime_metadata(config)
-command = repo.compose_command(config) + sys.argv[1:]
-sys.exit(subprocess.call(command, env=repo.development_compose_environment(config)))
+command, environment = repo.development_compose_invocation(repo.load_worktree_runtime(), *sys.argv[1:])
+os.execvpe(command[0], command, environment)
 ' "$@"
 }
 dc config --quiet

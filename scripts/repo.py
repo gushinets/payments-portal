@@ -608,6 +608,10 @@ def metadata_contents(config: RuntimeConfig) -> str:
 
 def write_runtime(config: RuntimeConfig) -> None:
     development_settings(config)  # Validate before replacing either metadata file.
+    _write_runtime_metadata(config)
+
+
+def _write_runtime_metadata(config: RuntimeConfig) -> None:
     HARNESS_DIR.mkdir(parents=True, exist_ok=True, mode=0o700)
     protect_private_directory(HARNESS_DIR)
     lock_directory = HARNESS_DIR / "operator"
@@ -877,7 +881,8 @@ def load_worktree_runtime(*, initialize: bool = True) -> RuntimeConfig:
                 "See docs/engineering/TESTING.md#recovering-worktree-runtime-metadata."
             ) from None
         if initialize:
-            write_runtime(expected)
+            # Host commands and teardown can initialize metadata without a Compose login.
+            _write_runtime_metadata(expected)
         return expected
     if (
         config.worktree_id != expected.worktree_id
@@ -891,20 +896,32 @@ def load_worktree_runtime(*, initialize: bool = True) -> RuntimeConfig:
     return config
 
 
-def development_compose_environment(config: RuntimeConfig) -> dict[str, str]:
-    settings = development_settings(config)
-    # Never let an unrelated host DSN redirect worktree migrations.
-    return {**settings, **os.environ, "DATABASE_URL": settings["DATABASE_URL"]}
+def development_compose_environment(config: RuntimeConfig, *, teardown: bool = False) -> dict[str, str]:
+    if teardown:
+        # Compose interpolates the model on down, without starting a database client.
+        environment = {**os.environ, "DATABASE_URL": "", "POSTGRES_PASSWORD": ""}
+        if kernel_mock_enabled():
+            environment.update(KERNEL_MOCK_TOKEN="teardown-only", KERNEL_SERVICE_TOKEN="teardown-only")
+    else:
+        settings = development_settings(config)
+        environment = {**settings, **os.environ, "DATABASE_URL": settings["DATABASE_URL"]}
+    # Docker gives the shell precedence over --env-file. Keep the server and
+    # the generated connection URL on the same saved worktree coordinates.
+    environment.update(POSTGRES_DB=config.database_name, POSTGRES_PORT=str(config.postgres_port))
+    return environment
+
+
+def development_compose_invocation(
+    config: RuntimeConfig, *arguments: str,
+) -> tuple[list[str], dict[str, str]]:
+    ensure_runtime_metadata(config)
+    environment = development_compose_environment(config, teardown=arguments[:1] == ("down",))
+    return [*compose_command(config), *arguments], environment
 
 
 def run_development_compose(config: RuntimeConfig, *arguments: str) -> None:
-    # Recreate legacy files before Docker can read them, including on down/reset.
-    ensure_runtime_metadata(config)
-    environment = development_compose_environment(config)
-    if arguments[0] == "down" and kernel_mock_enabled():
-        # Compose validates required variables even when no service will start.
-        environment.update(KERNEL_MOCK_TOKEN="teardown-only", KERNEL_SERVICE_TOKEN="teardown-only")
-    run([*compose_command(config), *arguments], env=environment)
+    command, environment = development_compose_invocation(config, *arguments)
+    run(command, env=environment)
 
 
 def cmd_down(_: argparse.Namespace) -> None:
@@ -3905,14 +3922,24 @@ def host_database_url_from_runtime(env: dict[str, str]) -> str:
 def direct_api_environment(*, environ: dict[str, str] | None = None) -> dict[str, str]:
     base_environment = dict(os.environ if environ is None else environ)
     local_env = read_dotenv()
-    runtime_env = {**read_runtime_env(), **development_database_login(base_environment)}
+    runtime_env = read_runtime_env()
     defaults = {
         **runtime_env,
         "MAPPING_OPERATOR_LOCK_FILE": str(HARNESS_DIR / "operator" / "operator.lock"),
         **local_env,
-        "DATABASE_URL": host_database_url_from_runtime(runtime_env),
         **base_environment,
     }
+    if base_environment.get("DATABASE_URL", "").strip():
+        # Settings still requires this field. Never copy a password out of the
+        # explicit URL or attempt to authenticate a custom role with defaults.
+        if not defaults.get("POSTGRES_PASSWORD", "").strip():
+            defaults["POSTGRES_PASSWORD"] = "unused"
+    else:
+        login = development_database_login(base_environment)
+        defaults.update(login)
+        defaults["POSTGRES_DB"] = runtime_env["POSTGRES_DB"]
+        defaults["POSTGRES_PORT"] = runtime_env["POSTGRES_PORT"]
+        defaults["DATABASE_URL"] = host_database_url_from_runtime({**runtime_env, **login})
     defaults.setdefault("APP_ENV", "development")
     defaults.setdefault("INSTANCE_TENANT_ID", LOCAL_INSTANCE_TENANT_ID)
     defaults.setdefault("INSTANCE_REGION", LOCAL_INSTANCE_REGION)

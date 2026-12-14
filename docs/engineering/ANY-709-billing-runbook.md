@@ -34,7 +34,9 @@ Server API, Client API and SDK paths are `/api/rest/v1`, `/api/rest/v1/client`
 and `/lbxwidget.js` on that same validated origin. Do not append them to the
 configured origin. Never put credentials in browser settings or CLI arguments.
 The normal harness forwards private settings from `.env` to the Compose
-process at launch. Explicit process settings win. The generated
+process at launch. Explicit process settings win for billing inputs.
+Compose keeps the database name, host port and connection URL scoped to
+the selected worktree. The generated
 `.harness/runtime.env` holds only worktree metadata. Matching dotenv quotes
 and escapes preserve literal values. Invalid quoting or controls fail safely.
 Do not print `.env`, the runtime file, `docker compose config` or credentials.
@@ -174,8 +176,8 @@ use pytest's disposable `_tests` database. After a code change rebuild the
 application; a plain restart does not rebuild images or refresh environment.
 Use `repo:up -- --reuse` after changing `.env`.
 
-For an existing harness, this helper resolves its exact Compose project/files
-and protected environment without printing them:
+For an existing harness, this helper uses the same worktree checks and live
+settings as `repo:up`. It forwards the environment without printing it.
 
 ```bash
 portal_compose() {
@@ -183,8 +185,8 @@ portal_compose() {
 import os
 import sys
 from scripts import repo
-command = [*repo.compose_command(repo.load_runtime()), *sys.argv[1:]]
-os.execvpe(command[0], command, os.environ)
+command, environment = repo.development_compose_invocation(repo.load_worktree_runtime(), *sys.argv[1:])
+os.execvpe(command[0], command, environment)
 PYCOMPOSE
 }
 portal_compose restart api web

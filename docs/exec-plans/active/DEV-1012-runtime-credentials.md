@@ -32,6 +32,15 @@ and migrations, regardless of a host DATABASE_URL. Real Compose rendering
 with synthetic URL delimiters and an unrelated host URL confirmed this.
 The PR records the broader checks and their limitations.
 
+## Review regressions
+
+Eight Python checks and one Node check failed on `a18ac106`. Exercise both
+documented helpers with live settings, shell conflicts with saved database
+coordinates, down and confirmed reset after password removal, and direct
+API and migration commands with a complete URL on fresh and saved worktrees.
+Verify the real Settings model, Compose rendering and Playwright's selected
+database. Keep the existing reset guard and explicit Playwright URL override.
+
 ## Follow-up after merge
 
 Confirm CodeQL alert #7 against the updated default branch. Review any
