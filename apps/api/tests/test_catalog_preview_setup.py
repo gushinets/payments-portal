@@ -120,7 +120,9 @@ runpy.run_module("apps.api.tests.support.catalog_preview", run_name="__main__")
         env=environment,
         capture_output=True,
         text=True,
-        timeout=10,
+        # A fresh settings import and Windows ACL setup can exceed ten seconds
+        # under parallel test load. Keep the same process and output assertions.
+        timeout=30 if sys.platform == "win32" else 10,
         check=False,
     )
     assert result.returncode == 1

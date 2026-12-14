@@ -457,14 +457,27 @@ def write_protected_runtime_env_file(path: Path, contents: str) -> None:
     _write_runtime_file(path, contents, protect=protect_runtime_env_file)
 
 
+LOCAL_POSTGRES_USER = "anytoolai"
+
+
+def local_postgres_defaults(*, test_worktree_id: str | None = None) -> dict[str, str]:
+    """Public local bootstrap convention from ANY-830, never a private input."""
+    role = LOCAL_POSTGRES_USER
+    if test_worktree_id is not None:
+        role = f"{role}_test_{test_worktree_id}"
+    return {
+        "POSTGRES_USER": role,
+        "POSTGRES_PASSWORD": f"{role.replace('_', '-')}-local-only",
+    }
+
+
 def development_database_login(
-    environ: Mapping[str, str], *, default_user: str = "anytoolai",
+    environ: Mapping[str, str], *, default_user: str = LOCAL_POSTGRES_USER,
 ) -> dict[str, str]:
-    """Use the live login. Existing local volumes use the public bootstrap role."""
     user = environ.get("POSTGRES_USER", default_user)
     password = environ.get("POSTGRES_PASSWORD")
-    if password is None and user == "anytoolai":
-        return {"POSTGRES_USER": user, "POSTGRES_PASSWORD": "anytoolai-local-only"}
+    if password is None and user == LOCAL_POSTGRES_USER:
+        return local_postgres_defaults()
     if not password:
         raise HarnessError("Set POSTGRES_PASSWORD for the development database role")
     return {"POSTGRES_USER": user, "POSTGRES_PASSWORD": password}
@@ -479,7 +492,7 @@ def runtime_metadata(config: RuntimeConfig) -> dict[str, str]:
         "INSTANCE_TENANT_ID": LOCAL_INSTANCE_TENANT_ID,
         "INSTANCE_REGION": LOCAL_INSTANCE_REGION,
         "POSTGRES_DB": config.database_name,
-        "POSTGRES_USER": "anytoolai",
+        "POSTGRES_USER": LOCAL_POSTGRES_USER,
         "POSTGRES_HOST": "postgres",
         "POSTGRES_PORT": str(config.postgres_port),
         "POSTGRES_PORT_TEST": str(config.test_postgres_port),
@@ -673,8 +686,7 @@ def test_compose_command(config: RuntimeConfig) -> list[str]:
 def worktree_test_postgres_environment(config: RuntimeConfig) -> dict[str, str]:
     # Keep development credentials separate and bind authentication to the worktree.
     return {
-        "POSTGRES_USER": f"anytoolai_test_{config.worktree_id}",
-        "POSTGRES_PASSWORD": f"anytoolai-test-{config.worktree_id}-local-only",
+        **local_postgres_defaults(test_worktree_id=config.worktree_id),
         "POSTGRES_PORT_TEST": str(config.test_postgres_port),
     }
 

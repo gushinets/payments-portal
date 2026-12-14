@@ -86,7 +86,8 @@ def test_launch_forwards_current_inputs_without_persisting_them(
 
 
 def test_database_override_reaches_compose_and_host_only_in_memory(
-    isolated_runtime: repo.RuntimeConfig, monkeypatch: pytest.MonkeyPatch,
+    isolated_runtime: repo.RuntimeConfig,
+    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     marker = "synthetic-switch:/#@%+"
     monkeypatch.setenv("POSTGRES_PASSWORD", marker)
@@ -112,9 +113,13 @@ def test_unknown_database_role_cannot_use_the_local_default(monkeypatch: pytest.
     monkeypatch.delenv("POSTGRES_USER", raising=False)
     monkeypatch.delenv("POSTGRES_PASSWORD", raising=False)
     with pytest.raises(repo.HarnessError, match="POSTGRES_PASSWORD"):
-        repo.host_database_url_from_runtime({
-            "POSTGRES_USER": "different", "POSTGRES_DB": "local", "POSTGRES_PORT": "5432",
-        })
+        repo.host_database_url_from_runtime(
+            {
+                "POSTGRES_USER": "different",
+                "POSTGRES_DB": "local",
+                "POSTGRES_PORT": "5432",
+            }
+        )
 
 
 def test_legacy_file_is_not_a_credential_source(isolated_runtime: repo.RuntimeConfig) -> None:
