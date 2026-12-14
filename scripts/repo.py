@@ -22,7 +22,7 @@ import urllib.request
 import uuid
 from dataclasses import dataclass, asdict
 from pathlib import Path
-from typing import Any, Callable, Iterable, get_type_hints
+from typing import Any, Callable, Iterable, Mapping, get_type_hints
 
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -457,7 +457,17 @@ def write_protected_runtime_env_file(path: Path, contents: str) -> None:
     _write_runtime_file(path, contents, protect=protect_runtime_env_file)
 
 
-LOCAL_DATABASE_PASSWORD = "anytoolai-local-only"
+def development_database_login(
+    environ: Mapping[str, str], *, default_user: str = "anytoolai",
+) -> dict[str, str]:
+    """Use the live login. Existing local volumes use the public bootstrap role."""
+    user = environ.get("POSTGRES_USER", default_user)
+    password = environ.get("POSTGRES_PASSWORD")
+    if password is None and user == "anytoolai":
+        return {"POSTGRES_USER": user, "POSTGRES_PASSWORD": "anytoolai-local-only"}
+    if not password:
+        raise HarnessError("Set POSTGRES_PASSWORD for the development database role")
+    return {"POSTGRES_USER": user, "POSTGRES_PASSWORD": password}
 
 
 def runtime_metadata(config: RuntimeConfig) -> dict[str, str]:
@@ -516,12 +526,14 @@ def development_origins(caddy_origin: str, local_env: dict[str, str]) -> dict[st
 def development_settings(config: RuntimeConfig) -> dict[str, str]:
     """Resolve server settings for this invocation. Never serialize this mapping."""
     local_env = read_dotenv()
+    login = development_database_login(os.environ)
+    user = urllib.parse.quote(login["POSTGRES_USER"], safe="")
+    password = urllib.parse.quote(login["POSTGRES_PASSWORD"], safe="")
     values = {
         **development_origins(f"http://localhost:{runtime_caddy_port(config)}", local_env),
-        "POSTGRES_PASSWORD": LOCAL_DATABASE_PASSWORD,
+        **login,
         "DATABASE_URL": (
-            f"postgresql+psycopg://anytoolai:{LOCAL_DATABASE_PASSWORD}@postgres:5432/"
-            f"{config.database_name}"
+            f"postgresql+psycopg://{user}:{password}@postgres:5432/{config.database_name}"
         ),
         "SMTP_HOST": local_env.get("SMTP_HOST", ""),
         "SMTP_PORT": local_env.get("SMTP_PORT", "587"),
@@ -867,10 +879,16 @@ def load_worktree_runtime(*, initialize: bool = True) -> RuntimeConfig:
     return config
 
 
+def development_compose_environment(config: RuntimeConfig) -> dict[str, str]:
+    settings = development_settings(config)
+    # Never let an unrelated host DSN redirect worktree migrations.
+    return {**settings, **os.environ, "DATABASE_URL": settings["DATABASE_URL"]}
+
+
 def run_development_compose(config: RuntimeConfig, *arguments: str) -> None:
     # Recreate legacy files before Docker can read them, including on down/reset.
     ensure_runtime_metadata(config)
-    environment = {**development_settings(config), **os.environ}
+    environment = development_compose_environment(config)
     if arguments[0] == "down" and kernel_mock_enabled():
         # Compose validates required variables even when no service will start.
         environment.update(KERNEL_MOCK_TOKEN="teardown-only", KERNEL_SERVICE_TOKEN="teardown-only")
@@ -3863,8 +3881,11 @@ def cmd_check(args: argparse.Namespace) -> None:
 
 
 def host_database_url_from_runtime(env: dict[str, str]) -> str:
-    user = urllib.parse.quote(env["POSTGRES_USER"], safe="")
-    password = urllib.parse.quote(env.get("POSTGRES_PASSWORD", LOCAL_DATABASE_PASSWORD), safe="")
+    login = env if "POSTGRES_PASSWORD" in env else development_database_login(
+        os.environ, default_user=env["POSTGRES_USER"],
+    )
+    user = urllib.parse.quote(login["POSTGRES_USER"], safe="")
+    password = urllib.parse.quote(login["POSTGRES_PASSWORD"], safe="")
     database = urllib.parse.quote(env["POSTGRES_DB"], safe="")
     return f"postgresql+psycopg://{user}:{password}@127.0.0.1:{env['POSTGRES_PORT']}/{database}"
 
@@ -3872,10 +3893,9 @@ def host_database_url_from_runtime(env: dict[str, str]) -> str:
 def direct_api_environment(*, environ: dict[str, str] | None = None) -> dict[str, str]:
     base_environment = dict(os.environ if environ is None else environ)
     local_env = read_dotenv()
-    runtime_env = read_runtime_env()
+    runtime_env = {**read_runtime_env(), **development_database_login(base_environment)}
     defaults = {
         **runtime_env,
-        "POSTGRES_PASSWORD": LOCAL_DATABASE_PASSWORD,
         "MAPPING_OPERATOR_LOCK_FILE": str(HARNESS_DIR / "operator" / "operator.lock"),
         **local_env,
         "DATABASE_URL": host_database_url_from_runtime(runtime_env),

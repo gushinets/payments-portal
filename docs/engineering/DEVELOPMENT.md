@@ -21,6 +21,12 @@ them at launch. After editing settings run `npm run repo:up -- --reuse` or
 restart the direct API process. A running container keeps its environment
 until recreated. Treat process inspection and Compose diagnostics as sensitive.
 
+The default local database role still works with existing volumes. When using
+a custom local role, supply its matching `POSTGRES_USER` and `POSTGRES_PASSWORD`
+in the shell. The harness does not rotate an existing database password.
+Compose runs the API and migrations against the worktree database, even
+when a host `DATABASE_URL` is set. Direct API launches still honor that override.
+
 On first use by the harness, a legacy generated env file is replaced from
 worktree metadata. Do not rely on it as the only copy of private inputs.
 If metadata is missing, follow [worktree recovery](TESTING.md#recovering-worktree-runtime-metadata).
@@ -403,13 +409,13 @@ npm run repo:up -- --reuse
 
 dc() {
   ./.venv/bin/python -c '
-import os, subprocess, sys
+import subprocess, sys
 from scripts import repo
 
 config = repo.load_worktree_runtime()
 repo.ensure_runtime_metadata(config)
 command = repo.compose_command(config) + sys.argv[1:]
-sys.exit(subprocess.call(command, env={**repo.development_settings(config), **os.environ}))
+sys.exit(subprocess.call(command, env=repo.development_compose_environment(config)))
 ' "$@"
 }
 dc config --quiet

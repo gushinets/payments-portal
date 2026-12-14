@@ -81,6 +81,12 @@ def test_production_sentry_configuration_is_optional_and_minimal() -> None:
     assert services["migrate"]["environment"] == api_environment
 
 
+def test_worktree_migrations_use_the_same_encoded_url_as_the_api() -> None:
+    services = load_compose("docker-compose.agent.yml")["services"]
+    for service in ("api", "migrate"):
+        assert services[service]["environment"]["DATABASE_URL"] == "${DATABASE_URL}"
+
+
 def test_instance_scope_is_explicit_in_managed_environments() -> None:
     local_example = load_env_example(".env.example")
     production_example = load_env_example(".env.production.example")

@@ -19,12 +19,18 @@ identity. Track [DEV-1012](https://linear.app/paveldik/issue/DEV-1012).
 
 ## Verification
 
-The nine affected Python modules passed through the API-fast runner (576
-tests, no skips). Four Node runtime tests, three PostgreSQL registration
-tests, documentation, lint and harness smoke checks passed. The synthetic
-Compose checks covered API and migration settings and a disposable Portal
-database. No live peer, provider or browser journey is needed for this
-internal configuration change. The PR records broader check results.
+The initial nine Python modules passed through the API-fast runner (576
+tests, no skips). Four Node runtime tests and three PostgreSQL registration
+tests passed. A disposable Portal database survived recreation before
+teardown. The first PR revision passed the hosted browser tests.
+
+The SonarCloud review prompted a check of database overrides. Three new
+regressions failed before the follow-up and passed after it. The standard
+local role keeps its existing bootstrap convention. A custom role needs a
+matching password. Compose supplies the same encoded worktree URL to the API
+and migrations, regardless of a host DATABASE_URL. Real Compose rendering
+with synthetic URL delimiters and an unrelated host URL confirmed this.
+The PR records the broader checks and their limitations.
 
 ## Follow-up after merge
 

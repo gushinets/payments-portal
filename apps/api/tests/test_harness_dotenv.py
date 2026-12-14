@@ -9,6 +9,7 @@ import json
 from argparse import Namespace
 from pathlib import Path
 from unittest.mock import Mock, patch
+from urllib.parse import unquote, urlsplit
 
 import pytest
 
@@ -82,6 +83,38 @@ def test_launch_forwards_current_inputs_without_persisting_them(
     monkeypatch.delenv("KERNEL_MOCK_TOKEN", raising=False)
     if any(marker in value for value in repo.direct_api_environment(environ={}).values()):
         pytest.fail("removed inputs were recovered")
+
+
+def test_database_override_reaches_compose_and_host_only_in_memory(
+    isolated_runtime: repo.RuntimeConfig, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    marker = "synthetic-switch:/#@%+"
+    monkeypatch.setenv("POSTGRES_PASSWORD", marker)
+    monkeypatch.setenv("DATABASE_URL", "synthetic-unrelated-database")
+    command = Mock()
+    monkeypatch.setattr(repo, "run", command)
+    repo.cmd_up(Namespace(port_offset=37, reuse=False))
+    child = command.call_args.kwargs["env"]
+    direct = repo.direct_api_environment(environ={"POSTGRES_PASSWORD": marker})
+    for env in (child, direct):
+        if env["POSTGRES_PASSWORD"] != marker:
+            pytest.fail("misconfigured development database process")
+    preview_url = repo.host_database_url_from_runtime(repo.read_runtime_env())
+    for url in (child["DATABASE_URL"], direct["DATABASE_URL"], preview_url):
+        if unquote(urlsplit(url).password or "") != marker:
+            pytest.fail("database connection ignored the live setting")
+    for path in (repo.RUNTIME_JSON, repo.RUNTIME_ENV):
+        if "synthetic-switch" in path.read_text(encoding="utf-8"):
+            pytest.fail("database input was persisted")
+
+
+def test_unknown_database_role_cannot_use_the_local_default(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.delenv("POSTGRES_USER", raising=False)
+    monkeypatch.delenv("POSTGRES_PASSWORD", raising=False)
+    with pytest.raises(repo.HarnessError, match="POSTGRES_PASSWORD"):
+        repo.host_database_url_from_runtime({
+            "POSTGRES_USER": "different", "POSTGRES_DB": "local", "POSTGRES_PORT": "5432",
+        })
 
 
 def test_legacy_file_is_not_a_credential_source(isolated_runtime: repo.RuntimeConfig) -> None:
