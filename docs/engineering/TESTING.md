@@ -216,8 +216,10 @@ python -c "from scripts.repo import runtime_config; print(runtime_config().test_
 ```
 
 From the repository root, restore `runtime.json` with that offset. The example
-uses offset `37` and preserves the existing `runtime.env` and its application
-settings. Then start the dedicated test server.
+uses offset `37` and leaves the existing `runtime.env` untouched during
+recovery. The next development launch regenerates that file from metadata.
+Keep application settings in the root `.env` or shell. Treat legacy files
+and backups as sensitive. Then start the dedicated test server.
 
 ```bash
 python -c "

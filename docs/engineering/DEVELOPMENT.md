@@ -14,8 +14,21 @@ npm run repo:setup
 npm run repo:up
 ```
 
-The application harness writes `.harness/runtime.json` and
-`.harness/runtime.env`. Use `npm run repo:down` for normal teardown. The
+The application harness writes worktree metadata such as ports and database
+names to `.harness/runtime.json` and `.harness/runtime.env`. Keep private
+settings in your existing local `.env` or shell. The usual commands read
+them at launch. After editing settings run `npm run repo:up -- --reuse` or
+restart the direct API process. A running container keeps its environment
+until recreated. Treat process inspection and Compose diagnostics as sensitive.
+
+On first use by the harness, a legacy generated env file is replaced from
+worktree metadata. Do not rely on it as the only copy of private inputs.
+If metadata is missing, follow [worktree recovery](TESTING.md#recovering-worktree-runtime-metadata).
+The joint test harness keeps disposable database settings in memory through
+recreation and teardown. For older runs, confirm ownership and teardown before
+removing only that run's obsolete Portal and Kernel env files.
+
+Use `npm run repo:down` for normal teardown. The
 [local database reset procedure](../architecture/deployment.md#one-time-step-4-recreate-and-current-bootstrap)
 documents the destructive reset separately.
 
@@ -389,11 +402,15 @@ chmod 700 .harness/kernel-walkthrough
 npm run repo:up -- --reuse
 
 dc() {
-  docker compose \
-    --project-name "$(./.venv/bin/python -c 'import json; print(json.load(open(".harness/runtime.json"))["compose_project"])')" \
-    --env-file .harness/runtime.env \
-    -f docker-compose.yml -f docker-compose.agent.yml \
-    -f docker-compose.kernel-mock.dev.yml "$@"
+  ./.venv/bin/python -c '
+import os, subprocess, sys
+from scripts import repo
+
+config = repo.load_worktree_runtime()
+repo.ensure_runtime_metadata(config)
+command = repo.compose_command(config) + sys.argv[1:]
+sys.exit(subprocess.call(command, env={**repo.development_settings(config), **os.environ}))
+' "$@"
 }
 dc config --quiet
 dc config --format json | ./.venv/bin/python -c 'import json,sys; d=json.load(sys.stdin); print(json.dumps({n:{k:s.get(k) for k in ("build","networks","volumes","ports","depends_on")} for n,s in d["services"].items()},indent=2))'

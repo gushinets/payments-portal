@@ -1,6 +1,13 @@
 const fs = require("node:fs");
 const path = require("node:path");
 
+// Older harness files may contain server credentials. Only the test runner's
+// public endpoints and worktree database coordinates are valid inputs.
+const runtimeKeys = new Set([
+  "PLAYWRIGHT_BASE_URL", "PLAYWRIGHT_API_BASE_URL", "APP_PUBLIC_BASE_URL",
+  "POSTGRES_DB", "POSTGRES_USER", "POSTGRES_PORT"
+]);
+
 function readRuntimeEnv(repositoryRoot) {
   const runtimeEnvPath = path.join(repositoryRoot, ".harness/runtime.env");
   if (!fs.existsSync(runtimeEnvPath)) {
@@ -14,6 +21,7 @@ function readRuntimeEnv(repositoryRoot) {
       continue;
     }
     const [key, ...valueParts] = line.split("=");
+    if (!runtimeKeys.has(key.trim())) continue;
     values[key.trim()] = valueParts.join("=").trim().replace(/^['"]|['"]$/g, "");
   }
   return values;
@@ -39,7 +47,6 @@ function hostDatabaseUrlFromRuntimeEnv(targetEnv) {
   const requiredKeys = [
     "POSTGRES_DB",
     "POSTGRES_USER",
-    "POSTGRES_PASSWORD",
     "POSTGRES_PORT"
   ];
   if (requiredKeys.some((key) => targetEnv[key] === undefined || targetEnv[key] === "")) {
@@ -47,7 +54,11 @@ function hostDatabaseUrlFromRuntimeEnv(targetEnv) {
   }
 
   const user = encodeURIComponent(targetEnv.POSTGRES_USER);
-  const password = encodeURIComponent(targetEnv.POSTGRES_PASSWORD);
+  // Only the local development role has a known bootstrap default.
+  const passwordInput = targetEnv.POSTGRES_PASSWORD ??
+    (targetEnv.POSTGRES_USER === "anytoolai" ? "anytoolai-local-only" : null);
+  if (!passwordInput) return null;
+  const password = encodeURIComponent(passwordInput);
   const database = encodeURIComponent(targetEnv.POSTGRES_DB);
   return `postgresql+psycopg://${user}:${password}@127.0.0.1:${targetEnv.POSTGRES_PORT}/${database}`;
 }

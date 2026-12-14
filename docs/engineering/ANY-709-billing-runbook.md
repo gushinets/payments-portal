@@ -33,9 +33,10 @@ applies only when Portal creates a customer and never updates existing cards.
 Server API, Client API and SDK paths are `/api/rest/v1`, `/api/rest/v1/client`
 and `/lbxwidget.js` on that same validated origin. Do not append them to the
 configured origin. Never put credentials in browser settings or CLI arguments.
-The normal harness forwards `.env`/process settings to Compose through protected
-`.harness/runtime.env`. Matching dotenv quotes/escapes preserve literal secret
-bytes; process environment wins. Invalid quoting/control characters fail safely.
+The normal harness forwards private settings from `.env` to the Compose
+process at launch. Explicit process settings win. The generated
+`.harness/runtime.env` holds only worktree metadata. Matching dotenv quotes
+and escapes preserve literal values. Invalid quoting or controls fail safely.
 Do not print `.env`, the runtime file, `docker compose config` or credentials.
 
 Configure `LBX_CURRENCY_ID` for the supported `LBX_CURRENCY=RUB`, major units,

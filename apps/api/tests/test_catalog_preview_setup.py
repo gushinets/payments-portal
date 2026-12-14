@@ -69,10 +69,9 @@ def test_manual_preview_setup_refuses_unsafe_target_before_sources_or_database(
         catalog_preview.publish_simulated_preview(runtime, operator=configuration, expected_previous_revision=0)
 
 
-@pytest.mark.skipif(not hasattr(os, "geteuid"), reason="Manual publisher requires Unix OS identity")
 @pytest.mark.parametrize(
     ("explicit_environment", "expected_code"),
-    [(None, "mapping_operator_forbidden"), ("test", "catalog_preview_development_only")],
+    [(None, "catalog_preview_runtime_scope_mismatch"), ("test", "catalog_preview_development_only")],
 )
 def test_manual_preview_cli_bootstraps_harness_scope_before_settings_import(
     tmp_path: Path, explicit_environment: str | None, expected_code: str
@@ -96,14 +95,21 @@ def test_manual_preview_cli_bootstraps_harness_scope_before_settings_import(
         environment["APP_ENV"] = explicit_environment
     # A fresh interpreter reproduces the import-time failure that the normal
     # pytest process hides by configuring Settings during collection. Refuse
-    # before any source read or DB connection, in every case.
+    # before any source read or DB connection. The retired account ID in an
+    # old file must no longer supply scope, even on hosts without geteuid().
     bootstrap = """
 import runpy
 import sys
+import json
+from dataclasses import asdict
 from pathlib import Path
 from scripts import repo
 
 repo.RUNTIME_ENV = Path(sys.argv[1])
+repo.RUNTIME_JSON = repo.RUNTIME_ENV.with_suffix(".json")
+repo.HARNESS_DIR = repo.RUNTIME_ENV.parent
+repo.ROOT = repo.HARNESS_DIR
+repo.RUNTIME_JSON.write_text(json.dumps(asdict(repo.runtime_config(root=repo.HARNESS_DIR))))
 repo.read_dotenv = lambda: {}
 sys.argv = ["catalog_preview", "--expected-previous-revision", "0"]
 runpy.run_module("apps.api.tests.support.catalog_preview", run_name="__main__")

@@ -7,7 +7,7 @@ import { createRequire } from "node:module";
 const require = createRequire(import.meta.url);
 const { loadRuntimeEnv } = require("../../../playwright.runtime-env.cjs");
 
-test("Playwright runtime env loader shares harness secrets", async () => {
+test("Playwright imports only approved metadata from legacy runtime files", async () => {
   const repositoryRoot = await mkdtemp(`${tmpdir()}/payments-playwright-env-`);
   await mkdir(`${repositoryRoot}/.harness`);
   await writeFile(
@@ -21,9 +21,10 @@ test("Playwright runtime env loader shares harness secrets", async () => {
   );
 
   const targetEnv = {};
-  loadRuntimeEnv(repositoryRoot, targetEnv);
+  const metadata = loadRuntimeEnv(repositoryRoot, targetEnv);
 
-  assert.equal(targetEnv.SMTP_PASSWORD, "secret_from_runtime");
+  assert.equal("SMTP_PASSWORD" in targetEnv, false);
+  assert.equal("SMTP_PASSWORD" in metadata, false);
   assert.equal(targetEnv.PLAYWRIGHT_API_BASE_URL, "http://127.0.0.1:8123");
 });
 
@@ -65,10 +66,8 @@ test("Playwright runtime env loader exposes a host database URL", async () => {
     targetEnv.PLAYWRIGHT_DATABASE_URL,
     "postgresql+psycopg://anytoolai:anytoolai-local-only@127.0.0.1:32053/payments_test"
   );
-  assert.equal(
-    targetEnv.DATABASE_URL,
-    "postgresql+psycopg://anytoolai:anytoolai-local-only@postgres:5432/payments_test"
-  );
+  assert.equal("DATABASE_URL" in targetEnv, false);
+  assert.equal("POSTGRES_PASSWORD" in targetEnv, false);
 });
 
 test("Playwright runtime env loader preserves explicit database URL override", async () => {

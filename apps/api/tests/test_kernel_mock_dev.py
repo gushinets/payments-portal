@@ -55,7 +55,9 @@ def test_opt_in_injects_container_source_settings_without_printing_secrets(
     monkeypatch.setenv("KERNEL_MOCK_TOKEN", "explicit-simulated-service-token")
     monkeypatch.setenv("MAPPING_OPERATOR_UIDS", "[0]")
     repo.write_runtime(repo.runtime_config())
-    written = repo.read_runtime_env()
+    written = {**repo.read_runtime_env(), **repo.development_settings(repo.load_runtime())}
+    assert "KERNEL_MOCK_TOKEN" not in repo.RUNTIME_ENV.read_text()
+    assert "KERNEL_SERVICE_TOKEN" not in repo.RUNTIME_ENV.read_text()
     assert written["KERNEL_SERVICE_TOKEN"] == written["KERNEL_MOCK_TOKEN"] == "explicit-simulated-service-token"
     assert "MAPPING_OPERATOR_UIDS" not in written
     assert written["KERNEL_MOCK_PORT"] == str(repo.runtime_config().kernel_mock_port)
@@ -63,7 +65,7 @@ def test_opt_in_injects_container_source_settings_without_printing_secrets(
     assert not output.out and not output.err
     monkeypatch.setenv("KERNEL_MOCK_ENABLED", "0")
     repo.write_runtime(repo.runtime_config())
-    written = repo.read_runtime_env()
+    written = repo.development_settings(repo.load_runtime())
     assert written["KERNEL_SERVICE_TOKEN"] == "explicit-simulated-service-token"
     assert "KERNEL_MOCK_ENABLED" not in written
     assert "KERNEL_MOCK_TOKEN" not in written

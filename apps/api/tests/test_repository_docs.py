@@ -1609,6 +1609,7 @@ def test_api_coverage_writes_xml_to_stable_harness_path(
 
 def test_runtime_drops_removed_manual_catalog_account(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
     harness = tmp_path / ".harness"
+    monkeypatch.setattr(repo, "ROOT", tmp_path)
     monkeypatch.setattr(repo, "HARNESS_DIR", harness)
     monkeypatch.setattr(repo, "RUNTIME_JSON", harness / "runtime.json")
     monkeypatch.setattr(repo, "RUNTIME_ENV", harness / "runtime.env")
@@ -1758,5 +1759,5 @@ def test_runtime_forwards_paid_clock_and_existing_timeout_overrides(
     for name, value in values.items():
         monkeypatch.setenv(name, value)
     repo.write_runtime(repo.runtime_config(root=tmp_path))
-    written = repo.read_runtime_env()
+    written = repo.development_settings(repo.load_runtime())
     assert {name: written[name] for name in values} == values

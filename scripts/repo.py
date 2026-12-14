@@ -457,47 +457,28 @@ def write_protected_runtime_env_file(path: Path, contents: str) -> None:
     _write_runtime_file(path, contents, protect=protect_runtime_env_file)
 
 
-def write_runtime(config: RuntimeConfig) -> None:
-    HARNESS_DIR.mkdir(parents=True, exist_ok=True, mode=0o700)
-    protect_private_directory(HARNESS_DIR)
-    _write_runtime_file(RUNTIME_JSON, json.dumps(asdict(config), indent=2) + "\n")
+LOCAL_DATABASE_PASSWORD = "anytoolai-local-only"
+
+
+def runtime_metadata(config: RuntimeConfig) -> dict[str, str]:
+    """Only worktree coordinates and public origins may enter the generated file."""
     caddy_origin = f"http://localhost:{runtime_caddy_port(config)}"
-    local_env = read_dotenv()
-    app_public_base_url = local_env.get("APP_PUBLIC_BASE_URL", caddy_origin)
-    cors_allow_origins = caddy_origin
-    if app_public_base_url != caddy_origin:
-        cors_allow_origins = f"{caddy_origin},{app_public_base_url}"
-    values = {
+    return {
         "COMPOSE_PROJECT_NAME": config.compose_project,
         "APP_ENV": "development",
         "INSTANCE_TENANT_ID": LOCAL_INSTANCE_TENANT_ID,
         "INSTANCE_REGION": LOCAL_INSTANCE_REGION,
         "POSTGRES_DB": config.database_name,
         "POSTGRES_USER": "anytoolai",
-        "POSTGRES_PASSWORD": "anytoolai-local-only",
         "POSTGRES_HOST": "postgres",
         "POSTGRES_PORT": str(config.postgres_port),
         "POSTGRES_PORT_TEST": str(config.test_postgres_port),
-        "DATABASE_URL": (
-            f"postgresql+psycopg://anytoolai:anytoolai-local-only@postgres:5432/"
-            f"{config.database_name}"
-        ),
         "WEB_PORT": str(config.web_port),
         "API_PORT": str(config.api_port),
         "CADDY_PORT": str(runtime_caddy_port(config)),
         "KERNEL_MOCK_PORT": str(config.kernel_mock_port),
         "NEXT_PUBLIC_API_BASE_URL": caddy_origin,
-        "NEXT_PUBLIC_KERNEL_WEB_BASE_URL": os.environ.get(
-            "NEXT_PUBLIC_KERNEL_WEB_BASE_URL", local_env.get("NEXT_PUBLIC_KERNEL_WEB_BASE_URL", "")
-        ),
-        "CORS_ALLOW_ORIGINS": cors_allow_origins,
-        "APP_PUBLIC_BASE_URL": app_public_base_url,
-        "SMTP_HOST": local_env.get("SMTP_HOST", ""),
-        "SMTP_PORT": local_env.get("SMTP_PORT", "587"),
-        "SMTP_USERNAME": local_env.get("SMTP_USERNAME", ""),
-        "SMTP_PASSWORD": local_env.get("SMTP_PASSWORD", ""),
-        "SMTP_FROM_EMAIL": local_env.get("SMTP_FROM_EMAIL", "support@any-tool-ai.ru"),
-        "SMTP_USE_TLS": local_env.get("SMTP_USE_TLS", "true"),
+        **development_origins(caddy_origin, read_dotenv()),
         "GRAFANA_PORT": str(config.grafana_port),
         "LOKI_PORT": str(config.loki_port),
         "PROMETHEUS_PORT": str(config.prometheus_port),
@@ -506,6 +487,51 @@ def write_runtime(config: RuntimeConfig) -> None:
         "OTLP_HTTP_PORT": str(config.otlp_http_port),
         "OTEL_EXPORTER_OTLP_ENDPOINT": "http://observability:4318",
         "OTEL_SERVICE_NAME": "payment-portal-api",
+    }
+
+
+def development_origins(caddy_origin: str, local_env: dict[str, str]) -> dict[str, str]:
+    app_public_base_url = local_env.get("APP_PUBLIC_BASE_URL", caddy_origin)
+    try:
+        origin = urllib.parse.urlsplit(app_public_base_url)
+        valid = (
+            origin.scheme in {"http", "https"} and origin.hostname and origin.username is None
+            and origin.path in {"", "/"} and not origin.query and not origin.fragment
+            and (origin.port is None or origin.port > 0)
+            and not any(char.isspace() or ord(char) < 32 for char in app_public_base_url)
+        )
+    except ValueError:
+        valid = False
+    if not valid:
+        raise HarnessError("APP_PUBLIC_BASE_URL must be a public HTTP(S) origin")
+    cors_allow_origins = caddy_origin
+    if app_public_base_url != caddy_origin:
+        cors_allow_origins = f"{caddy_origin},{app_public_base_url}"
+    return {
+        "APP_PUBLIC_BASE_URL": app_public_base_url,
+        "CORS_ALLOW_ORIGINS": cors_allow_origins,
+    }
+
+
+def development_settings(config: RuntimeConfig) -> dict[str, str]:
+    """Resolve server settings for this invocation. Never serialize this mapping."""
+    local_env = read_dotenv()
+    values = {
+        **development_origins(f"http://localhost:{runtime_caddy_port(config)}", local_env),
+        "POSTGRES_PASSWORD": LOCAL_DATABASE_PASSWORD,
+        "DATABASE_URL": (
+            f"postgresql+psycopg://anytoolai:{LOCAL_DATABASE_PASSWORD}@postgres:5432/"
+            f"{config.database_name}"
+        ),
+        "SMTP_HOST": local_env.get("SMTP_HOST", ""),
+        "SMTP_PORT": local_env.get("SMTP_PORT", "587"),
+        "SMTP_USERNAME": local_env.get("SMTP_USERNAME", ""),
+        "SMTP_PASSWORD": local_env.get("SMTP_PASSWORD", ""),
+        "SMTP_FROM_EMAIL": local_env.get("SMTP_FROM_EMAIL", "support@any-tool-ai.ru"),
+        "SMTP_USE_TLS": local_env.get("SMTP_USE_TLS", "true"),
+        "NEXT_PUBLIC_KERNEL_WEB_BASE_URL": os.environ.get(
+            "NEXT_PUBLIC_KERNEL_WEB_BASE_URL", local_env.get("NEXT_PUBLIC_KERNEL_WEB_BASE_URL", "")
+        ),
     }
     # Runtime settings pass through independently of the mock. Keep private values
     # out of runtime.json/doctor/stdout and web; BACKEND_CALLBACKS is the public projection.
@@ -533,9 +559,6 @@ def write_runtime(config: RuntimeConfig) -> None:
             raise HarnessError(f"{name} must be a single-line value")
         if value:
             values[name] = value
-    lock_directory = HARNESS_DIR / "operator"
-    lock_directory.mkdir(exist_ok=True, mode=0o700)
-    protect_private_directory(lock_directory)
     values.setdefault("MAPPING_OPERATOR_LOCK_FILE", "/run/payments-portal/operator.lock")
     if kernel_mock_enabled():
         values["KERNEL_MOCK_ENABLED"] = "1"
@@ -549,10 +572,30 @@ def write_runtime(config: RuntimeConfig) -> None:
                 raise HarnessError(f"{name} must be a single-line development value")
             if value:
                 values[name] = value
-    write_protected_runtime_env_file(
-        RUNTIME_ENV,
-        "".join(f"{key}={quote_runtime_value(value)}\n" for key, value in values.items()),
-    )
+    for value in values.values():
+        validate_runtime_value(value)
+    return values
+
+
+def metadata_contents(config: RuntimeConfig) -> str:
+    return "".join(f"{key}={quote_runtime_value(value)}\n" for key, value in runtime_metadata(config).items())
+
+
+def write_runtime(config: RuntimeConfig) -> None:
+    development_settings(config)  # Validate before replacing either metadata file.
+    HARNESS_DIR.mkdir(parents=True, exist_ok=True, mode=0o700)
+    protect_private_directory(HARNESS_DIR)
+    lock_directory = HARNESS_DIR / "operator"
+    lock_directory.mkdir(exist_ok=True, mode=0o700)
+    protect_private_directory(lock_directory)
+    write_protected_runtime_env_file(RUNTIME_ENV, metadata_contents(config))
+    # Publish authoritative offsets only after the protected replacement succeeds.
+    _write_runtime_file(RUNTIME_JSON, json.dumps(asdict(config), indent=2) + "\n")
+
+
+def validate_runtime_value(value: str) -> None:
+    if any(ord(char) < 32 and char not in "\a\b\t\v\f" for char in value):
+        raise HarnessError("Unsupported control character in runtime configuration")
 
 
 def quote_runtime_value(value: str) -> str:
@@ -568,16 +611,10 @@ def quote_runtime_value(value: str) -> str:
         "\v": r"\v",
         "\f": r"\f",
     }
-    if any(ord(char) < 32 and char not in escapes for char in value):
-        raise HarnessError("Unsupported control character in runtime configuration")
+    validate_runtime_value(value)
     if any(char in "$#'\\\"" or char.isspace() or ord(char) < 32 for char in value):
         return '"' + "".join(escapes.get(char, char) for char in value) + '"'
     return value
-
-
-def unquote_runtime_value(value: str) -> str:
-    # Read the same Compose-compatible syntax that the writer produces.
-    return dotenv_value(value, 0).replace("$$", "$")
 
 
 def kernel_mock_enabled() -> bool:
@@ -763,7 +800,10 @@ def cmd_check_api_lock(_: argparse.Namespace) -> None:
 
 
 def cmd_up(args: argparse.Namespace) -> None:
-    config = runtime_config(args.port_offset)
+    if args.reuse and args.port_offset is None:
+        config = load_worktree_runtime()
+    else:
+        config = runtime_config(args.port_offset or 0, root=ROOT)
     busy = [port for port in runtime_ports(config) if not port_is_free(port)]
     if busy and not args.reuse:
         raise HarnessError(
@@ -771,13 +811,13 @@ def cmd_up(args: argparse.Namespace) -> None:
             "otherwise choose --port-offset."
         )
     write_runtime(config)
-    run([*compose_command(config), "up", "-d", "--build"])
+    run_development_compose(config, "up", "-d", "--build")
     print(json.dumps(asdict(config), indent=2))
 
 
 def load_runtime(*, initialize: bool = True) -> RuntimeConfig:
     if initialize and not RUNTIME_JSON.exists():
-        config = runtime_config()
+        config = runtime_config(root=ROOT)
         write_runtime(config)
         return config
     try:
@@ -802,12 +842,7 @@ def load_runtime(*, initialize: bool = True) -> RuntimeConfig:
     )
 
 
-def cmd_down(_: argparse.Namespace) -> None:
-    config = load_runtime()
-    run([*compose_command(config), "down"])
-
-
-def test_runtime_config() -> RuntimeConfig:
+def load_worktree_runtime(*, initialize: bool = True) -> RuntimeConfig:
     expected = runtime_config(root=ROOT)
     try:
         config = load_runtime(initialize=False)
@@ -817,12 +852,38 @@ def test_runtime_config() -> RuntimeConfig:
                 f"Missing {RUNTIME_JSON} for an existing worktree. "
                 "See docs/engineering/TESTING.md#recovering-worktree-runtime-metadata."
             ) from None
+        if initialize:
+            write_runtime(expected)
         return expected
-    if (config.worktree_id, config.compose_project) != (expected.worktree_id, expected.compose_project):
+    if (
+        config.worktree_id != expected.worktree_id
+        or config.compose_project != expected.compose_project
+        or config.database_name != expected.database_name
+    ):
         raise HarnessError(
             f"Saved runtime file {RUNTIME_JSON} does not belong to this worktree. "
             "See docs/engineering/TESTING.md#recovering-worktree-runtime-metadata."
         )
+    return config
+
+
+def run_development_compose(config: RuntimeConfig, *arguments: str) -> None:
+    # Recreate legacy files before Docker can read them, including on down/reset.
+    ensure_runtime_metadata(config)
+    environment = {**development_settings(config), **os.environ}
+    if arguments[0] == "down" and kernel_mock_enabled():
+        # Compose validates required variables even when no service will start.
+        environment.update(KERNEL_MOCK_TOKEN="teardown-only", KERNEL_SERVICE_TOKEN="teardown-only")
+    run([*compose_command(config), *arguments], env=environment)
+
+
+def cmd_down(_: argparse.Namespace) -> None:
+    config = load_worktree_runtime()
+    run_development_compose(config, "down")
+
+
+def test_runtime_config() -> RuntimeConfig:
+    config = load_worktree_runtime(initialize=False)
     if not 1 <= config.test_postgres_port <= 65535:
         raise HarnessError(f"Invalid test PostgreSQL port in {RUNTIME_JSON}; expected 1–65535")
     return config
@@ -838,13 +899,13 @@ def cmd_test_db(args: argparse.Namespace) -> None:
 
 
 def cmd_reset(args: argparse.Namespace) -> None:
-    config = load_runtime()
+    config = load_worktree_runtime()
     expected = f"payments-{config.worktree_id}"
     if config.compose_project != expected or not config.database_name.startswith("payments_"):
         raise HarnessError("Refusing reset: runtime state is not harness-scoped")
     if args.confirm != config.worktree_id:
         raise HarnessError(f"Refusing reset: pass --confirm {config.worktree_id}")
-    run([*compose_command(config), "down", "--volumes", "--remove-orphans"])
+    run_development_compose(config, "down", "--volumes", "--remove-orphans")
     print("Current worktree runtime state was removed.")
 
 
@@ -3803,7 +3864,7 @@ def cmd_check(args: argparse.Namespace) -> None:
 
 def host_database_url_from_runtime(env: dict[str, str]) -> str:
     user = urllib.parse.quote(env["POSTGRES_USER"], safe="")
-    password = urllib.parse.quote(env["POSTGRES_PASSWORD"], safe="")
+    password = urllib.parse.quote(env.get("POSTGRES_PASSWORD", LOCAL_DATABASE_PASSWORD), safe="")
     database = urllib.parse.quote(env["POSTGRES_DB"], safe="")
     return f"postgresql+psycopg://{user}:{password}@127.0.0.1:{env['POSTGRES_PORT']}/{database}"
 
@@ -3814,6 +3875,8 @@ def direct_api_environment(*, environ: dict[str, str] | None = None) -> dict[str
     runtime_env = read_runtime_env()
     defaults = {
         **runtime_env,
+        "POSTGRES_PASSWORD": LOCAL_DATABASE_PASSWORD,
+        "MAPPING_OPERATOR_LOCK_FILE": str(HARNESS_DIR / "operator" / "operator.lock"),
         **local_env,
         "DATABASE_URL": host_database_url_from_runtime(runtime_env),
         **base_environment,
@@ -3821,8 +3884,6 @@ def direct_api_environment(*, environ: dict[str, str] | None = None) -> dict[str
     defaults.setdefault("APP_ENV", "development")
     defaults.setdefault("INSTANCE_TENANT_ID", LOCAL_INSTANCE_TENANT_ID)
     defaults.setdefault("INSTANCE_REGION", LOCAL_INSTANCE_REGION)
-    defaults.setdefault("APP_PUBLIC_BASE_URL", "http://localhost:3000")
-    defaults.setdefault("CORS_ALLOW_ORIGINS", defaults.get("APP_PUBLIC_BASE_URL", "http://localhost:3000"))
     defaults.setdefault("SKIP_LEGAL_SEED", "true")
     if defaults.get("MAPPING_OPERATOR_LOCK_FILE") == "/run/payments-portal/operator.lock":
         defaults["MAPPING_OPERATOR_LOCK_FILE"] = str(HARNESS_DIR / "operator" / "operator.lock")
@@ -4106,15 +4167,17 @@ def cmd_lint(args: argparse.Namespace) -> None:
         )
 
 
+def ensure_runtime_metadata(config: RuntimeConfig) -> None:
+    expected = metadata_contents(config)
+    if not RUNTIME_ENV.exists() or RUNTIME_ENV.read_text(encoding="utf-8") != expected:
+        write_protected_runtime_env_file(RUNTIME_ENV, expected)
+
+
 def read_runtime_env() -> dict[str, str]:
-    if not RUNTIME_ENV.exists():
-        write_runtime(runtime_config())
-    values: dict[str, str] = {}
-    for line in RUNTIME_ENV.read_text(encoding="utf-8").splitlines():
-        if line and not line.startswith("#") and "=" in line:
-            key, value = line.split("=", 1)
-            values[key] = unquote_runtime_value(value)
-    return values
+    # Never use old dotenv values as input, even when the source was removed.
+    config = load_worktree_runtime()
+    ensure_runtime_metadata(config)
+    return runtime_metadata(config)
 
 
 def fetch_json(url: str) -> object:
@@ -4157,7 +4220,7 @@ def build_parser() -> argparse.ArgumentParser:
     sub.add_parser("doctor").set_defaults(func=cmd_doctor)
     sub.add_parser("setup").set_defaults(func=cmd_setup)
     up = sub.add_parser("up")
-    up.add_argument("--port-offset", type=int, default=0)
+    up.add_argument("--port-offset", type=int)
     up.add_argument("--reuse", action="store_true")
     up.set_defaults(func=cmd_up)
     sub.add_parser("down").set_defaults(func=cmd_down)

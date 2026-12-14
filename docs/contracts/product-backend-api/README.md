@@ -94,7 +94,7 @@ Empty `[]` disables backend authentication. There are no default permissions.
 
 For managed local startup, set `BACKEND_CONSUMERS` to a single-line JSON array
 in the repository-root `.env`; a process environment value takes precedence.
-`repo:up` forwards it through private `.harness/runtime.env` to the API environment,
+`repo:up` forwards it to the API via the Compose process environment,
 including its embedded worker. Configure `BACKEND_CALLBACKS` separately for web;
 only that public projection reaches the web process. The private registry stays
 out of runtime metadata, web and `NEXT_PUBLIC_*` configuration.

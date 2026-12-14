@@ -153,22 +153,25 @@ the database and verify that it cannot restart against the clean database.
 
 For the repository-managed local harness, read `worktree_id` and `compose_project` from
 `.harness/runtime.json` or from the JSON previously printed by
-`python scripts/repo.py up`. Keep the matching `.harness/runtime.env` and run
+`python scripts/repo.py up`. Keep the matching worktree metadata and run
 from the repository root, without process-level `DATABASE_URL` or `POSTGRES_*`
 overrides from another environment:
 
 ```bash
 python scripts/repo.py reset --confirm <worktree_id>
-docker compose --project-name <compose_project> --env-file .harness/runtime.env \
-  -f docker-compose.yml -f docker-compose.agent.yml \
-  up -d --no-deps --no-build --pull never --wait postgres
+python -c '
+from scripts import repo
+repo.run_development_compose(
+    repo.load_worktree_runtime(), "up", "-d", "--no-deps", "--no-build", "--pull", "never", "--wait", "postgres"
+)
+'
 python scripts/repo.py migrate-api
 ```
 
 `reset` executes the harness-scoped Compose
 `down --volumes --remove-orphans`, deleting the application's local volumes and
 data while retaining the runtime metadata. This is a destructive local reset,
-not a normal upgrade. The explicit Compose command starts only the application
+not a normal upgrade. The harness Compose command starts only the application
 PostgreSQL server; `migrate-api` applies `alembic upgrade head` to that harness
 database. The healthcheck waits for TCP readiness, excluding the socket-only
 temporary server used during cold initialization.

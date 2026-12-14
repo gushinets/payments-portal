@@ -11,7 +11,6 @@ from urllib.parse import quote
 import httpx
 import pytest
 
-from apps.api.tests.support.filesystem import assert_private_path
 from fastapi.testclient import TestClient
 from sqlalchemy.engine import make_url
 
@@ -25,23 +24,65 @@ def test_disposable_databases_use_independent_consistent_credentials(
     monkeypatch.setattr(runtime, "free_port", lambda: 54321)
     pair = runtime.JointRuntime()
     pair.run = tmp_path
-    monkeypatch.setattr(pair, "compose", MagicMock())
+    pair.project = "joint-test"
+    pair.env = {}
+    command = MagicMock()
+    monkeypatch.setattr(pair, "command", command)
     connect = MagicMock()
     monkeypatch.setattr(runtime.psycopg, "connect", connect)
 
     passwords = []
     for owner, prefix in (("portal", "POSTGRES"), ("kernel", "ANYTOOLAI_POSTGRES")):
         url = make_url(pair.database(owner))
-        values = dict(line.split("=", 1) for line in (tmp_path / f"{owner}.env").read_text().splitlines())
+        assert not (tmp_path / f"{owner}.env").exists()
+        values = command.call_args.kwargs["env"]
         password = values[f"{prefix}_PASSWORD"]
         assert password
         assert url.password == password == connect.call_args.kwargs["password"]
         assert url.database == values[f"{prefix}_DB"] == connect.call_args.kwargs["dbname"]
-        assert_private_path(tmp_path / f"{owner}.env")
+        assert len([name for name in values if name.endswith("_PASSWORD")]) == 1
+        pair.compose(owner, "up", "-d", "--force-recreate", "postgres")
+        assert command.call_args.kwargs["env"] == values
+        assert password not in str(command.call_args.args)
         passwords.append(password)
 
     assert passwords[0] != passwords[1]
     pair.stack.close()
+    assert len(command.call_args_list) == 6
+    for call, prefix, password in zip(
+        command.call_args_list[-2:], ("ANYTOOLAI_POSTGRES", "POSTGRES"), reversed(passwords), strict=True
+    ):
+        assert "down" in call.args[0]
+        assert call.kwargs["env"][f"{prefix}_PASSWORD"] == password
+    assert not list(tmp_path.glob("*.env"))
+    assert not pair._database_env
+
+
+def test_failed_database_start_keeps_its_credential_only_until_cleanup(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    pair = runtime.JointRuntime()
+    pair.run = tmp_path
+    pair.env = {}
+    pair.project = "joint-test"
+    command = MagicMock(side_effect=[RuntimeError("simulated startup failure"), None])
+    monkeypatch.setattr(pair, "command", command)
+    with pytest.raises(RuntimeError, match="simulated startup failure"), pair.stack:
+        pair.database("portal")
+    startup, teardown = command.call_args_list
+    assert "down" in teardown.args[0]
+    assert startup.kwargs["env"] == teardown.kwargs["env"]
+    assert not pair._database_env
+    assert not list(tmp_path.glob("*.env"))
+
+
+def test_joint_teardown_releases_partial_setup_state() -> None:
+    pair = runtime.JointRuntime()
+    pair.portal_url = "synthetic-connection"
+    pair.portal_env = {"DATABASE_URL": pair.portal_url}
+    pair.stack.close()
+    assert not pair.portal_env
+    assert not pair.portal_url
 
 
 @pytest.fixture

@@ -6,7 +6,9 @@ import base64
 import hashlib
 import hmac
 import json
+from argparse import Namespace
 from pathlib import Path
+from unittest.mock import Mock, patch
 
 import pytest
 
@@ -17,6 +19,200 @@ from app.integrations.lbx.customer import sign_widget_jwt
 from scripts import repo
 
 from .support.backend_consumers import backend_consumer
+
+
+@pytest.fixture
+def isolated_runtime(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> repo.RuntimeConfig:
+    harness = tmp_path / ".harness"
+    monkeypatch.setattr(repo, "ROOT", tmp_path)
+    monkeypatch.setattr(repo, "HARNESS_DIR", harness)
+    monkeypatch.setattr(repo, "RUNTIME_ENV", harness / "runtime.env")
+    monkeypatch.setattr(repo, "RUNTIME_JSON", harness / "runtime.json")
+    reader = repo.read_dotenv
+    monkeypatch.setattr(repo, "read_dotenv", lambda: reader(tmp_path / ".env"))
+    monkeypatch.setattr(repo, "tool", lambda name: name)
+    monkeypatch.setattr(repo, "port_is_free", lambda port: True)
+    for name in ("SMTP_PASSWORD", "SMTP_HOST", "LBX_SERVER_PASSWORD", "KERNEL_MOCK_TOKEN"):
+        monkeypatch.delenv(name, raising=False)
+    monkeypatch.setenv("APP_ENV", "development")
+    return repo.runtime_config(37, root=tmp_path)
+
+
+@pytest.mark.parametrize("mock_enabled", [False, True])
+@pytest.mark.parametrize("smtp_host", ["", "smtp.invalid"])
+def test_launch_forwards_current_inputs_without_persisting_them(
+    isolated_runtime: repo.RuntimeConfig,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+    mock_enabled: bool,
+    smtp_host: str,
+) -> None:
+    marker = "synthetic-retention-check"
+    smtp = marker + (' #$HOME"' if mock_enabled else "")
+    source = repo.ROOT / ".env"
+    source.write_text(f"SMTP_HOST={smtp_host}\nSMTP_PASSWORD='{smtp}'\n", encoding="utf-8")
+    monkeypatch.setenv("LBX_SERVER_PASSWORD", marker)
+    monkeypatch.setenv("KERNEL_MOCK_ENABLED", str(int(mock_enabled)))
+    if mock_enabled:
+        monkeypatch.setenv("KERNEL_MOCK_TOKEN", marker)
+    command = Mock()
+    monkeypatch.setattr(repo, "run", command)
+    original = Path.write_text
+
+    def guard(path: Path, data: str, *args: object, **kwargs: object) -> int:
+        if marker in data:
+            pytest.fail("private value reached a staged file")
+        return original(path, data, *args, **kwargs)
+
+    monkeypatch.setattr(Path, "write_text", guard)
+    repo.cmd_up(Namespace(port_offset=37, reuse=False))
+    child = command.call_args.kwargs["env"]
+    if child["SMTP_PASSWORD"] != smtp or child["LBX_SERVER_PASSWORD"] != marker:
+        pytest.fail("live credentials were changed")
+    if mock_enabled and child.get("KERNEL_MOCK_TOKEN") != marker:
+        pytest.fail("mock credential did not reach Compose")
+    out = capsys.readouterr()
+    if marker in str(command.call_args.args) + out.out + out.err:
+        pytest.fail("private input escaped to arguments or diagnostics")
+    assert not {"SMTP_PASSWORD", "DATABASE_URL", "POSTGRES_PASSWORD", "BACKEND_CONSUMERS"} & set(
+        repo.read_runtime_env()
+    )
+    source.unlink()
+    monkeypatch.delenv("LBX_SERVER_PASSWORD")
+    monkeypatch.delenv("KERNEL_MOCK_TOKEN", raising=False)
+    if any(marker in value for value in repo.direct_api_environment(environ={}).values()):
+        pytest.fail("removed inputs were recovered")
+
+
+def test_legacy_file_is_not_a_credential_source(isolated_runtime: repo.RuntimeConfig) -> None:
+    repo.write_runtime(isolated_runtime)
+    with repo.RUNTIME_ENV.open("a", encoding="utf-8") as legacy:
+        legacy.write("SMTP_PASSWORD=synthetic-stale\nUNRECOGNIZED=synthetic-stale\n")
+    env = repo.direct_api_environment(environ={})
+    if any("synthetic-stale" in value for value in env.values()):
+        pytest.fail("stale credentials were revived")
+    assert "synthetic-stale" not in repo.RUNTIME_ENV.read_text()
+    assert env["POSTGRES_PORT"] == str(isolated_runtime.postgres_port)
+    assert env["POSTGRES_DB"] == isolated_runtime.database_name
+    assert_private_path(repo.RUNTIME_ENV)
+
+
+def test_direct_launch_keeps_current_public_origin_and_operator_lock(
+    isolated_runtime: repo.RuntimeConfig,
+) -> None:
+    repo.write_runtime(isolated_runtime)
+    origin = "http://localhost:4040"
+    (repo.ROOT / ".env").write_text(f"APP_PUBLIC_BASE_URL={origin}\n", encoding="utf-8")
+    live = repo.direct_api_environment(environ={})
+    assert live["APP_PUBLIC_BASE_URL"] == origin
+    assert origin in live["CORS_ALLOW_ORIGINS"].split(",")
+    assert live["MAPPING_OPERATOR_LOCK_FILE"] == str(repo.HARNESS_DIR / "operator" / "operator.lock")
+
+
+def test_direct_bootstrap_without_dotenv_still_builds_settings(isolated_runtime: repo.RuntimeConfig) -> None:
+    live = repo.direct_api_environment(environ={})
+    with patch.dict(repo.os.environ, live, clear=True):
+        settings = Settings(_env_file=None)
+    assert settings.postgres_db == isolated_runtime.database_name
+    assert settings.postgres_password
+
+
+@pytest.mark.parametrize("foreign", [False, True])
+def test_foreign_or_missing_json_blocks_reuse_and_teardown(
+    isolated_runtime: repo.RuntimeConfig, monkeypatch: pytest.MonkeyPatch, foreign: bool
+) -> None:
+    repo.write_runtime(isolated_runtime)
+    if foreign:
+        repo.RUNTIME_JSON.write_text(json.dumps(repo.asdict(repo.runtime_config(root=repo.ROOT / "peer"))))
+    else:
+        repo.RUNTIME_JSON.unlink()
+    existing = repo.RUNTIME_ENV.read_bytes()
+    command = Mock()
+    monkeypatch.setattr(repo, "run", command)
+    with pytest.raises(repo.HarnessError):
+        repo.cmd_down(Namespace())
+    with pytest.raises(repo.HarnessError):
+        repo.direct_api_environment(environ={})
+    assert repo.RUNTIME_ENV.read_bytes() == existing
+    command.assert_not_called()
+
+
+def test_environment_replace_failure_preserves_original_offset(
+    isolated_runtime: repo.RuntimeConfig, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    repo.write_runtime(isolated_runtime)
+    replace = repo.os.replace
+
+    def fail_env(source: Path, target: Path) -> None:
+        if target == repo.RUNTIME_ENV:
+            raise PermissionError
+        replace(source, target)
+
+    monkeypatch.setattr(repo.os, "replace", fail_env)
+    with pytest.raises(PermissionError):
+        repo.write_runtime(repo.runtime_config(38, root=repo.ROOT))
+    assert repo.load_runtime() == isolated_runtime
+
+
+def test_teardown_handles_removed_mock_credentials(
+    isolated_runtime: repo.RuntimeConfig, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    repo.write_runtime(isolated_runtime)
+    monkeypatch.setenv("KERNEL_MOCK_ENABLED", "1")
+    monkeypatch.delenv("KERNEL_SERVICE_TOKEN", raising=False)
+    command = Mock()
+    monkeypatch.setattr(repo, "run", command)
+    repo.cmd_down(Namespace())
+    args = command.call_args.args[0]
+    assert "down" in args
+    assert any("kernel-mock" in arg for arg in args)
+    assert command.call_args.kwargs["env"].get("KERNEL_MOCK_TOKEN")
+    assert command.call_args.kwargs["env"].get("KERNEL_SERVICE_TOKEN")
+    assert "--volumes" not in args
+
+
+def test_reuse_preserves_ports_and_public_origin_for_playwright(
+    isolated_runtime: repo.RuntimeConfig, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    repo.write_runtime(isolated_runtime)
+    monkeypatch.setattr(repo, "run", Mock())
+    origin = "http://localhost:4173"
+    (repo.ROOT / ".env").write_text(f"APP_PUBLIC_BASE_URL={origin}\n", encoding="utf-8")
+    repo.cmd_up(repo.build_parser().parse_args(["up", "--reuse"]))
+    assert repo.load_runtime() == isolated_runtime
+    assert f"APP_PUBLIC_BASE_URL={origin}" in repo.RUNTIME_ENV.read_text().splitlines()
+    repo.cmd_up(repo.build_parser().parse_args(["up", "--reuse", "--port-offset", "0"]))
+    assert repo.load_runtime() == repo.runtime_config(0, root=repo.ROOT)
+
+
+@pytest.mark.parametrize("reset", [False, True])
+def test_teardown_never_uses_stale_settings(
+    isolated_runtime: repo.RuntimeConfig, monkeypatch: pytest.MonkeyPatch, reset: bool
+) -> None:
+    repo.write_runtime(isolated_runtime)
+    repo.RUNTIME_ENV.write_text("SMTP_PASSWORD=synthetic-stale\n", encoding="utf-8")
+    command = Mock()
+    monkeypatch.setattr(repo, "run", command)
+    if reset:
+        repo.cmd_reset(Namespace(confirm=isolated_runtime.worktree_id))
+    else:
+        repo.cmd_down(Namespace())
+    assert "down" in command.call_args.args[0]
+    assert ("--volumes" in command.call_args.args[0]) is reset
+    assert "synthetic-stale" not in repo.RUNTIME_ENV.read_text()
+    assert repo.load_runtime() == isolated_runtime
+
+
+def test_rewrite_failure_blocks_legacy_reuse(
+    isolated_runtime: repo.RuntimeConfig, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    repo.write_runtime(isolated_runtime)
+    repo.RUNTIME_ENV.write_text("SMTP_PASSWORD=synthetic-stale\n", encoding="utf-8")
+    monkeypatch.setattr(repo.os, "replace", Mock(side_effect=PermissionError))
+    with pytest.raises(PermissionError):
+        repo.direct_api_environment(environ={})
+    assert repo.load_runtime() == isolated_runtime
+    assert not list(repo.HARNESS_DIR.glob("*.tmp"))
 
 
 @pytest.mark.parametrize("override", [None, "https://override.invalid/tools", ""])
@@ -37,7 +233,7 @@ def test_real_dotenv_forwards_kernel_web_build_origin(
         monkeypatch.setenv("NEXT_PUBLIC_KERNEL_WEB_BASE_URL", override)
 
     repo.write_runtime(repo.runtime_config(root=tmp_path))
-    assert repo.read_runtime_env().get("NEXT_PUBLIC_KERNEL_WEB_BASE_URL") == (
+    assert repo.development_settings(repo.load_runtime()).get("NEXT_PUBLIC_KERNEL_WEB_BASE_URL") == (
         "https://kernel.invalid/tools" if override is None else override
     )
 
@@ -75,7 +271,7 @@ def test_real_dotenv_forwards_backend_consumers_privately(
         monkeypatch.setenv("BACKEND_CONSUMERS", registry)
 
     repo.write_runtime(repo.runtime_config(root=tmp_path))
-    forwarded = repo.read_runtime_env()
+    forwarded = repo.development_settings(repo.load_runtime())
     assert json.loads(forwarded.get("BACKEND_CONSUMERS", "[]")) == [consumer]
     for name, value in forwarded.items():
         monkeypatch.setenv(name, value)
@@ -86,7 +282,7 @@ def test_real_dotenv_forwards_backend_consumers_privately(
     assert configured.backend_to_portal_current_secret.get_secret_value() == incoming
     assert configured.portal_to_backend_current_secret.get_secret_value() == outgoing
     assert_private_path(repo.RUNTIME_ENV)
-    public_values = [repo.RUNTIME_JSON.read_text(), capsys.readouterr().out]
+    public_values = [repo.RUNTIME_JSON.read_text(), repo.RUNTIME_ENV.read_text(), capsys.readouterr().out]
     public_values.extend(value for name, value in forwarded.items() if name.startswith("NEXT_PUBLIC_"))
     for public in public_values:
         assert incoming not in public and outgoing not in public
@@ -177,7 +373,7 @@ def test_real_dotenv_preserves_lbx_credentials_through_settings_and_widget_signa
         monkeypatch.setenv("LBX_SERVER_PASSWORD", password)
         monkeypatch.setenv("LBX_WIDGET_SIGNING_SECRET", signing)
     repo.write_runtime(repo.runtime_config(root=tmp_path))
-    forwarded = repo.read_runtime_env()
+    forwarded = repo.development_settings(repo.load_runtime())
     assert forwarded["LBX_SERVER_PASSWORD"] == password
     assert forwarded["LBX_WIDGET_SIGNING_SECRET"] == signing
     for name, value in forwarded.items():
@@ -196,7 +392,7 @@ def test_real_dotenv_preserves_lbx_credentials_through_settings_and_widget_signa
     )
     assert hmac.compare_digest(signature, expected)
     assert_private_path(repo.RUNTIME_ENV)
-    for public in (repo.RUNTIME_JSON.read_text(), capsys.readouterr().out):
+    for public in (repo.RUNTIME_JSON.read_text(), repo.RUNTIME_ENV.read_text(), capsys.readouterr().out):
         assert password not in public and signing not in public and credential not in public
 
 
@@ -270,7 +466,7 @@ def test_local_runtime_forwards_catalog_deadlines_with_environment_precedence(
     )
 
     repo.write_runtime(repo.runtime_config(root=tmp_path))
-    forwarded = repo.read_runtime_env()
+    forwarded = repo.development_settings(repo.load_runtime())
     assert forwarded["CATALOG_SOURCE_TIMEOUT_SECONDS"] == "1.2"
     assert forwarded["CATALOG_TOTAL_TIMEOUT_SECONDS"] == "0.8"
     assert "CATALOG_SOURCE_TIMEOUT_SECONDS" not in repo.RUNTIME_JSON.read_text(encoding="utf-8")
