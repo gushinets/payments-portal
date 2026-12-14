@@ -1,11 +1,18 @@
 "use client";
 
 import { useTranslations } from "next-intl";
+import type { Ref } from "react";
+import type { PaidAccessAllowanceResponse } from "@/generated/api-contracts/types.gen";
 import { PaidReadStatus } from "./use-paid-read";
 import type { usePaidAccess } from "./use-paid-access";
 import { kernelLaunchUrl } from "@/shared/config/kernel-web";
+import { FirstPackageStatus } from "./use-first-package-wait";
 
-export function PaidProductAccess({ productId, paid }: { productId: string; paid: ReturnType<typeof usePaidAccess> }) {
+export function PaidProductAccess({ productId, paid, summarized = false }: {
+  productId: string;
+  paid: ReturnType<typeof usePaidAccess>;
+  summarized?: boolean;
+}) {
   const t = useTranslations("Account.products.paid");
   const { state } = paid;
   const data = state.status === PaidReadStatus.Ready ? state.data : null;
@@ -17,7 +24,7 @@ export function PaidProductAccess({ productId, paid }: { productId: string; paid
   const allowances = data?.allowances.filter((item) => item.product_id === productId) ?? [];
   const launchUrl = granted ? kernelLaunchUrl(productId) : null;
   return <div className="paid-product-access">
-    <p className={status === "loading" ? "card-copy" : undefined} role="status">{t(status)}</p>
+    {!summarized && <p className={status === "loading" ? "card-copy" : undefined} role="status">{t(status)}</p>}
     {granted && <>
       {allowances.map((item) => <div key={item.allowance_id}>
         <p>{t("quantity", { quantity: item.quantity, unit: item.unit })}</p>
@@ -31,5 +38,22 @@ export function PaidProductAccess({ productId, paid }: { productId: string; paid
         <p className="card-copy">{t(productId === "prompt_optimizer" ? "promptOptimizerLaunchHint" : "launchUnavailable")}</p>
       )}
     </>}
+  </div>;
+}
+
+export function FirstPackageSummary({ ref, status, productId, allowances }: {
+  ref: Ref<HTMLDivElement>;
+  status?: FirstPackageStatus;
+  productId?: string;
+  allowances: PaidAccessAllowanceResponse[];
+}) {
+  const t = useTranslations("Account.products.paid");
+  return <div ref={ref} className="billing-package-summary" role="status" aria-atomic="true">
+    {status && <div className="billing-package-content">
+      {status === FirstPackageStatus.Confirmed ? <>
+        <p><strong>{productId}</strong> · {t("confirmed")}</p>
+        {allowances.map((item) => <p key={item.allowance_id}>{t("quantity", { quantity: item.quantity, unit: item.unit })}</p>)}
+      </> : <p>{t(status === FirstPackageStatus.Waiting ? "checkingPackage" : "unconfirmed")}</p>}
+    </div>}
   </div>;
 }

@@ -855,6 +855,7 @@ export type PaidAccessProductResponse = {
      * Product Id
      */
     product_id: string;
+    purchase_progress?: PurchaseProgress | null;
     status: ProductPaidStatus;
 };
 
@@ -1042,6 +1043,22 @@ export type PurchaseIntentResponse = {
  * PurchaseIntentState
  */
 export type PurchaseIntentState = 'created' | 'preparing' | 'awaiting_external_result' | 'linked' | 'resolved_no_external_effect' | 'resolved_external_terminal' | 'failed_before_external_effect' | 'manual_review';
+
+/**
+ * PurchaseProgress
+ */
+export type PurchaseProgress = {
+    /**
+     * Purchase Intent Id
+     */
+    purchase_intent_id: string;
+    status: PurchaseProgressStatus;
+};
+
+/**
+ * PurchaseProgressStatus
+ */
+export type PurchaseProgressStatus = 'waiting_for_first_package' | 'confirmed_package';
 
 /**
  * PurchaseReviewRequest
@@ -1562,6 +1579,10 @@ export type WidgetPaymentTarget = {
      * Agreement Reference
      */
     agreement_reference: string;
+    /**
+     * First Activation Pending
+     */
+    first_activation_pending?: boolean | null;
     /**
      * Purchase Intent Id
      */

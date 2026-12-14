@@ -176,6 +176,7 @@
         "loading": "Bezahlten Zugriff prüfen…",
         "confirmed": "Bezahlter Zugriff bestätigt",
         "checking": "Aktivierung wird geprüft",
+        "checkingPackage": "Wir prüfen die Aktivierung Ihres Pakets",
         "unconfirmed": "Aktivierung noch nicht bestätigt",
         "no_paid_access": "Kein bezahlter Zugriff auf dieses Produkt",
         "unavailable": "Der bezahlte Zugriff konnte nicht bestätigt werden. Erneut versuchen.",

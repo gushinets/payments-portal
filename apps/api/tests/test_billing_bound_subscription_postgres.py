@@ -157,6 +157,13 @@ async def cabinet_status(client: httpx.AsyncClient) -> tuple[str | None, int]:
     return product["activation_check"], body["access_revision"]
 
 
+async def assert_package_progress(client: httpx.AsyncClient, purchase_id: UUID, status: str) -> None:
+    response = await client.get("/api/paid-access")
+    assert response.status_code == 200
+    (product,) = response.json()["products"]
+    assert product["purchase_progress"] == {"purchase_intent_id": str(purchase_id), "status": status}
+
+
 def observation_count(factory: sessionmaker[Session], schema: str) -> int:
     with factory() as db:
         return db.scalar(
@@ -288,6 +295,37 @@ async def activation_polling(
         await worker.aclose()
 
 
+@pytest.mark.parametrize("scenario", [True, False], indirect=True, ids=["metered", "legacy"])
+async def test_any951_widget_pending_before_enqueue(
+    scenario: tuple[PurchaseTransport, SourceResources, Purchase],
+    widget_app: FastAPI,
+    cabinet: httpx.AsyncClient,
+    postgres_session_factory: sessionmaker[Session],
+) -> None:
+    _, _, purchase = scenario
+    metered = purchase.accepted.technical_terms is not None
+
+    async def before_enqueue() -> None:
+        with postgres_session_factory() as db:
+            assert (
+                db.scalar(
+                    select(BillingWorkItem).where(BillingWorkItem.work_kind == BillingWorkKind.WIDGET_ACTIVATION_CHECK)
+                )
+                is None
+            )
+        response = await cabinet.get("/api/paid-access")
+        assert response.status_code == 200
+        (product,) = response.json()["products"]
+        assert product.get("purchase_progress") == (
+            {"purchase_intent_id": str(purchase.id), "status": "waiting_for_first_package"} if metered else None
+        )
+
+    response = await payment_with_response_hook(widget_app, purchase.id, before_enqueue)
+    assert response.status_code == 200
+    assert response.json()["payment_target"].get("first_activation_pending") is (True if metered else None)
+    assert WidgetActivationWindow.from_work(activation_job(postgres_session_factory)).purchase_id == purchase.id
+
+
 @pytest.mark.parametrize("scenario", [True], indirect=True)
 @pytest.mark.parametrize("activation_polling", [{"prepared_at": PERIOD_TEST_PREPARED_AT}], indirect=True)
 @pytest.mark.parametrize("period_proven", [True, False], ids=["proven-period", "missing-period"])
@@ -343,6 +381,7 @@ async def test_any897_activation_handoff_advances_real_reconciliation_and_first_
         assert read.evidence_document["calendar_complete"] is period_proven
         assert db.scalar(select(PaidAccessState)) is None  # Inventory must select the first primary.
     assert await cabinet_status(cabinet) == ("checking", 0)
+    await assert_package_progress(cabinet, polling.window.purchase_id, "waiting_for_first_package")
 
     assert await polling.tick(handoff_at + 2, WorkLane.URGENT)
     with factory() as db:
@@ -356,6 +395,9 @@ async def test_any897_activation_handoff_advances_real_reconciliation_and_first_
             (allowance,) = allowances
             assert allowance.subscription_id == waiting[0] and allowance.quantity == 100
     assert await cabinet_status(cabinet) == (None, 1)
+    await assert_package_progress(
+        cabinet, polling.window.purchase_id, "confirmed_package" if period_proven else "waiting_for_first_package"
+    )
 
 
 @pytest.mark.parametrize("scenario", [True], indirect=True)
@@ -3152,6 +3194,7 @@ async def test_any897_background_check_runs_after_widget_response_and_rechecks_p
         assert state.effective_state_document["grants"][0]["product_id"] == purchase.accepted.selection.product_id
 
 
+@pytest.mark.parametrize("scenario", [False, True], indirect=True, ids=["legacy", "metered"])
 @pytest.mark.parametrize(
     "mode",
     ["account", "inactive", "active", "financial_block", "current_primary", "previous_primary", "operator_primary"],
@@ -3226,6 +3269,8 @@ async def test_any897_only_waiting_first_activation_is_scheduled(
         else await payment(portal, purchase.id)
     )
     assert response.status_code == 200
+    target = response.json()["payment_target"]
+    assert target is None if mode == "account" else "first_activation_pending" not in target
     assert scheduled == (
         [widget_activation.enqueue_widget_activation]
         if mode in {"current_primary", "previous_primary", "operator_primary"}

@@ -1,6 +1,6 @@
 "use client";
 
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useEffectEvent, useRef, useState } from "react";
 import { ApiError, apiErrorCode } from "@/shared/api/transport";
 import { subscribeToSessionChanges, useSessionOperation } from "@/shared/session/use-session-operation";
 import { billingSessionRefusal, newRequestId, safeRequestId, type OnBillingSessionRefused } from "./errors";
@@ -16,10 +16,15 @@ export enum PaidReadStatus {
 
 type PaidReadState<T> =
   | { status: PaidReadStatus.Loading }
-  | { status: PaidReadStatus.Ready; data: T; expiresAt: number | null }
-  | { status: PaidReadStatus.Unavailable; requestId: string; deadlinePending: boolean };
+  | { status: PaidReadStatus.Ready; data: T; expiresAt: number | null; startedAt: number }
+  | { status: PaidReadStatus.Unavailable; requestId: string; deadlinePending: boolean; sessionLost?: true };
 
-type PaidReadRefreshOptions = { afterCurrent?: boolean; background?: boolean };
+type PaidReadRefreshOptions = { afterCurrent?: boolean; background?: boolean; coalesce?: boolean; afterAbsence?: boolean };
+type PaidReadVisibility = {
+  preserveReady: boolean;
+  onReturn: () => PaidReadRefreshOptions;
+  onHidden: () => void;
+};
 
 export function usePaidRead<T>(
   enabled: boolean,
@@ -27,27 +32,38 @@ export function usePaidRead<T>(
   onSessionRefused: OnBillingSessionRefused,
   expiry: (data: T, started: number) => number | null = noExpiry,
   onReady?: (data: T) => void,
+  fastUntil?: number,
+  visibility?: PaidReadVisibility,
 ) {
   const [state, setState] = useState<PaidReadState<T>>({ status: PaidReadStatus.Loading });
   const { begin, cancel } = useSessionOperation();
   const stopped = useRef(false);
   const busy = useRef(false);
+  const coalescing = useRef(false);
   const refreshPending = useRef<PaidReadRefreshOptions | null>(null);
   const boundToken = useRef<string | null | undefined>(undefined);
+  const preserveHiddenResult = useRef(false);
+  const preserveReady = visibility?.preserveReady === true;
+  useEffect(() => { preserveHiddenResult.current = preserveReady; }, [preserveReady]);
+
   const refresh = useCallback(async function refreshPaidRead(options: PaidReadRefreshOptions = {}): Promise<void> {
     if (!enabled || stopped.current || !isVisible()) return;
     if (busy.current) {
-      if (options.afterCurrent && !refreshPending.current?.background) refreshPending.current = options;
+      const redundant = options.coalesce && coalescing.current && !options.afterAbsence;
+      if (options.afterCurrent && !redundant && !refreshPending.current?.background) {
+        refreshPending.current = options;
+      }
       return;
     }
     busy.current = true;
+    coalescing.current = options.coalesce ?? false;
     const operation = begin();
     if (boundToken.current === undefined) boundToken.current = operation.token;
     if (boundToken.current !== operation.token) {
       stopped.current = true;
       cancel();
       busy.current = false;
-      setState({ status: PaidReadStatus.Unavailable, requestId: "", deadlinePending: false });
+      setState({ status: PaidReadStatus.Unavailable, requestId: "", deadlinePending: false, sessionLost: true });
       return;
     }
     const requestId = newRequestId();
@@ -62,10 +78,10 @@ export function usePaidRead<T>(
       // Server duration measured from request start expires conservatively;
       // the browser never extends a paid deadline using its wall clock.
       const expiresAt = expiry(data, started);
-      if (!isVisible()) setState({ status: PaidReadStatus.Loading });
+      if (!isVisible() && !preserveHiddenResult.current) setState({ status: PaidReadStatus.Loading });
       else if (expiresAt === null || expiresAt > performance.now()) {
         onReady?.(data);
-        setState({ status: PaidReadStatus.Ready, data, expiresAt });
+        setState({ status: PaidReadStatus.Ready, data, expiresAt, startedAt: started });
       } else setState({ status: PaidReadStatus.Unavailable, requestId, deadlinePending: true });
     } catch (error) {
       if (!operation.isCurrent()) return;
@@ -92,7 +108,7 @@ export function usePaidRead<T>(
         refreshPending.current = null;
         if (!operation.isCurrent()) {
           stopped.current = true;
-          setState({ status: PaidReadStatus.Unavailable, requestId: "", deadlinePending: false });
+          setState({ status: PaidReadStatus.Unavailable, requestId: "", deadlinePending: false, sessionLost: true });
         } else if (pending) {
           void refreshPaidRead(pending);
         }
@@ -100,27 +116,33 @@ export function usePaidRead<T>(
     }
   }, [begin, cancel, enabled, expiry, onReady, onSessionRefused, read]);
 
+  const regularRefresh = useEffectEvent(() => {
+    if (fastUntil === undefined || Date.now() >= fastUntil) void refresh();
+  });
+  const onVisibility = useEffectEvent(() => {
+    if (isVisible()) void refresh(visibility?.onReturn() ?? { afterCurrent: true });
+    else {
+      refreshPending.current = null;
+      coalescing.current = false;
+      visibility?.onHidden();
+      if (!visibility?.preserveReady) setState({ status: PaidReadStatus.Loading });
+    }
+  });
   useEffect(() => {
     if (!enabled) return;
     stopped.current = false;
     queueMicrotask(() => void refresh());
-    const interval = setInterval(() => void refresh(), paidReadRefreshMs);
-    const onVisibility = () => {
-      if (isVisible()) void refresh({ afterCurrent: true });
-      else {
-        refreshPending.current = null;
-        setState({ status: PaidReadStatus.Loading });
-      }
-    };
+    const interval = setInterval(() => regularRefresh(), paidReadRefreshMs);
     const unsubscribe = subscribeToSessionChanges(() => {
       stopped.current = true;
       cancel();
       clearInterval(interval);
       busy.current = false;
       refreshPending.current = null;
-      setState({ status: PaidReadStatus.Unavailable, requestId: "", deadlinePending: false });
+      setState({ status: PaidReadStatus.Unavailable, requestId: "", deadlinePending: false, sessionLost: true });
     });
-    document.addEventListener("visibilitychange", onVisibility);
+    const handleVisibility = () => onVisibility();
+    document.addEventListener("visibilitychange", handleVisibility);
     return () => {
       stopped.current = true;
       cancel();
@@ -128,9 +150,17 @@ export function usePaidRead<T>(
       busy.current = false;
       refreshPending.current = null;
       unsubscribe();
-      document.removeEventListener("visibilitychange", onVisibility);
+      document.removeEventListener("visibilitychange", handleVisibility);
     };
   }, [cancel, enabled, refresh]);
+
+  useEffect(() => {
+    if (!enabled || fastUntil === undefined) return;
+    const interval = window.setInterval(() => {
+      if (Date.now() < fastUntil) void refresh({ background: true });
+    }, 2_000);
+    return () => window.clearInterval(interval);
+  }, [enabled, fastUntil, refresh]);
 
   useEffect(() => {
     if (state.status !== PaidReadStatus.Ready || state.expiresAt === null) return;

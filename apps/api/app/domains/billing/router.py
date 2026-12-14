@@ -32,6 +32,7 @@ class WidgetPaymentTarget(BaseModel):
     purchase_intent_id: UUID
     agreement_reference: str
     seller_reference: str
+    first_activation_pending: bool | None = Field(default=None, exclude_if=lambda value: value is None)
 
 
 class WidgetBootstrapResponse(BaseModel):
@@ -104,6 +105,7 @@ async def widget_bootstrap(
             purchase_intent_id=result.purchase_id,
             agreement_reference=result.agreement_reference,
             seller_reference=result.seller_reference,
+            first_activation_pending=True if result.first_activation_pending else None,
         )
         if result.purchase_id is not None
         else None,

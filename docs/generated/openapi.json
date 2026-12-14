@@ -1453,6 +1453,16 @@
             "title": "Product Id",
             "type": "string"
           },
+          "purchase_progress": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/PurchaseProgress"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
           "status": {
             "$ref": "#/components/schemas/ProductPaidStatus"
           }
@@ -1813,6 +1823,32 @@
           "manual_review"
         ],
         "title": "PurchaseIntentState",
+        "type": "string"
+      },
+      "PurchaseProgress": {
+        "properties": {
+          "purchase_intent_id": {
+            "format": "uuid",
+            "title": "Purchase Intent Id",
+            "type": "string"
+          },
+          "status": {
+            "$ref": "#/components/schemas/PurchaseProgressStatus"
+          }
+        },
+        "required": [
+          "purchase_intent_id",
+          "status"
+        ],
+        "title": "PurchaseProgress",
+        "type": "object"
+      },
+      "PurchaseProgressStatus": {
+        "enum": [
+          "waiting_for_first_package",
+          "confirmed_package"
+        ],
+        "title": "PurchaseProgressStatus",
         "type": "string"
       },
       "PurchaseReviewRequest": {
@@ -2645,6 +2681,17 @@
           "agreement_reference": {
             "title": "Agreement Reference",
             "type": "string"
+          },
+          "first_activation_pending": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "First Activation Pending"
           },
           "purchase_intent_id": {
             "format": "uuid",
