@@ -3930,10 +3930,8 @@ def direct_api_environment(*, environ: dict[str, str] | None = None) -> dict[str
         **base_environment,
     }
     if base_environment.get("DATABASE_URL", "").strip():
-        # Settings still requires this field. Never copy a password out of the
-        # explicit URL or attempt to authenticate a custom role with defaults.
         if not defaults.get("POSTGRES_PASSWORD", "").strip():
-            defaults["POSTGRES_PASSWORD"] = "unused"
+            defaults.pop("POSTGRES_PASSWORD", None)
     else:
         login = development_database_login(base_environment)
         defaults.update(login)

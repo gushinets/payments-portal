@@ -191,8 +191,11 @@ def test_explicit_url_without_separate_login(
     monkeypatch.setattr(repo, "run", command)
     action(Namespace())
     child = command.call_args.kwargs["env"]
+    assert "POSTGRES_PASSWORD" not in child
     with patch.dict(repo.os.environ, child, clear=True):
-        assert Settings(_env_file=None).database_url == explicit
+        settings = Settings(_env_file=None)
+    assert settings.database_url == explicit
+    assert settings.postgres_password is None
     assert "synthetic_explicit" not in repo.RUNTIME_ENV.read_text()
     monkeypatch.delenv("DATABASE_URL")
     with pytest.raises(repo.HarnessError, match="POSTGRES_PASSWORD"):

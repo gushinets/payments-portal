@@ -41,6 +41,10 @@ API and migration commands with a complete URL on fresh and saved worktrees.
 Verify the real Settings model, Compose rendering and Playwright's selected
 database. Keep the existing reset guard and explicit Playwright URL override.
 
+Four follow-up checks reproduced a redundant password field for explicit
+development URLs. Remove the placeholder at the Settings boundary. Preserve
+password validation for production, test and derived development connections.
+
 ## Follow-up after merge
 
 Confirm CodeQL alert #7 against the updated default branch. Review any
