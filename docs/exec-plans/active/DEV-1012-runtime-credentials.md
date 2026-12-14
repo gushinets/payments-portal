@@ -54,6 +54,12 @@ launch inputs still block startup, ownership and reset confirmation still
 apply, and protected replacement removes stale private entries. A fifth
 regression covers shell overrides of the protected origin during teardown.
 
+## Diagnostics during launch configuration errors
+
+On `6548d97a`, all three observe commands failed before reaching their
+collector after clearing the public origin. Test saved non-default ports
+with stub collectors, unchanged metadata and rejection of foreign worktrees.
+
 ## Follow-up after merge
 
 Confirm CodeQL alert #7 against the updated default branch. Review any

@@ -4249,20 +4249,20 @@ def fetch_json(url: str) -> object:
 
 
 def cmd_observe(args: argparse.Namespace) -> None:
-    env = read_runtime_env()
+    config = load_worktree_runtime(initialize=False)
     if args.signal == "logs":
         query = args.query or f'{{service_name="payment-portal-api"}} |= `{args.request_id}`'
-        base = f"http://localhost:{env['LOKI_PORT']}/loki/api/v1/query_range"
+        base = f"http://localhost:{config.loki_port}/loki/api/v1/query_range"
         url = base + "?" + urllib.parse.urlencode({"query": query, "limit": 100})
     elif args.signal == "metrics":
         if not args.query:
             raise HarnessError("Metrics require --query <PromQL>")
-        base = f"http://localhost:{env['PROMETHEUS_PORT']}/api/v1/query"
+        base = f"http://localhost:{config.prometheus_port}/api/v1/query"
         url = base + "?" + urllib.parse.urlencode({"query": args.query})
     else:
         if not args.trace_id:
             raise HarnessError("Traces require --trace-id")
-        url = f"http://localhost:{env['TEMPO_PORT']}/api/traces/{args.trace_id}"
+        url = f"http://localhost:{config.tempo_port}/api/traces/{args.trace_id}"
     print(json.dumps(fetch_json(url), ensure_ascii=True, indent=2))
 
 

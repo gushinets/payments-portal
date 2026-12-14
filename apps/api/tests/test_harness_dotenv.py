@@ -370,6 +370,36 @@ def test_teardown_cannot_override_worktree_origin_from_shell(
     assert "CORS_ALLOW_ORIGINS" not in environment
 
 
+@pytest.mark.parametrize("signal", ["logs", "metrics", "traces"])
+def test_observe_uses_saved_ports_with_invalid_launch_origin(
+    isolated_runtime: repo.RuntimeConfig, monkeypatch: pytest.MonkeyPatch, signal: str
+) -> None:
+    repo.write_runtime(isolated_runtime)
+    (repo.ROOT / ".env").write_text("APP_PUBLIC_BASE_URL=\n", encoding="utf-8")
+    original = repo.RUNTIME_ENV.read_bytes()
+    fetch = Mock(return_value={})
+    monkeypatch.setattr(repo, "fetch_json", fetch)
+    args = Namespace(signal=signal, query="synthetic", trace_id="synthetic")
+    repo.cmd_observe(args)
+    fetch.assert_called_once()
+    target = urlsplit(fetch.call_args.args[0])
+    assert target.hostname == "localhost"
+    assert (
+        target.port
+        == {
+            "logs": isolated_runtime.loki_port,
+            "metrics": isolated_runtime.prometheus_port,
+            "traces": isolated_runtime.tempo_port,
+        }[signal]
+    )
+    assert repo.RUNTIME_ENV.read_bytes() == original
+
+    repo.RUNTIME_JSON.write_text(json.dumps(repo.asdict(repo.runtime_config(root=repo.ROOT / "peer"))))
+    with pytest.raises(repo.HarnessError, match="does not belong"):
+        repo.cmd_observe(args)
+    fetch.assert_called_once()
+
+
 def test_rewrite_failure_blocks_legacy_reuse(
     isolated_runtime: repo.RuntimeConfig, monkeypatch: pytest.MonkeyPatch
 ) -> None:
