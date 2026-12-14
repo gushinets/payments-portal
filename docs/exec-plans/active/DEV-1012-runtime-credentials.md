@@ -66,6 +66,13 @@ Three tests failed on `2355a2e0` with a valid shell origin and empty dotenv
 value. Check Compose, direct API and migrations in both precedence directions.
 Reject invalid overrides before replacing metadata and keep teardown local.
 
+## Browser origin matching
+
+Three Starlette preflight regressions failed on `d78c6e07`. Preserve the
+configured public URL but omit the root path in the derived CORS list.
+Check that the effective shell origin passes and the replaced dotenv
+origin stays disallowed across Compose, direct API and migration commands.
+
 ## Follow-up after merge
 
 Confirm CodeQL alert #7 against the updated default branch. Review any

@@ -532,9 +532,11 @@ def development_origins(
         valid = False
     if not valid:
         raise HarnessError("APP_PUBLIC_BASE_URL must be a public HTTP(S) origin")
+    # Browser Origin headers never include the root path.
+    public_origin = origin._replace(path="", query="", fragment="").geturl()
     cors_allow_origins = caddy_origin
-    if app_public_base_url != caddy_origin:
-        cors_allow_origins = f"{caddy_origin},{app_public_base_url}"
+    if public_origin != caddy_origin:
+        cors_allow_origins = f"{caddy_origin},{public_origin}"
     return {
         "APP_PUBLIC_BASE_URL": app_public_base_url,
         "CORS_ALLOW_ORIGINS": cors_allow_origins,
@@ -3165,7 +3167,7 @@ def cmd_harness_smoke(_: argparse.Namespace) -> None:
     assert env["NEXT_PUBLIC_API_BASE_URL"] == caddy_origin
     cors_origins = set(env["CORS_ALLOW_ORIGINS"].split(","))
     assert caddy_origin in cors_origins
-    assert env["APP_PUBLIC_BASE_URL"] in cors_origins
+    assert env["APP_PUBLIC_BASE_URL"].removesuffix("/") in cors_origins
     if not re.fullmatch(r"payments-[0-9a-f]{8}", config.compose_project):
         raise HarnessError("Invalid deterministic Compose project name")
     alternative = None

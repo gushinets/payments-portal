@@ -430,6 +430,32 @@ def test_effective_public_origin(
     assert repo.RUNTIME_ENV.read_bytes() == saved
 
 
+@pytest.mark.parametrize("action", [repo.cmd_up, repo.cmd_dev_api, repo.cmd_migrate_api])
+def test_shell_public_origin_preflight(
+    isolated_runtime: repo.RuntimeConfig, monkeypatch: pytest.MonkeyPatch, action: Callable[[Namespace], None]
+) -> None:
+    from starlette.applications import Starlette
+    from starlette.datastructures import Headers
+    from starlette.middleware.cors import CORSMiddleware
+
+    repo.write_runtime(isolated_runtime)
+    (repo.ROOT / ".env").write_text("APP_PUBLIC_BASE_URL=https://previous.example\n", encoding="utf-8")
+    origin = "https://portal.example.com"
+    monkeypatch.setenv("APP_PUBLIC_BASE_URL", origin + "/")
+    monkeypatch.delenv("CORS_ALLOW_ORIGINS", raising=False)
+    command = Mock()
+    monkeypatch.setattr(repo, "run", command)
+    action(Namespace(reuse=False, port_offset=37))
+    child = command.call_args.kwargs["env"]
+    assert child["APP_PUBLIC_BASE_URL"] == origin + "/"
+    allowed = child["CORS_ALLOW_ORIGINS"].split(",")
+    cors = CORSMiddleware(Starlette(), allow_origins=allowed)
+    for candidate, status in [(origin, 200), ("https://previous.example", 400)]:
+        headers = Headers({"origin": candidate, "access-control-request-method": "GET"})
+        assert cors.preflight_response(headers).status_code == status
+    assert allowed == [f"http://localhost:{repo.runtime_caddy_port(isolated_runtime)}", origin]
+
+
 def test_rewrite_failure_blocks_legacy_reuse(
     isolated_runtime: repo.RuntimeConfig, monkeypatch: pytest.MonkeyPatch
 ) -> None:
