@@ -1,6 +1,6 @@
 """Shared authoritative reconciliation: short claim/apply, no provider I/O."""
 
-from datetime import datetime, timedelta
+from datetime import timedelta
 from uuid import UUID, uuid4
 
 from app.core.settings import Settings
@@ -31,6 +31,7 @@ from app.domains.catalog.publication import SessionFactory
 from app.domains.identity.services.auth import as_utc
 from app.domains.purchases import service
 from app.infrastructure.queries import billing_reconciliation as queries, purchases
+from app.infrastructure.queries.billing_reconciliation import read_source_time as read_source_time
 from app.infrastructure.queries.billing_customers import customer_operation, open_customer_reviews
 from app.domains.billing.work import (
     RECONCILIATION,
@@ -57,12 +58,6 @@ from app.models import (
 
 SOURCE_TRUST = timedelta(hours=6)
 APPLY_SAFETY_SECONDS = 30
-
-
-def read_source_time(factory: SessionFactory) -> datetime:
-    """Bracket source I/O with database time; close the session before HTTP."""
-    with factory() as db:
-        return as_utc(queries.database_now(db))
 
 
 def claim_reconciliation(
@@ -270,10 +265,7 @@ def apply_reconciliation(
                     generation=subscription_claim.generation, number=queue_row.attempt_count
                 )
                 payload = ReconciliationQueuePayload.from_job(queue_row)
-                wakeup = payload.wakeup_for_generation(queue_row.enqueue_generation)
-                # Capture the link before scheduling consumes the Widget wakeup.
-                if wakeup and (wakeup.generation == attempt.generation or wakeup.running_attempt == attempt):
-                    reconciliation_window = wakeup.window
+                reconciliation_window = payload.window_for_attempt(queue_row.enqueue_generation, attempt)
             elif queue_row.coalescing_key != f"{purchase.account_id}:{purchase.customer_id}":
                 raise BillingRefused("billing_work_stale", 409)
             else:
@@ -446,6 +438,12 @@ def apply_reconciliation(
         )
         current.reconciliation_lease_owner = None
         current.reconciliation_lease_expires_at = None
+        reviewed = bool(conflict or known_review or customer_conflict)
+        first_primary_proof = (
+            clock_skew_seconds is not None
+            and scope.primary_subscription_id is None
+            and paid_decision(proof, review=reviewed) == PaidDecision.GRANT
+        )
         schedule_reconciliation(
             db,
             current,
@@ -453,6 +451,11 @@ def apply_reconciliation(
             complete=proof.complete and not conflict and not known_review and not customer_conflict,
             attempt_started_at=proof.read_started_at,
             inventory_claim=work_claim if inventory_attempt is not None else None,
+            first_primary_proof=first_primary_proof
+            and (inventory_attempt is not None or work_claim is None or subscription_claim is not None),
+            can_retry_activation=not reviewed
+            and scope.primary_subscription_id is None
+            and current.lifecycle_status != Lifecycle.ENDED,
         )
         if resolved_case is not None:
             from app.domains.billing.operator_review import audit_resolution
@@ -476,11 +479,7 @@ def apply_reconciliation(
                 },
             )
         commit_paid_state(db, user, observation, now, metering_policy=metering_policy)
-        if (
-            clock_skew_seconds is not None
-            and scope.primary_subscription_id is None
-            and paid_decision(proof, review=bool(conflict or known_review or customer_conflict)) == PaidDecision.GRANT
-        ):
+        if first_primary_proof:
             if work_claim is None or subscription_claim is not None:
                 from app.domains.billing.background_recovery import hint_inventory
 
@@ -493,6 +492,7 @@ def apply_reconciliation(
                     inventory=inventory_attempt,
                     reconciliation_window=reconciliation_window,
                     reconciliation_attempt=attempt,
+                    subscription_fence=subject.fence,
                 )
         db.flush()
         committed = service._snapshot(db, row)

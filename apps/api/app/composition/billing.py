@@ -34,6 +34,7 @@ from app.domains.catalog.publication import SessionFactory
 from app.domains.purchases.widget_activation import WidgetActivationOpening
 from app.infrastructure.preflight import PreflightBudget, PreflightCleanupPending, PreflightDeadlineExceeded
 from app.integrations.lbx._transport import customer_diagnostics
+from app.integrations.lbx.activation_events import decode_activation_event as decode_activation_event
 from app.integrations.lbx.client import LbxServerClient
 from app.integrations.lbx.customer import NewCustomer, sign_widget_jwt
 from app.integrations.lbx.errors import (

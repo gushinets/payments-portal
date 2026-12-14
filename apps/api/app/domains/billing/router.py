@@ -3,16 +3,22 @@
 from __future__ import annotations
 
 from functools import partial
+from hashlib import sha256
+from secrets import compare_digest
 from typing import Annotated, Literal
 from uuid import UUID
 
 from fastapi import APIRouter, BackgroundTasks, Depends, Header, HTTPException, Request, Response
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict, Field, ValidationError
+from starlette.concurrency import run_in_threadpool
+from starlette.datastructures import QueryParams
+from starlette.types import ASGIApp, Receive, Scope, Send
 
-from app.composition.billing import bootstrap_account
+from app.composition.billing import bootstrap_account, decode_activation_event
 from app.core.errors import AppError
 from app.core.observability import request_id_context
 from app.core.settings import settings
+from app.domains.billing import activation_webhook
 from app.domains.billing.contracts import BillingAccountFailure, BillingRefused
 from app.domains.catalog.publication import SessionFactory
 from app.domains.purchases.widget_activation import WidgetActivationWriter, enqueue_widget_activation
@@ -21,6 +27,69 @@ from app.http.dependencies import get_session_factory
 from app.infrastructure.sentry import FailureCategory, Operation, report_exception
 
 router = APIRouter(prefix="/api/billing", tags=["billing"])
+WEBHOOK_ROUTE = "/lbx/webhook"
+WEBHOOK_PATH = router.prefix + WEBHOOK_ROUTE
+WEBHOOK_MAX_BYTES = 64 * 1024
+
+
+class LbxWebhookCredentialMiddleware:
+    """Consume the query credential at ingress so routing/errors never handle it."""
+
+    def __init__(self, app: ASGIApp) -> None:
+        self.app = app
+
+    async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
+        if scope["type"] == "http" and scope["path"].rstrip("/") == WEBHOOK_PATH:
+            query = scope["query_string"]
+            scope["query_string"] = b""
+            secret = settings.lbx_webhook_secret.get_secret_value().encode()
+            if scope["path"] != WEBHOOK_PATH or not settings.lbx_webhook_configured:
+                await Response(status_code=404, headers={"Cache-Control": "no-store"})(scope, receive, send)
+                return
+            tokens = QueryParams(query).getlist("api_key") if len(query) <= 4096 else []
+            if len(tokens) != 1 or not compare_digest(tokens[0].encode(), secret):
+                await Response(status_code=401, headers={"Cache-Control": "no-store"})(scope, receive, send)
+                return
+            scope.setdefault("state", {})["lbx_webhook_authenticated"] = True
+        await self.app(scope, receive, send)
+
+
+@router.post(
+    WEBHOOK_ROUTE,
+    status_code=204,
+    response_class=Response,
+    responses={
+        400: {"description": "Malformed event"},
+        401: {"description": "Missing or invalid webhook credential"},
+        404: {"description": "Webhook ingress disabled"},
+        413: {"description": "Event body exceeds the size limit"},
+        503: {"description": "Billing ingress temporarily unavailable"},
+    },
+)
+async def receive_activation_webhook(
+    request: Request, factory: Annotated[SessionFactory, Depends(get_session_factory)]
+) -> Response:
+    headers = {"Cache-Control": "no-store"}
+    if not getattr(request.state, "lbx_webhook_authenticated", False):
+        return Response(status_code=404, headers=headers)
+    body = bytearray()
+    async for chunk in request.stream():
+        if len(body) + len(chunk) > WEBHOOK_MAX_BYTES:
+            return Response(status_code=413, headers=headers)
+        body.extend(chunk)
+    try:
+        pair = decode_activation_event(body)
+    except ValidationError:
+        return Response(status_code=400, headers=headers)
+    if pair is None:
+        return Response(status_code=204, headers=headers)
+    try:
+        await run_in_threadpool(
+            activation_webhook.receive, factory, settings, pair, sha256(body).hexdigest(), request_id_context.get()
+        )
+    except BillingRefused:
+        return Response(status_code=503, headers=headers)
+    return Response(status_code=204, headers=headers)
 
 
 class WidgetBootstrapRequest(BaseModel):
