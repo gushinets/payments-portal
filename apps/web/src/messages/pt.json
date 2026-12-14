@@ -172,6 +172,7 @@
         "loading": "Verificando o acesso pago…",
         "confirmed": "Acesso pago confirmado",
         "checking": "Verificando a ativação",
+        "checkingPackage": "Estamos verificando a ativação do seu pacote",
         "unconfirmed": "A ativação ainda não foi confirmada",
         "no_paid_access": "Sem acesso pago a este produto",
         "unavailable": "Não foi possível confirmar o acesso pago. Tente novamente.",

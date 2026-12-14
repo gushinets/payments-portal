@@ -108,5 +108,14 @@ export function useAccountPurchases(enabled: boolean, onSessionRefused: OnBillin
     if (!readFollows(listed.completeRead, status.read)) return { ...status, checking: true };
   }
 
-  return { items, cursor, status: state.status, requestId: state.status === "error" ? state.requestId : "", load, applyStatus, findPurchase };
+  function paymentSelectionLost(purchaseId: string, productId: string, openedAt: number): boolean {
+    if (observed.get(purchaseId)?.scope_held === false) return true;
+    const current = findPurchase(purchaseId);
+    if (current && !current.checking && current.state !== "linked") return true;
+    if (listed.completeRead && listed.completeRead.startedAt > openedAt && !current) return true;
+    return listed.entries.some(({ purchase, read }) => read.startedAt > openedAt
+      && purchase.product_id === productId && purchase.purchase_intent_id !== purchaseId);
+  }
+
+  return { items, cursor, status: state.status, requestId: state.status === "error" ? state.requestId : "", load, applyStatus, findPurchase, paymentSelectionLost };
 }
