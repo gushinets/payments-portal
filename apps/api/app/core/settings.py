@@ -120,6 +120,8 @@ class Settings(BaseSettings):
     lbx_server_username: SecretStr = SecretStr("")
     lbx_server_password: SecretStr = SecretStr("")
     lbx_widget_signing_secret: SecretStr = SecretStr("")
+    lbx_webhook_enabled: bool = False
+    lbx_webhook_secret: SecretStr = SecretStr("")
     lbx_seller_organization_id: str = ""
     lbx_customer_payment_delay_days: int | None = Field(default=None, ge=0)
     lbx_currency_id: str = "1"
@@ -361,6 +363,14 @@ class Settings(BaseSettings):
             except ValueError:
                 return "lbx_base_url_requires_public_https"
         return None
+
+    @property
+    def lbx_webhook_configured(self) -> bool:
+        return (
+            self.lbx_webhook_enabled
+            and bool(self.lbx_webhook_secret.get_secret_value())
+            and self.lbx_configuration_error is None
+        )
 
     @property
     def lbx_widget_configuration_error(self) -> str | None:

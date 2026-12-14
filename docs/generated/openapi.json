@@ -3198,6 +3198,35 @@
         ]
       }
     },
+    "/api/billing/lbx/webhook": {
+      "post": {
+        "operationId": "receive_activation_webhook_api_billing_lbx_webhook_post",
+        "responses": {
+          "204": {
+            "description": "Successful Response"
+          },
+          "400": {
+            "description": "Malformed event"
+          },
+          "401": {
+            "description": "Missing or invalid webhook credential"
+          },
+          "404": {
+            "description": "Webhook ingress disabled"
+          },
+          "413": {
+            "description": "Event body exceeds the size limit"
+          },
+          "503": {
+            "description": "Billing ingress temporarily unavailable"
+          }
+        },
+        "summary": "Receive Activation Webhook",
+        "tags": [
+          "billing"
+        ]
+      }
+    },
     "/api/billing/widget-bootstrap": {
       "post": {
         "operationId": "widget_bootstrap_api_billing_widget_bootstrap_post",

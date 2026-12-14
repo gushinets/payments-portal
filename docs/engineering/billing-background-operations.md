@@ -571,11 +571,7 @@ concurrent changes require a fresh attempt.
 
 ## Polling-only operation
 
-This MVP build has no webhook receiver. `POST /api/billing/lbx/webhook` is
-unavailable/404, has no handler, and cannot enqueue work or mutate billing facts.
-There is no receiver enablement or authentication configuration in Settings,
-env examples, Compose or harness propagation. An old deployment variable cannot
-activate an endpoint in this build. Do not configure an LBX delivery URL for it.
+`POST /api/billing/lbx/webhook` returns 404 by default.
 
 Keep `BILLING_WORKER_ENABLED=true` with the configured contour-local LBX
 connection. Durable enrollment/repair, source reads, uncertain-create recovery,
@@ -587,13 +583,33 @@ Incomplete/conflicting customer inventory has urgent priority and a due time
 within five minutes. A clean pass returns to normal priority/six-hour inventory
 only when no newer generation is pending.
 
-The `external_billing_webhook_deliveries` table and its existing schema are
-retained as history. This build neither receives new rows nor processes or
-marks retained inbox rows. Historical pending/processed/ignored values remain
-unchanged by polling. Do not drop/truncate history or manually clear it as a
-worker recovery action. Source reconciliation and paid-access authority remain
-independent of receipt state. Any future receiver requires a separate scoped
-implementation and real provider authentication/delivery evidence.
+## LBX first-activation webhook
+
+Enable only for the approved isolated Step 4 verification or after its
+sign-off and separate operator approval. Set `LBX_WEBHOOK_ENABLED=true` and
+provide a dedicated `LBX_WEBHOOK_SECRET` via the deployment secret mechanism.
+Configure the account's `create_subscription` rule to deliver over HTTPS with
+the same opaque token. The Step 2 evidence established the `api_key` query
+transport and numeric agreement/subscription pair. Keep query strings out of
+proxy, application, tracing, error reporting and QA capture.
+
+HTTP 204 acknowledges a committed decision, including an exact repeat or an
+ineligible pair. Authentication failures return 401. Treat a failed
+acknowledgement as uncertain and retry the original payload. The versioned
+receipt stores the scoped pair, fingerprint, local subscription reference and
+decision. Historical receipts stay inert in the same table.
+
+Correlate the safe `lbx_activation_webhook` log's request, receipt and local
+subscription IDs with the existing subscription reconciliation work key and
+Widget job. The `activation_wakeup` queue metadata records the most recent
+signal time, receipt reference and Widget window when present, plus any saved
+ordinary due time and priority. Worker attempts and authoritative observations
+record the application reads. Keep independent QA observer requests in a
+separate client log.
+
+To roll back, turn off the LBX delivery rule, set `LBX_WEBHOOK_ENABLED=false`,
+and revoke the dedicated token. Committed hints finish through the ordinary
+worker. Keep polling enabled and retain both receipt formats for diagnosis.
 
 ## Startup, inspection and shutdown
 

@@ -64,10 +64,11 @@ These are cross-cutting constraints. Purchase preparation, embedded polling,
 GET-only recovery, audited operations and local paid derivation are implemented;
 Kernel invalidation delivery has focused local PostgreSQL and paired HTTP/browser
 evidence from ANY-766 Step 16; the broader matrix and live acceptance remain deferred.
-The MVP has no webhook receiver or
-receipt processor. Retained inbox rows remain history. Durable queue generations,
-claims and bounded retries preserve polling progress independently of callbacks.
-See [polling-only operation](engineering/billing-background-operations.md#polling-only-operation).
+The opt-in LBX receiver and Widget join first-activation work by the same
+subscription key. The receiver acknowledges committed receipts and queue
+decisions together. Retained inbox rows remain history. Durable queue generations,
+claims and bounded retries preserve scheduled recovery if delivery is missed.
+See [billing operations](engineering/billing-background-operations.md#lbx-first-activation-webhook).
 
 ## Transaction, idempotency, and retry contract
 
@@ -82,7 +83,8 @@ Current transaction boundaries are documented in
 [ARCHITECTURE.md](../ARCHITECTURE.md#current-transaction-map): identity/legal,
 product-link publication, accepted purchases, fenced financial preparation,
 worker reconciliation, audited operator resolution and paid-state/deadline
-commits have current writers; webhook inbox rows are retained history.
+commits have current writers. The opt-in LBX receiver writes versioned receipts
+and enqueues through the existing subscription work key.
 The customer paid GET is local and read-only after identity bookkeeping; the
 internal snapshot GET performs no bookkeeping or writes. An overdue boundary
 refuses until the ordinary worker commits its reduction. Invalidation HTTP runs

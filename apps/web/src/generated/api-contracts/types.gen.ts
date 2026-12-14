@@ -1858,6 +1858,45 @@ export type CreateBackendCodeApiBackendSessionCodesPostResponses = {
 
 export type CreateBackendCodeApiBackendSessionCodesPostResponse = CreateBackendCodeApiBackendSessionCodesPostResponses[keyof CreateBackendCodeApiBackendSessionCodesPostResponses];
 
+export type ReceiveActivationWebhookApiBillingLbxWebhookPostData = {
+    body?: never;
+    path?: never;
+    query?: never;
+    url: '/api/billing/lbx/webhook';
+};
+
+export type ReceiveActivationWebhookApiBillingLbxWebhookPostErrors = {
+    /**
+     * Malformed event
+     */
+    400: unknown;
+    /**
+     * Missing or invalid webhook credential
+     */
+    401: unknown;
+    /**
+     * Webhook ingress disabled
+     */
+    404: unknown;
+    /**
+     * Event body exceeds the size limit
+     */
+    413: unknown;
+    /**
+     * Billing ingress temporarily unavailable
+     */
+    503: unknown;
+};
+
+export type ReceiveActivationWebhookApiBillingLbxWebhookPostResponses = {
+    /**
+     * Successful Response
+     */
+    204: void;
+};
+
+export type ReceiveActivationWebhookApiBillingLbxWebhookPostResponse = ReceiveActivationWebhookApiBillingLbxWebhookPostResponses[keyof ReceiveActivationWebhookApiBillingLbxWebhookPostResponses];
+
 export type WidgetBootstrapApiBillingWidgetBootstrapPostData = {
     body: WidgetBootstrapRequest;
     headers?: {
