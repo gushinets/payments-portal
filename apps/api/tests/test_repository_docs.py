@@ -1241,7 +1241,7 @@ def test_direct_api_environment_uses_host_database_url_from_runtime(
         "POSTGRES_PORT": "32053",
     }
     monkeypatch.setattr(repo, "read_dotenv", dict)
-    monkeypatch.setattr(repo, "read_runtime_env", lambda: runtime_env)
+    monkeypatch.setattr(repo, "read_runtime_env", lambda **_: runtime_env)
 
     environment = direct_api_environment(environ={})
 
@@ -1267,7 +1267,7 @@ def test_direct_api_environment_preserves_process_overrides(
         "POSTGRES_PORT": "32053",
     }
     monkeypatch.setattr(repo, "read_dotenv", lambda: {"LOG_LEVEL": "DEBUG", "DATABASE_URL": "sqlite:///dotenv.db"})
-    monkeypatch.setattr(repo, "read_runtime_env", lambda: runtime_env)
+    monkeypatch.setattr(repo, "read_runtime_env", lambda **_: runtime_env)
 
     environment = direct_api_environment(
         environ={
@@ -1297,7 +1297,7 @@ def test_direct_api_environment_keeps_host_database_url_over_local_dotenv(
         "read_dotenv",
         lambda: {"DATABASE_URL": "postgresql+psycopg://anytoolai:anytoolai@postgres:5432/anytoolai"},
     )
-    monkeypatch.setattr(repo, "read_runtime_env", lambda: runtime_env)
+    monkeypatch.setattr(repo, "read_runtime_env", lambda **_: runtime_env)
 
     environment = direct_api_environment(environ={})
 

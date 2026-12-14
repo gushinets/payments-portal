@@ -60,6 +60,12 @@ On `6548d97a`, all three observe commands failed before reaching their
 collector after clearing the public origin. Test saved non-default ports
 with stub collectors, unchanged metadata and rejection of foreign worktrees.
 
+## Effective public origin
+
+Three tests failed on `2355a2e0` with a valid shell origin and empty dotenv
+value. Check Compose, direct API and migrations in both precedence directions.
+Reject invalid overrides before replacing metadata and keep teardown local.
+
 ## Follow-up after merge
 
 Confirm CodeQL alert #7 against the updated default branch. Review any

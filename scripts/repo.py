@@ -483,7 +483,9 @@ def development_database_login(
     return {"POSTGRES_USER": user, "POSTGRES_PASSWORD": password}
 
 
-def runtime_metadata(config: RuntimeConfig, *, use_launch_origin: bool = True) -> dict[str, str]:
+def runtime_metadata(
+    config: RuntimeConfig, *, use_launch_origin: bool = True, environ: Mapping[str, str] | None = None,
+) -> dict[str, str]:
     """Only worktree coordinates and public origins may enter the generated file."""
     caddy_origin = f"http://localhost:{runtime_caddy_port(config)}"
     return {
@@ -501,7 +503,7 @@ def runtime_metadata(config: RuntimeConfig, *, use_launch_origin: bool = True) -
         "CADDY_PORT": str(runtime_caddy_port(config)),
         "KERNEL_MOCK_PORT": str(config.kernel_mock_port),
         "NEXT_PUBLIC_API_BASE_URL": caddy_origin,
-        **development_origins(caddy_origin, read_dotenv() if use_launch_origin else {}),
+        **development_origins(caddy_origin, read_dotenv() if use_launch_origin else {}, environ if use_launch_origin else {}),
         "GRAFANA_PORT": str(config.grafana_port),
         "LOKI_PORT": str(config.loki_port),
         "PROMETHEUS_PORT": str(config.prometheus_port),
@@ -513,8 +515,11 @@ def runtime_metadata(config: RuntimeConfig, *, use_launch_origin: bool = True) -
     }
 
 
-def development_origins(caddy_origin: str, local_env: dict[str, str]) -> dict[str, str]:
-    app_public_base_url = local_env.get("APP_PUBLIC_BASE_URL", caddy_origin)
+def development_origins(
+    caddy_origin: str, local_env: dict[str, str], environ: Mapping[str, str] | None = None,
+) -> dict[str, str]:
+    process = os.environ if environ is None else environ
+    app_public_base_url = process.get("APP_PUBLIC_BASE_URL", local_env.get("APP_PUBLIC_BASE_URL", caddy_origin))
     try:
         origin = urllib.parse.urlsplit(app_public_base_url)
         valid = (
@@ -3928,7 +3933,7 @@ def host_database_url_from_runtime(env: dict[str, str]) -> str:
 def direct_api_environment(*, environ: dict[str, str] | None = None) -> dict[str, str]:
     base_environment = dict(os.environ if environ is None else environ)
     local_env = read_dotenv()
-    runtime_env = read_runtime_env()
+    runtime_env = read_runtime_env(environ=base_environment)
     defaults = {
         **runtime_env,
         "MAPPING_OPERATOR_LOCK_FILE": str(HARNESS_DIR / "operator" / "operator.lock"),
@@ -4230,17 +4235,19 @@ def cmd_lint(args: argparse.Namespace) -> None:
         )
 
 
-def ensure_runtime_metadata(config: RuntimeConfig, *, use_launch_origin: bool = True) -> dict[str, str]:
-    metadata = runtime_metadata(config, use_launch_origin=use_launch_origin)
+def ensure_runtime_metadata(
+    config: RuntimeConfig, *, use_launch_origin: bool = True, environ: Mapping[str, str] | None = None,
+) -> dict[str, str]:
+    metadata = runtime_metadata(config, use_launch_origin=use_launch_origin, environ=environ)
     expected = metadata_contents(metadata)
     if not RUNTIME_ENV.exists() or RUNTIME_ENV.read_text(encoding="utf-8") != expected:
         write_protected_runtime_env_file(RUNTIME_ENV, expected)
     return metadata
 
 
-def read_runtime_env() -> dict[str, str]:
+def read_runtime_env(*, environ: Mapping[str, str] | None = None) -> dict[str, str]:
     # Never use old dotenv values as input, even when the source was removed.
-    return ensure_runtime_metadata(load_worktree_runtime())
+    return ensure_runtime_metadata(load_worktree_runtime(), environ=environ)
 
 
 def fetch_json(url: str) -> object:

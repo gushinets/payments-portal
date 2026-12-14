@@ -37,6 +37,7 @@ def isolated_runtime(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> repo.Ru
     for name in ("SMTP_PASSWORD", "SMTP_HOST", "LBX_SERVER_PASSWORD", "KERNEL_MOCK_TOKEN"):
         monkeypatch.delenv(name, raising=False)
     monkeypatch.setenv("APP_ENV", "development")
+    monkeypatch.delenv("APP_PUBLIC_BASE_URL", raising=False)
     return repo.runtime_config(37, root=tmp_path)
 
 
@@ -398,6 +399,35 @@ def test_observe_uses_saved_ports_with_invalid_launch_origin(
     with pytest.raises(repo.HarnessError, match="does not belong"):
         repo.cmd_observe(args)
     fetch.assert_called_once()
+
+
+@pytest.mark.parametrize("action", [repo.cmd_up, repo.cmd_dev_api, repo.cmd_migrate_api])
+def test_effective_public_origin(
+    isolated_runtime: repo.RuntimeConfig, monkeypatch: pytest.MonkeyPatch, action: Callable[[Namespace], None]
+) -> None:
+    source = repo.ROOT / ".env"
+    source.write_text("APP_PUBLIC_BASE_URL=\n", encoding="utf-8")
+    origin = "https://portal.example.com"
+    monkeypatch.setenv("APP_PUBLIC_BASE_URL", origin)
+    monkeypatch.setenv("CORS_ALLOW_ORIGINS", origin)
+    command = Mock()
+    monkeypatch.setattr(repo, "run", command)
+    args = Namespace(reuse=False, port_offset=37)
+    action(args)
+    child = command.call_args.kwargs["env"]
+    assert child["APP_PUBLIC_BASE_URL"] == child["CORS_ALLOW_ORIGINS"] == origin
+    if action is not repo.cmd_up:
+        with patch.dict(repo.os.environ, child, clear=True):
+            assert Settings(_env_file=None).app_public_base_url == origin
+    saved = repo.RUNTIME_ENV.read_bytes()
+    assert f"APP_PUBLIC_BASE_URL={origin}" in saved.decode().splitlines()
+
+    source.write_text(f"APP_PUBLIC_BASE_URL={origin}\n", encoding="utf-8")
+    monkeypatch.setenv("APP_PUBLIC_BASE_URL", "https://invalid.example/private-path")
+    with pytest.raises(repo.HarnessError, match="APP_PUBLIC_BASE_URL"):
+        action(args)
+    command.assert_called_once()
+    assert repo.RUNTIME_ENV.read_bytes() == saved
 
 
 def test_rewrite_failure_blocks_legacy_reuse(
