@@ -600,6 +600,70 @@ def test_compose_creates_web_after_down(
     assert repo.RUNTIME_ENV.read_bytes() == created
 
 
+@pytest.mark.parametrize("arguments", [("create", "web"), ("up", "caddy"), ("up", "--no-recreate", "web")])
+@pytest.mark.parametrize("problem", ["missing_login", "multiline_setting"])
+def test_rejected_launch_preserves_web_origin(
+    isolated_runtime: repo.RuntimeConfig, monkeypatch: pytest.MonkeyPatch, arguments: tuple[str, ...], problem: str
+) -> None:
+    source = repo.ROOT / ".env"
+    source.write_text("APP_PUBLIC_BASE_URL=https://active.example\n", encoding="utf-8")
+    repo.write_runtime(isolated_runtime)
+    original = repo.RUNTIME_ENV.read_bytes()
+    source.write_text("APP_PUBLIC_BASE_URL=https://next.example\n", encoding="utf-8")
+    if problem == "missing_login":
+        monkeypatch.setenv("POSTGRES_USER", "custom_role")
+        monkeypatch.delenv("POSTGRES_PASSWORD", raising=False)
+    else:
+        monkeypatch.setenv("MAPPING_OPERATOR_LOCK_FILE", "invalid\npath")
+
+    with patch.object(repo, "_web_container_exists", return_value=False) as exists:
+        with pytest.raises(repo.HarnessError):
+            repo.development_compose_invocation(isolated_runtime, *arguments)
+    assert repo.RUNTIME_ENV.read_bytes() == original
+    exists.assert_not_called()
+
+
+@pytest.mark.parametrize(
+    "arguments,existing,updates",
+    [
+        (("create", "--no-recreate=true", "web"), True, False),
+        (("up", "--no-recreate=1", "caddy"), True, False),
+        (("create", "--no-recreate=True", "web"), False, True),
+        (("create", "--no-recreate=false", "web"), None, True),
+        (("up", "--no-recreate", "--no-recreate=false", "web"), None, True),
+        (("up", "--no-deps=true", "caddy"), None, False),
+        (("up", "--no-deps=0", "caddy"), None, True),
+        (("up", "--no-deps", "--no-deps=false", "caddy"), None, True),
+        (("up", "--dry-run=true", "web"), None, False),
+        (("up", "--dry-run=t", "--no-recreate", "web"), None, False),
+        (("up", "--dry-run", "--dry-run=false", "web"), None, True),
+        (("up", "--help=true", "web"), None, False),
+    ],
+)
+def test_compose_boolean_options(
+    isolated_runtime: repo.RuntimeConfig,
+    monkeypatch: pytest.MonkeyPatch,
+    arguments: tuple[str, ...],
+    existing: bool | None,
+    updates: bool,
+) -> None:
+    repo.write_runtime(isolated_runtime)
+    original = repo.RUNTIME_ENV.read_bytes()
+    monkeypatch.setenv("APP_PUBLIC_BASE_URL", "https://next.example")
+    with patch.object(repo, "_web_container_exists", return_value=existing) as exists:
+        command, child = repo.development_compose_invocation(isolated_runtime, *arguments)
+    assert command[-len(arguments) :] == list(arguments)
+    assert child["APP_PUBLIC_BASE_URL"] == "https://next.example"
+    if updates:
+        assert "APP_PUBLIC_BASE_URL=https://next.example" in repo.RUNTIME_ENV.read_text().splitlines()
+    else:
+        assert repo.RUNTIME_ENV.read_bytes() == original
+    if existing is None:
+        exists.assert_not_called()
+    else:
+        exists.assert_called_once_with(isolated_runtime)
+
+
 @pytest.mark.parametrize("command", ["up", "create"])
 @pytest.mark.parametrize("service", ["web", "caddy"])
 def test_no_recreate_preserves_existing_web(
