@@ -103,6 +103,16 @@ public URL, missing custom role password and no mock credentials, `ps`, `logs`,
 `exec` and `restart` reached an intentionally unavailable local Docker pipe.
 This checks interpolation and dispatch without operating on running services.
 
+## Web creation before start
+
+All eight new `test_compose_creates_web_after_down` cases failed on
+`470b52d7` with the previous harness. Check creation via `up`, `create`
+and the Caddy dependency, including a later `start`. The saved public URL
+and CORS list must agree with the creation environment. With `--no-recreate`,
+distinguish a missing service from an existing or stopped service. Verify
+the Docker lookup filters using synthetic output and preserve metadata on
+lookup failure. No daemon access is required by these unit tests.
+
 ## Follow-up after merge
 
 Confirm CodeQL alert #7 against the updated default branch. Review any

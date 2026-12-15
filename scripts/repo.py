@@ -971,10 +971,27 @@ def development_compose_environment(config: RuntimeConfig, *, command: str) -> d
     return environment
 
 
-def _launches_web(arguments: tuple[str, ...]) -> bool:
-    if arguments[:1] != ("up",) or {"--no-recreate", "--no-start", "--dry-run", "--help", "-h"}.intersection(arguments):
+def _web_container_exists(config: RuntimeConfig) -> bool:
+    """Include stopped Compose services, excluding one-off runs and other worktrees."""
+    try:
+        result = subprocess.run(
+            [
+                tool("docker"), "container", "ls", "--all", "--quiet",
+                "--filter", f"label=com.docker.compose.project={config.compose_project}",
+                "--filter", "label=com.docker.compose.service=web",
+                "--filter", "label=com.docker.compose.oneoff=False",
+            ],
+            check=True, capture_output=True, timeout=15,
+        )
+    except (OSError, subprocess.SubprocessError):
+        raise HarnessError("Cannot check for an existing web container before --no-recreate") from None
+    return bool(result.stdout.strip())
+
+
+def _creates_web(config: RuntimeConfig, arguments: tuple[str, ...]) -> bool:
+    if not arguments or arguments[0] not in {"up", "create"} or {"--dry-run", "--help", "-h"}.intersection(arguments):
         return False
-    # A bare up targets the entire stack. Option values are not service names.
+    # Without service names both commands target the stack. Option values are not services.
     options = iter(arguments[1:])
     services = set()
     for item in options:
@@ -983,7 +1000,10 @@ def _launches_web(arguments: tuple[str, ...]) -> bool:
         elif not item.startswith("-"):
             services.add(item)
     # docker-compose.agent.yml adds web as a dependency of caddy.
-    return not services or "web" in services or ("caddy" in services and "--no-deps" not in arguments)
+    targets_web = not services or "web" in services or ("caddy" in services and "--no-deps" not in arguments)
+    # --no-start defers starting a newly configured container. --no-recreate
+    # keeps the old configuration only if the service container already exists.
+    return targets_web and ("--no-recreate" not in arguments or not _web_container_exists(config))
 
 
 def development_compose_invocation(
@@ -992,7 +1012,7 @@ def development_compose_invocation(
     command = arguments[0] if arguments else ""
     if command == "down":
         ensure_runtime_metadata(config, use_launch_origin=False)
-    elif command in _EXISTING_CONTAINER_COMMANDS or (RUNTIME_ENV.exists() and not _launches_web(arguments)):
+    elif command in _EXISTING_CONTAINER_COMMANDS or (RUNTIME_ENV.exists() and not _creates_web(config, arguments)):
         _sync_saved_web_metadata(config)
     else:
         ensure_runtime_metadata(config)

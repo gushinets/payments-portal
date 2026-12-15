@@ -40,6 +40,14 @@ saved web origin used by Playwright. Recreate web to change its launch URL.
 `dc up -d caddy` includes web as a dependency and refreshes its saved URL.
 `dc up -d --no-deps caddy` leaves web and its saved URL unchanged.
 
+`dc create web` and `dc up --no-start web` save the public URL at creation
+time. A later `dc start web` uses that configuration. With `--no-recreate`,
+the helper checks for an existing web service container in this worktree,
+including stopped containers. It preserves the saved URL if one exists and
+uses the configured URL when creating a new container after `repo:down`.
+If Docker cannot answer that check, the command stops before changing the
+saved URL.
+
 Use `dc ps`, `dc logs web` or `dc exec -T web …` to inspect existing
 containers even if the public URL is invalid or the local database password
 is no longer available. These commands can interpolate the Compose model

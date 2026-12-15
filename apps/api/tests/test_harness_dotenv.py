@@ -530,8 +530,8 @@ def test_reject_invalid_or_comma_separated_browser_host(invalid: str) -> None:
         ("exec", "-T", "web", "true"),
         ("restart", "web"),
         ("up", "-d", "--no-deps", "--force-recreate", "api"),
-        ("up", "-d", "--no-recreate", "web"),
-        ("up", "--no-start", "web"),
+        ("create", "api"),
+        ("create", "--no-recreate", "api"),
         ("up", "--attach", "web", "api"),
     ],
 )
@@ -580,7 +580,12 @@ def test_compose_creates_web_after_down(isolated_runtime: repo.RuntimeConfig, ar
     repo.write_runtime(isolated_runtime)
     repo.development_compose_invocation(isolated_runtime, "down")
     before = repo.RUNTIME_ENV.read_bytes()
-    _, child = repo.development_compose_invocation(isolated_runtime, *arguments)
+    with patch.object(repo, "_web_container_exists", return_value=False) as exists:
+        _, child = repo.development_compose_invocation(isolated_runtime, *arguments)
+    if "--no-recreate" in arguments:
+        exists.assert_called_once_with(isolated_runtime)
+    else:
+        exists.assert_not_called()
     assert child["APP_PUBLIC_BASE_URL"] == origin
     created = repo.RUNTIME_ENV.read_bytes()
     assert created != before
@@ -590,6 +595,42 @@ def test_compose_creates_web_after_down(isolated_runtime: repo.RuntimeConfig, ar
     assert repo.RUNTIME_ENV.read_bytes() == created
 
 
+@pytest.mark.parametrize("command", ["up", "create"])
+@pytest.mark.parametrize("service", ["web", "caddy"])
+def test_no_recreate_preserves_existing_web(
+    isolated_runtime: repo.RuntimeConfig, monkeypatch: pytest.MonkeyPatch, command: str, service: str
+) -> None:
+    repo.write_runtime(isolated_runtime)
+    original = repo.RUNTIME_ENV.read_bytes()
+    monkeypatch.setenv("APP_PUBLIC_BASE_URL", "https://temporary.example")
+    with patch.object(repo, "_web_container_exists", return_value=True) as exists:
+        _, child = repo.development_compose_invocation(isolated_runtime, command, "--no-recreate", service)
+    exists.assert_called_once_with(isolated_runtime)
+    assert child["APP_PUBLIC_BASE_URL"] == "https://temporary.example"
+    assert repo.RUNTIME_ENV.read_bytes() == original
+
+
+@pytest.mark.parametrize("output", [b"", b"synthetic-container\n"])
+def test_web_container_lookup(isolated_runtime: repo.RuntimeConfig, output: bytes) -> None:
+    with patch.object(repo.subprocess, "run", return_value=Mock(stdout=output)) as lookup:
+        assert repo._web_container_exists(isolated_runtime) is bool(output)
+    command = lookup.call_args.args[0]
+    assert command[:5] == ["docker", "container", "ls", "--all", "--quiet"]
+    assert f"label=com.docker.compose.project={isolated_runtime.compose_project}" in command
+    assert "label=com.docker.compose.service=web" in command
+    assert "label=com.docker.compose.oneoff=False" in command
+    assert lookup.call_args.kwargs["check"] and lookup.call_args.kwargs["capture_output"]
+
+
+def test_failed_lookup_preserves_metadata(isolated_runtime: repo.RuntimeConfig) -> None:
+    repo.write_runtime(isolated_runtime)
+    original = repo.RUNTIME_ENV.read_bytes()
+    with patch.object(repo.subprocess, "run", side_effect=OSError):
+        with pytest.raises(repo.HarnessError, match="existing web container"):
+            repo.development_compose_invocation(isolated_runtime, "up", "--no-recreate", "web")
+    assert repo.RUNTIME_ENV.read_bytes() == original
+
+
 @pytest.mark.parametrize(
     "options,launches_web",
     [
@@ -597,8 +638,7 @@ def test_compose_creates_web_after_down(isolated_runtime: repo.RuntimeConfig, ar
         (("--force-recreate", "api", "caddy"), True),
         (("--no-deps", "caddy"), False),
         (("--no-deps", "caddy", "web"), True),
-        (("--no-recreate", "caddy"), False),
-        (("--no-start", "caddy"), False),
+        (("--no-start", "caddy"), True),
     ],
 )
 def test_caddy_web_dependency(
