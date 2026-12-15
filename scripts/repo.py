@@ -515,6 +515,23 @@ def runtime_metadata(
     }
 
 
+def browser_origin(origin: urllib.parse.SplitResult) -> str:
+    """Serialize a validated HTTP(S) origin for comparison with browser Origin headers."""
+    host = origin.hostname
+    if not host:
+        raise HarnessError("APP_PUBLIC_BASE_URL must have a host")
+    try:
+        if ":" in host:
+            host = f"[{ipaddress.IPv6Address(host).compressed}]"
+        else:
+            host = host.encode("idna").decode("ascii").lower()
+    except (UnicodeError, ValueError):
+        raise HarnessError("APP_PUBLIC_BASE_URL must have a valid host") from None
+    default_port = 443 if origin.scheme == "https" else 80
+    port = "" if origin.port in (None, default_port) else f":{origin.port}"
+    return f"{origin.scheme}://{host}{port}"
+
+
 def development_origins(
     caddy_origin: str, local_env: dict[str, str], environ: Mapping[str, str] | None = None,
 ) -> dict[str, str]:
@@ -532,8 +549,7 @@ def development_origins(
         valid = False
     if not valid:
         raise HarnessError("APP_PUBLIC_BASE_URL must be a public HTTP(S) origin")
-    # Browser Origin headers never include the root path.
-    public_origin = origin._replace(path="", query="", fragment="").geturl()
+    public_origin = browser_origin(origin)
     cors_allow_origins = caddy_origin
     if public_origin != caddy_origin:
         cors_allow_origins = f"{caddy_origin},{public_origin}"
@@ -3167,7 +3183,7 @@ def cmd_harness_smoke(_: argparse.Namespace) -> None:
     assert env["NEXT_PUBLIC_API_BASE_URL"] == caddy_origin
     cors_origins = set(env["CORS_ALLOW_ORIGINS"].split(","))
     assert caddy_origin in cors_origins
-    assert env["APP_PUBLIC_BASE_URL"].removesuffix("/") in cors_origins
+    assert browser_origin(urllib.parse.urlsplit(env["APP_PUBLIC_BASE_URL"])) in cors_origins
     if not re.fullmatch(r"payments-[0-9a-f]{8}", config.compose_project):
         raise HarnessError("Invalid deterministic Compose project name")
     alternative = None
@@ -4241,15 +4257,36 @@ def ensure_runtime_metadata(
     config: RuntimeConfig, *, use_launch_origin: bool = True, environ: Mapping[str, str] | None = None,
 ) -> dict[str, str]:
     metadata = runtime_metadata(config, use_launch_origin=use_launch_origin, environ=environ)
-    expected = metadata_contents(metadata)
-    if not RUNTIME_ENV.exists() or RUNTIME_ENV.read_text(encoding="utf-8") != expected:
-        write_protected_runtime_env_file(RUNTIME_ENV, expected)
+    _sync_runtime_metadata(metadata)
     return metadata
 
 
+def _sync_runtime_metadata(metadata: Mapping[str, str]) -> None:
+    expected = metadata_contents(metadata)
+    if not RUNTIME_ENV.exists() or RUNTIME_ENV.read_text(encoding="utf-8") != expected:
+        write_protected_runtime_env_file(RUNTIME_ENV, expected)
+
+
 def read_runtime_env(*, environ: Mapping[str, str] | None = None) -> dict[str, str]:
-    # Never use old dotenv values as input, even when the source was removed.
-    return ensure_runtime_metadata(load_worktree_runtime(), environ=environ)
+    existing = RUNTIME_ENV.exists()
+    config = load_worktree_runtime()
+    if not existing:
+        return ensure_runtime_metadata(config, environ=environ)
+
+    # Host commands cannot change the origin of the running web container.
+    # Keep only the validated public origin when scrubbing legacy metadata.
+    live = runtime_metadata(config, environ=environ)
+    stored = runtime_metadata(config, use_launch_origin=False)
+    for number, line in enumerate(RUNTIME_ENV.read_text(encoding="utf-8").splitlines(), 1):
+        if line.startswith("APP_PUBLIC_BASE_URL="):
+            try:
+                saved = dotenv_value(line.partition("=")[2], number)
+                stored = runtime_metadata(config, environ={"APP_PUBLIC_BASE_URL": saved})
+            except HarnessError:
+                pass  # Invalid legacy origin. Retain only safe worktree defaults.
+            break
+    _sync_runtime_metadata(stored)
+    return live
 
 
 def fetch_json(url: str) -> object:

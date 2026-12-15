@@ -73,6 +73,12 @@ configured public URL but omit the root path in the derived CORS list.
 Check that the effective shell origin passes and the replaced dotenv
 origin stays disallowed across Compose, direct API and migration commands.
 
+## Browser authority and host commands
+
+Five regressions on `56bc1cf4` cover DNS case, default and custom ports,
+IPv6 compression and host-only public URL overrides. Preserve the web
+launch metadata while resolving direct API and migration settings in memory.
+
 ## Follow-up after merge
 
 Confirm CodeQL alert #7 against the updated default branch. Review any

@@ -456,6 +456,37 @@ def test_shell_public_origin_preflight(
     assert allowed == [f"http://localhost:{repo.runtime_caddy_port(isolated_runtime)}", origin]
 
 
+@pytest.mark.parametrize(
+    "configured,browser",
+    [
+        ("https://Portal.Example.COM:443/", "https://portal.example.com"),
+        ("http://[0:0:0:0:0:0:0:1]:80/", "http://[::1]"),
+        ("http://LOCALHOST:8081/", "http://localhost:8081"),
+    ],
+)
+def test_browser_origin_serialization(configured: str, browser: str) -> None:
+    local = "http://localhost:8080"
+    settings = repo.development_origins(local, {}, {"APP_PUBLIC_BASE_URL": configured})
+    assert settings["APP_PUBLIC_BASE_URL"] == configured
+    assert settings["CORS_ALLOW_ORIGINS"].split(",") == [local, browser]
+
+
+@pytest.mark.parametrize("action", [repo.cmd_dev_api, repo.cmd_migrate_api])
+def test_host_override_preserves_web_origin(
+    isolated_runtime: repo.RuntimeConfig, monkeypatch: pytest.MonkeyPatch, action: Callable[[Namespace], None]
+) -> None:
+    source = repo.ROOT / ".env"
+    source.write_text("APP_PUBLIC_BASE_URL=https://web.example\n", encoding="utf-8")
+    repo.write_runtime(isolated_runtime)
+    saved = repo.RUNTIME_ENV.read_bytes()
+    monkeypatch.setenv("APP_PUBLIC_BASE_URL", "https://temporary.example")
+    command = Mock()
+    monkeypatch.setattr(repo, "run", command)
+    action(Namespace())
+    assert command.call_args.kwargs["env"]["APP_PUBLIC_BASE_URL"] == "https://temporary.example"
+    assert repo.RUNTIME_ENV.read_bytes() == saved
+
+
 def test_rewrite_failure_blocks_legacy_reuse(
     isolated_runtime: repo.RuntimeConfig, monkeypatch: pytest.MonkeyPatch
 ) -> None:
