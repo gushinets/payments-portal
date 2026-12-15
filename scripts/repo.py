@@ -652,8 +652,10 @@ def write_runtime(config: RuntimeConfig) -> None:
     _write_runtime_metadata(config)
 
 
-def _write_runtime_metadata(config: RuntimeConfig, *, use_launch_origin: bool = True) -> None:
-    metadata = runtime_metadata(config, use_launch_origin=use_launch_origin)
+def _write_runtime_metadata(
+    config: RuntimeConfig, *, use_launch_origin: bool = True, environ: Mapping[str, str] | None = None,
+) -> None:
+    metadata = runtime_metadata(config, use_launch_origin=use_launch_origin, environ=environ)
     HARNESS_DIR.mkdir(parents=True, exist_ok=True, mode=0o700)
     protect_private_directory(HARNESS_DIR)
     lock_directory = HARNESS_DIR / "operator"
@@ -880,8 +882,8 @@ def cmd_up(args: argparse.Namespace) -> None:
             f"Ports are busy: {busy}. If this worktree already runs, pass --reuse; "
             "otherwise choose --port-offset."
         )
-    write_runtime(config)
-    run_development_compose(config, "up", "-d", "--build")
+    command, environment = development_compose_invocation(config, "up", "-d", "--build", initialize_runtime=True)
+    run(command, env=environment)
     print(json.dumps(asdict(config), indent=2))
 
 
@@ -964,6 +966,11 @@ def development_compose_environment(config: RuntimeConfig, *, command: str) -> d
                 pass  # The saved web origin remains authoritative for this invocation.
     else:
         settings = development_settings(config)
+        if settings.get("KERNEL_MOCK_ENABLED") == "1":
+            # The development overlay requires both inputs during Compose interpolation.
+            for name in ("KERNEL_MOCK_TOKEN", "KERNEL_SERVICE_TOKEN"):
+                if not settings.get(name):
+                    raise HarnessError(f"{name} is required when the development Kernel mock is enabled")
         environment = {**settings, **os.environ, "DATABASE_URL": settings["DATABASE_URL"]}
     # Docker gives the shell precedence over --env-file. Keep the server and
     # the generated connection URL on the same saved worktree coordinates.
@@ -1005,6 +1012,16 @@ class _ComposeWebAction:
     no_recreate: bool = False
 
 
+# Consume separate values both before and after the subcommand. Inline values
+# (--progress=plain, -fpath) already occupy a single argument.
+_COMPOSE_VALUE_OPTIONS = frozenset({
+    "--ansi", "--parallel", "--progress", "--profile", "--project-name", "-p",
+    "--file", "-f", "--env-file", "--project-directory", "--workdir", "--insecure-registry",
+    "--attach", "--no-attach", "--exit-code-from", "--pull", "--scale",
+    "--timeout", "-t", "--wait-timeout", "--rmi",
+})
+
+
 def _compose_web_action(arguments: tuple[str, ...]) -> _ComposeWebAction:
     """Read only the command and options needed to select the saved origin."""
     command = ""
@@ -1015,8 +1032,9 @@ def _compose_web_action(arguments: tuple[str, ...]) -> _ComposeWebAction:
         if item == "--":
             services.update(options)
             break
-        if item in {"--attach", "--no-attach", "--exit-code-from", "--pull", "--scale", "-t", "--timeout", "--wait-timeout"}:
-            next(options, None)
+        if item in _COMPOSE_VALUE_OPTIONS:
+            if next(options, None) is None:
+                raise HarnessError(f"Missing value for Compose option {item}")
             continue
         name, separator, value = item.partition("=")
         if name == "-h":
@@ -1032,34 +1050,38 @@ def _compose_web_action(arguments: tuple[str, ...]) -> _ComposeWebAction:
         elif not item.startswith("-"):
             services.add(item)
 
-    # Without service names both up and create target the whole stack.
-    # docker-compose.agent.yml adds web as a dependency of caddy.
-    targets_web = not services or "web" in services or ("caddy" in services and not flags["--no-deps"])
+    # Caddy brings up its web dependency. Scoped down removes only named services.
+    targets_web = not services or "web" in services
+    if command in {"up", "create"} and "caddy" in services and not flags["--no-deps"]:
+        targets_web = True
     return _ComposeWebAction(
         command,
         preview=flags["--dry-run"] or flags["--help"],
-        targets_web=command in {"up", "create"} and targets_web,
+        targets_web=command in {"up", "create", "down"} and targets_web,
         no_recreate=flags["--no-recreate"],
     )
 
 
 def development_compose_invocation(
-    config: RuntimeConfig, *arguments: str,
+    config: RuntimeConfig, *arguments: str, initialize_runtime: bool = False,
 ) -> tuple[list[str], dict[str, str]]:
     action = _compose_web_action(arguments)
     # Reject invalid inputs before a Docker lookup or any change to Playwright's saved origin.
     environment = development_compose_environment(config, command=action.command)
     compose = compose_command(config)
-    if action.preview or action.command in _EXISTING_CONTAINER_COMMANDS:
+    if action.preview or not action.targets_web:
         _sync_saved_web_metadata(config)
     elif action.command == "down":
         ensure_runtime_metadata(config, use_launch_origin=False)
-    elif RUNTIME_ENV.exists() and (
-        not action.targets_web or (action.no_recreate and _web_container_exists(config))
-    ):
+    elif action.no_recreate and RUNTIME_ENV.exists() and _web_container_exists(config):
         _sync_saved_web_metadata(config)
     else:
-        ensure_runtime_metadata(config, environ={"APP_PUBLIC_BASE_URL": environment["APP_PUBLIC_BASE_URL"]})
+        public = {"APP_PUBLIC_BASE_URL": environment["APP_PUBLIC_BASE_URL"]}
+        if initialize_runtime:
+            # repo:up also publishes the selected port offset, only after validation.
+            _write_runtime_metadata(config, environ=public)
+        else:
+            ensure_runtime_metadata(config, environ=public)
     return [*compose, *arguments], environment
 
 

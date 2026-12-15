@@ -52,11 +52,17 @@ container lookup leave the previous URL intact.
 The helper recognizes explicit Boolean options such as `--no-recreate=true`
 and `--no-deps=false`. The last assignment wins when an option is repeated.
 Help and dry runs preserve the saved web URL. The original arguments are
-passed to Compose unchanged.
+passed to Compose unchanged. Global options such as `--progress plain` or
+`--parallel 2` can precede the command. A scoped `dc down caddy` leaves web
+running and preserves its saved URL. Full teardown and `dc down web` reset
+the saved URL to the local worktree origin.
 
 Use `dc ps`, `dc logs web` or `dc exec -T web …` to inspect existing
 containers even if the public URL is invalid or the local database password
-is no longer available. These commands can interpolate the Compose model
+is no longer available. With the optional Kernel mock enabled, launch
+requires both `KERNEL_MOCK_TOKEN` and `KERNEL_SERVICE_TOKEN` before the
+harness updates the saved URL or ports. Inspection and teardown remain
+available without those inputs. These commands interpolate the Compose model
 using saved worktree settings. Restore valid launch inputs before running
 `dc config`, creating containers or applying migrations.
 

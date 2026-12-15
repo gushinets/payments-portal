@@ -58,6 +58,7 @@ def test_launch_forwards_current_inputs_without_persisting_them(
     monkeypatch.setenv("KERNEL_MOCK_ENABLED", str(int(mock_enabled)))
     if mock_enabled:
         monkeypatch.setenv("KERNEL_MOCK_TOKEN", marker)
+        monkeypatch.setenv("KERNEL_SERVICE_TOKEN", marker)
     command = Mock()
     monkeypatch.setattr(repo, "run", command)
     original = Path.write_text
@@ -83,6 +84,7 @@ def test_launch_forwards_current_inputs_without_persisting_them(
     source.unlink()
     monkeypatch.delenv("LBX_SERVER_PASSWORD")
     monkeypatch.delenv("KERNEL_MOCK_TOKEN", raising=False)
+    monkeypatch.delenv("KERNEL_SERVICE_TOKEN", raising=False)
     if any(marker in value for value in repo.direct_api_environment(environ={}).values()):
         pytest.fail("removed inputs were recovered")
 
@@ -791,14 +793,10 @@ def test_inspect_existing_stack(
         pytest.fail("Inspection should not need database credentials")
     assert repo.RUNTIME_ENV.read_bytes() == original
     if problem == "removed_mock_credentials":
-        # Compose validates the required mock variables during interpolation.
+        # Only existing containers may use interpolation placeholders.
         assert child.get("KERNEL_MOCK_TOKEN") and child.get("KERNEL_SERVICE_TOKEN")
-        _, launch = repo.development_compose_invocation(isolated_runtime, "up", "-d", "web")
-        if launch.get("KERNEL_MOCK_TOKEN") or launch.get("KERNEL_SERVICE_TOKEN"):
-            pytest.fail("Interpolation placeholders reached a launch")
-    else:
-        with pytest.raises(repo.HarnessError):
-            repo.development_compose_invocation(isolated_runtime, "up", "-d", "web")
+    with pytest.raises(repo.HarnessError):
+        repo.development_compose_invocation(isolated_runtime, "up", "-d", "web")
     assert repo.RUNTIME_ENV.read_bytes() == original
 
 
@@ -858,6 +856,31 @@ def test_missing_mock_input_blocks_launch_before_publication(
                 repo.development_compose_invocation(isolated_runtime, entrypoint, "web")
     run.assert_not_called()
     assert (repo.RUNTIME_ENV.read_bytes(), repo.RUNTIME_JSON.read_bytes()) == saved
+
+
+def test_mock_launch_validates_effective_credentials(
+    isolated_runtime: repo.RuntimeConfig, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    repo.write_runtime(isolated_runtime)
+    original = repo.RUNTIME_ENV.read_bytes()
+    monkeypatch.setenv("KERNEL_MOCK_ENABLED", "1")
+    monkeypatch.delenv("KERNEL_MOCK_TOKEN", raising=False)
+    monkeypatch.setenv("KERNEL_SERVICE_TOKEN", "")
+    marker = "synthetic-mock-only"
+    (repo.ROOT / ".env").write_text(
+        f"APP_PUBLIC_BASE_URL=https://next.example\nKERNEL_MOCK_TOKEN={marker}\nKERNEL_SERVICE_TOKEN={marker}\n",
+        encoding="utf-8",
+    )
+    with pytest.raises(repo.HarnessError, match="KERNEL_SERVICE_TOKEN"):
+        repo.development_compose_invocation(isolated_runtime, "create", "web")
+    assert repo.RUNTIME_ENV.read_bytes() == original
+    monkeypatch.delenv("KERNEL_SERVICE_TOKEN")
+    _, child = repo.development_compose_invocation(isolated_runtime, "create", "web")
+    if any(child.get(key) != marker for key in ("KERNEL_MOCK_TOKEN", "KERNEL_SERVICE_TOKEN")):
+        pytest.fail("The enabled mock did not receive its required inputs")
+    saved = repo.RUNTIME_ENV.read_text(encoding="utf-8")
+    assert "APP_PUBLIC_BASE_URL=https://next.example" in saved.splitlines()
+    assert marker not in saved
 
 
 def test_rewrite_failure_blocks_legacy_reuse(

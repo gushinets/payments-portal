@@ -127,6 +127,16 @@ Caddy dependencies, previewing teardown and passing arguments through exec.
 These checks cover preparation of the command. They do not simulate a
 Docker daemon failure after a command starts.
 
+## Global options, scoped teardown and required mock inputs
+
+On `4613b32c`, 19 of 23 added cases failed. Consume option values before
+identifying the command and service names. Check launches and inspection
+with global options, full and service-scoped teardown, and Caddy selection
+in both directions. Verify missing mock inputs separately for `create`,
+`up` and `repo:up`. Reject an empty shell override even if dotenv has a
+value. Verify that a successful retry passes both synthetic inputs only to
+the child process. Rejected launches must preserve both runtime files.
+
 ## Follow-up after merge
 
 Confirm CodeQL alert #7 against the updated default branch. Review any
