@@ -883,6 +883,88 @@ def test_mock_launch_validates_effective_credentials(
     assert marker not in saved
 
 
+@pytest.mark.parametrize(
+    "arguments",
+    [
+        ("-p", "other", "down"),
+        ("--project-name=other", "up", "web"),
+        ("-pother", "create", "--no-recreate", "web"),
+        ("--project-name", "other", "up", "-d", "caddy"),
+        ("-p=other", "run", "--rm", "caddy", "true"),
+    ],
+)
+def test_other_compose_project_leaves_web_alone(
+    isolated_runtime: repo.RuntimeConfig, monkeypatch: pytest.MonkeyPatch, arguments: tuple[str, ...]
+) -> None:
+    monkeypatch.setenv("APP_PUBLIC_BASE_URL", "https://active.example")
+    repo.write_runtime(isolated_runtime)
+    original = repo.RUNTIME_ENV.read_bytes()
+    monkeypatch.setenv("APP_PUBLIC_BASE_URL", "https://other.example")
+    with (
+        patch.object(repo, "run") as run,
+        patch.object(repo, "_web_container_origin", create=True) as inspect,
+        patch.object(repo, "_web_container_exists", return_value=False, create=True) as lookup,
+    ):
+        repo.run_development_compose(isolated_runtime, *arguments)
+    assert run.call_args.args[0][-len(arguments) :] == list(arguments)
+    inspect.assert_not_called()
+    lookup.assert_not_called()
+    assert repo.RUNTIME_ENV.read_bytes() == original
+
+
+@pytest.mark.parametrize("entrypoint", ["dc", "repo:up"])
+def test_failed_web_build_keeps_active_metadata(
+    isolated_runtime: repo.RuntimeConfig, monkeypatch: pytest.MonkeyPatch, entrypoint: str
+) -> None:
+    monkeypatch.setenv("APP_PUBLIC_BASE_URL", "https://active.example")
+    repo.write_runtime(isolated_runtime)
+    saved = repo.RUNTIME_ENV.read_bytes(), repo.RUNTIME_JSON.read_bytes()
+    monkeypatch.setenv("APP_PUBLIC_BASE_URL", "https://attempted.example")
+    failure = repo.subprocess.CalledProcessError(17, ["docker", "compose"])
+    with patch.object(repo, "run", side_effect=failure), pytest.raises(repo.subprocess.CalledProcessError) as exc:
+        if entrypoint == "dc":
+            repo.run_development_compose(isolated_runtime, "up", "-d", "--build", "web")
+        else:
+            repo.cmd_up(Namespace(port_offset=41, reuse=True))
+    assert exc.value.returncode == 17
+    assert (repo.RUNTIME_ENV.read_bytes(), repo.RUNTIME_JSON.read_bytes()) == saved
+
+
+@pytest.mark.parametrize(
+    "arguments,changes_web",
+    [
+        (("run", "--rm", "-T", "caddy", "true"), True),
+        (("run", "-p", "8080:80", "caddy", "--no-deps", "-p", "other"), True),
+        (("run", "--no-deps=false", "--name", "temporary", "caddy", "true"), True),
+        (("run", "--rm", "--no-deps", "caddy", "true"), False),
+        (("run", "--no-deps=true", "caddy", "true"), False),
+        (("run", "-T", "api", "echo", "caddy", "--no-deps=invalid"), False),
+        (("run", "--rm", "web", "true"), False),
+    ],
+)
+def test_compose_run_tracks_regular_web_dependency(
+    isolated_runtime: repo.RuntimeConfig,
+    monkeypatch: pytest.MonkeyPatch,
+    arguments: tuple[str, ...],
+    changes_web: bool,
+) -> None:
+    repo.write_runtime(isolated_runtime)
+    original = repo.RUNTIME_ENV.read_bytes()
+    monkeypatch.setenv("APP_PUBLIC_BASE_URL", "https://attempted.example")
+    with (
+        patch.object(repo, "run") as run,
+        patch.object(repo, "_web_container_origin", return_value="https://observed.example", create=True) as inspect,
+    ):
+        repo.run_development_compose(isolated_runtime, *arguments)
+    assert run.call_args.args[0][-len(arguments) :] == list(arguments)
+    if changes_web:
+        inspect.assert_called_once_with(isolated_runtime)
+        assert "APP_PUBLIC_BASE_URL=https://observed.example" in repo.RUNTIME_ENV.read_text().splitlines()
+    else:
+        inspect.assert_not_called()
+        assert repo.RUNTIME_ENV.read_bytes() == original
+
+
 def test_rewrite_failure_blocks_legacy_reuse(
     isolated_runtime: repo.RuntimeConfig, monkeypatch: pytest.MonkeyPatch
 ) -> None:
