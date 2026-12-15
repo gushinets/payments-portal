@@ -561,6 +561,78 @@ def test_compose_updates_web_origin(
     assert "APP_PUBLIC_BASE_URL=https://temporary.example" in repo.RUNTIME_ENV.read_text().splitlines()
 
 
+@pytest.mark.parametrize(
+    "options,launches_web",
+    [
+        (("-d", "caddy"), True),
+        (("--force-recreate", "api", "caddy"), True),
+        (("--no-deps", "caddy"), False),
+        (("--no-deps", "caddy", "web"), True),
+        (("--no-recreate", "caddy"), False),
+        (("--no-start", "caddy"), False),
+    ],
+)
+def test_caddy_web_dependency(
+    isolated_runtime: repo.RuntimeConfig, options: tuple[str, ...], launches_web: bool
+) -> None:
+    source = repo.ROOT / ".env"
+    source.write_text("APP_PUBLIC_BASE_URL=https://active.example\n", encoding="utf-8")
+    repo.write_runtime(isolated_runtime)
+    source.write_text("APP_PUBLIC_BASE_URL=https://next.example\n", encoding="utf-8")
+
+    _, child = repo.development_compose_invocation(isolated_runtime, "up", *options)
+    assert child["APP_PUBLIC_BASE_URL"] == "https://next.example"
+    expected = "https://next.example" if launches_web else "https://active.example"
+    saved = repo.RUNTIME_ENV.read_text(encoding="utf-8").splitlines()
+    assert f"APP_PUBLIC_BASE_URL={expected}" in saved
+    assert f"CORS_ALLOW_ORIGINS=http://localhost:{repo.runtime_caddy_port(isolated_runtime)},{expected}" in saved
+
+
+@pytest.mark.parametrize("arguments", [("ps",), ("logs", "web"), ("exec", "-T", "web", "true"), ("restart", "api")])
+@pytest.mark.parametrize("problem", ["empty_origin", "removed_password", "invalid_shell", "removed_mock_credentials"])
+def test_inspect_existing_stack(
+    isolated_runtime: repo.RuntimeConfig, monkeypatch: pytest.MonkeyPatch, arguments: tuple[str, ...], problem: str
+) -> None:
+    source = repo.ROOT / ".env"
+    source.write_text("APP_PUBLIC_BASE_URL=https://active.example\n", encoding="utf-8")
+    repo.write_runtime(isolated_runtime)
+    original = repo.RUNTIME_ENV.read_bytes()
+    with repo.RUNTIME_ENV.open("a", encoding="utf-8") as legacy:
+        legacy.write("SMTP_PASSWORD=synthetic-legacy\n")
+    if problem == "empty_origin":
+        source.write_text("APP_PUBLIC_BASE_URL=\n", encoding="utf-8")
+    elif problem == "removed_password":
+        monkeypatch.setenv("POSTGRES_USER", "custom_role")
+        monkeypatch.delenv("POSTGRES_PASSWORD", raising=False)
+    elif problem == "invalid_shell":
+        monkeypatch.setenv("APP_PUBLIC_BASE_URL", "invalid-origin")
+        monkeypatch.setenv("CORS_ALLOW_ORIGINS", "invalid-origin")
+    else:
+        monkeypatch.setenv("KERNEL_MOCK_ENABLED", "1")
+        monkeypatch.delenv("KERNEL_SERVICE_TOKEN", raising=False)
+
+    command, child = repo.development_compose_invocation(repo.load_worktree_runtime(), *arguments)
+    assert command[-len(arguments) :] == list(arguments)
+    assert command[command.index("--env-file") + 1] == str(repo.RUNTIME_ENV)
+    assert child["POSTGRES_DB"] == isolated_runtime.database_name
+    assert child["POSTGRES_PORT"] == str(isolated_runtime.postgres_port)
+    assert child.get("APP_PUBLIC_BASE_URL", "https://active.example") == "https://active.example"
+    assert "invalid-origin" not in child.get("CORS_ALLOW_ORIGINS", "")
+    if child.get("DATABASE_URL") or child.get("POSTGRES_PASSWORD"):
+        pytest.fail("Inspection should not need database credentials")
+    assert repo.RUNTIME_ENV.read_bytes() == original
+    if problem == "removed_mock_credentials":
+        # Compose validates the required mock variables during interpolation.
+        assert child.get("KERNEL_MOCK_TOKEN") and child.get("KERNEL_SERVICE_TOKEN")
+        _, launch = repo.development_compose_invocation(isolated_runtime, "up", "-d", "web")
+        if launch.get("KERNEL_MOCK_TOKEN") or launch.get("KERNEL_SERVICE_TOKEN"):
+            pytest.fail("Interpolation placeholders reached a launch")
+    else:
+        with pytest.raises(repo.HarnessError):
+            repo.development_compose_invocation(isolated_runtime, "up", "-d", "web")
+    assert repo.RUNTIME_ENV.read_bytes() == original
+
+
 def test_rewrite_failure_blocks_legacy_reuse(
     isolated_runtime: repo.RuntimeConfig, monkeypatch: pytest.MonkeyPatch
 ) -> None:

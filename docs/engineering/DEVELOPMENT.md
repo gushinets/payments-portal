@@ -37,6 +37,14 @@ origin as the web app, including international hostnames and IPv4 aliases.
 A temporary shell override reaches the requested Compose command. Commands
 such as `dc config --quiet`, `dc logs web` and API-only updates preserve the
 saved web origin used by Playwright. Recreate web to change its launch URL.
+`dc up -d caddy` includes web as a dependency and refreshes its saved URL.
+`dc up -d --no-deps caddy` leaves web and its saved URL unchanged.
+
+Use `dc ps`, `dc logs web` or `dc exec -T web …` to inspect existing
+containers even if the public URL is invalid or the local database password
+is no longer available. These commands can interpolate the Compose model
+using saved worktree settings. Restore valid launch inputs before running
+`dc config`, creating containers or applying migrations.
 
 On first use by the harness, a legacy generated env file is replaced from
 worktree metadata. Do not rely on it as the only copy of private inputs.

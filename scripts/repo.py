@@ -938,15 +938,30 @@ def load_worktree_runtime(*, initialize: bool = True) -> RuntimeConfig:
     return config
 
 
-def development_compose_environment(config: RuntimeConfig, *, teardown: bool = False) -> dict[str, str]:
-    if teardown:
-        # Compose interpolates the model on down, without starting a database client.
+# These commands use existing containers. Never apply interpolation-only
+# values to config, build, run, create or up, which need real launch inputs.
+_EXISTING_CONTAINER_COMMANDS = frozenset({
+    "attach", "cp", "events", "exec", "images", "kill", "logs", "pause", "port",
+    "ps", "restart", "rm", "start", "stats", "stop", "top", "unpause", "wait",
+})
+
+
+def development_compose_environment(config: RuntimeConfig, *, command: str) -> dict[str, str]:
+    if command == "down" or command in _EXISTING_CONTAINER_COMMANDS:
+        # Compose still interpolates the model even when it won't create a container.
         environment = {**os.environ, "DATABASE_URL": "", "POSTGRES_PASSWORD": ""}
-        # Use the protected file's local origin even when the shell exports a stale one.
+        # Resolve coordinates and the saved web origin from the protected env file.
+        environment.pop("POSTGRES_USER", None)
         environment.pop("APP_PUBLIC_BASE_URL", None)
         environment.pop("CORS_ALLOW_ORIGINS", None)
         if kernel_mock_enabled():
             environment.update(KERNEL_MOCK_TOKEN="teardown-only", KERNEL_SERVICE_TOKEN="teardown-only")
+        if command != "down" and "APP_PUBLIC_BASE_URL" in os.environ:
+            # Forward a valid one-off shell override without requiring it for diagnostics.
+            try:
+                environment.update(development_origins(f"http://localhost:{runtime_caddy_port(config)}", {}))
+            except HarnessError:
+                pass  # The saved web origin remains authoritative for this invocation.
     else:
         settings = development_settings(config)
         environment = {**settings, **os.environ, "DATABASE_URL": settings["DATABASE_URL"]}
@@ -967,19 +982,21 @@ def _launches_web(arguments: tuple[str, ...]) -> bool:
             next(options, None)
         elif not item.startswith("-"):
             services.add(item)
-    return not services or "web" in services
+    # docker-compose.agent.yml adds web as a dependency of caddy.
+    return not services or "web" in services or ("caddy" in services and "--no-deps" not in arguments)
 
 
 def development_compose_invocation(
     config: RuntimeConfig, *arguments: str,
 ) -> tuple[list[str], dict[str, str]]:
-    teardown = arguments[:1] == ("down",)
-    # Down only needs the saved worktree coordinates, even after an invalid .env edit.
-    if teardown or not RUNTIME_ENV.exists() or _launches_web(arguments):
-        ensure_runtime_metadata(config, use_launch_origin=not teardown)
-    else:
+    command = arguments[0] if arguments else ""
+    if command == "down":
+        ensure_runtime_metadata(config, use_launch_origin=False)
+    elif command in _EXISTING_CONTAINER_COMMANDS or (RUNTIME_ENV.exists() and not _launches_web(arguments)):
         _sync_saved_web_metadata(config)
-    environment = development_compose_environment(config, teardown=teardown)
+    else:
+        ensure_runtime_metadata(config)
+    environment = development_compose_environment(config, command=command)
     return [*compose_command(config), *arguments], environment
 
 
@@ -4316,11 +4333,12 @@ def read_runtime_env(*, environ: Mapping[str, str] | None = None) -> dict[str, s
 def _sync_saved_web_metadata(config: RuntimeConfig) -> None:
     """Scrub legacy fields without letting a temporary override replace the web launch origin."""
     stored = runtime_metadata(config, use_launch_origin=False)
-    for number, line in enumerate(RUNTIME_ENV.read_text(encoding="utf-8").splitlines(), 1):
+    lines = RUNTIME_ENV.read_text(encoding="utf-8").splitlines() if RUNTIME_ENV.exists() else []
+    for number, line in enumerate(lines, 1):
         if line.startswith("APP_PUBLIC_BASE_URL="):
             try:
                 saved = dotenv_value(line.partition("=")[2], number)
-                stored = runtime_metadata(config, environ={"APP_PUBLIC_BASE_URL": saved})
+                stored.update(development_origins(stored["NEXT_PUBLIC_API_BASE_URL"], {}, {"APP_PUBLIC_BASE_URL": saved}))
             except HarnessError:
                 pass  # Invalid legacy origin. Retain only safe worktree defaults.
             break

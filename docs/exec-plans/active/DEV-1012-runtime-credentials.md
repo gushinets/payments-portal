@@ -90,6 +90,19 @@ All 19 cases passed after the fix. Local Compose configuration matched Node
 for seven synthetic URLs. The Playwright loader retained the launch origin
 after `config --quiet` with a different shell origin.
 
+## Caddy dependencies and existing containers
+
+On `1539bc84`, 18 of 22 focused cases failed. Test both the implicit web
+dependency of Caddy and explicit service selection with `--no-deps`.
+Commands against existing containers must tolerate missing startup inputs,
+scrub legacy fields and preserve the web origin. Keep launch validation
+and mock credential requirements on container creation paths.
+All 22 cases passed after the fix. Compose 5.6.0 rendered the Caddy dependency
+and the Playwright loader read the expected URL in both modes. With an empty
+public URL, missing custom role password and no mock credentials, `ps`, `logs`,
+`exec` and `restart` reached an intentionally unavailable local Docker pipe.
+This checks interpolation and dispatch without operating on running services.
+
 ## Follow-up after merge
 
 Confirm CodeQL alert #7 against the updated default branch. Review any
