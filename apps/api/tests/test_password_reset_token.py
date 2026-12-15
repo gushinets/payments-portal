@@ -15,7 +15,7 @@ def test_reset_lookup_uses_full_random_token(monkeypatch: pytest.MonkeyPatch) ->
 
     monkeypatch.setattr(password_reset.secrets, "token_urlsafe", synthetic_token)
 
-    token, lookup_hash, _ = password_reset.make_password_reset_token()
+    token, lookup_hash, _ = password_reset.make_reset_token()
 
     assert sizes == [48]
     assert token == fixture

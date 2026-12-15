@@ -155,8 +155,16 @@ was open on main at `7f5dd7ed8c862adc9c672247a0ca2fa3d64bc6d8`.
 **False positive for password hashing.** Both password labels in
 `py/weak-sensitive-data-hashing` point to the same generator call in
 [test setup](../apps/api/tests/test_password_reset_persistence_postgres.py#L84).
+At that revision, `password_reset.make_password_reset_token()` matched
+CodeQL's [password name heuristic](https://github.com/github/codeql/blob/main/shared/concepts/codeql/concepts/internal/SensitiveDataHeuristics.qll#L76)
+both as a [function call](https://github.com/github/codeql/blob/main/python/ql/lib/semmle/python/dataflow/new/SensitiveDataSources.qll#L100)
+and as an [attribute read](https://github.com/github/codeql/blob/main/python/ql/lib/semmle/python/dataflow/new/SensitiveDataSources.qll#L275).
+The heuristic classifies the name without measuring the token's entropy.
+The service now uses `make_reset_token` and shares one lookup digest
+function between issuance and redemption.
+
 The first tuple item goes through `_seed` and `_reset` as the token argument
-to [confirmation](../apps/api/app/domains/identity/services/password_reset.py#L186).
+to [confirmation](../apps/api/app/domains/identity/services/password_reset.py#L190).
 The password is a separate argument.
 
 - Issuance uses `secrets.token_urlsafe(48)` (384 random bits). The service

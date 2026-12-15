@@ -238,7 +238,7 @@ def test_unknown_email_password_reset_uses_hashed_decoy_without_user_binding(
     token_hash = hashlib.sha256(raw_token.encode("utf-8")).hexdigest()
     monkeypatch.setattr(
         password_reset_service,
-        "make_password_reset_token",
+        "make_reset_token",
         lambda: (
             raw_token,
             token_hash,
@@ -286,7 +286,7 @@ def test_password_reset_binds_canonical_user_and_revokes_security_state(
     token_hash = hashlib.sha256(raw_token.encode("utf-8")).hexdigest()
     monkeypatch.setattr(
         password_reset_service,
-        "make_password_reset_token",
+        "make_reset_token",
         lambda: (
             raw_token,
             token_hash,
