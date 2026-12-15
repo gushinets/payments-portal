@@ -562,6 +562,35 @@ def test_compose_updates_web_origin(
 
 
 @pytest.mark.parametrize(
+    "arguments",
+    [
+        ("up", "-d", "--no-recreate", "web"),
+        ("up", "--no-start", "web"),
+        ("create", "web"),
+        ("create", "--no-recreate", "web"),
+        ("create", "caddy"),
+        ("up", "--no-start", "caddy"),
+        ("up", "--no-recreate", "caddy"),
+        ("create", "--pull", "never"),
+    ],
+)
+def test_compose_creates_web_after_down(isolated_runtime: repo.RuntimeConfig, arguments: tuple[str, ...]) -> None:
+    origin = "https://configured.example"
+    (repo.ROOT / ".env").write_text(f"APP_PUBLIC_BASE_URL={origin}\n", encoding="utf-8")
+    repo.write_runtime(isolated_runtime)
+    repo.development_compose_invocation(isolated_runtime, "down")
+    before = repo.RUNTIME_ENV.read_bytes()
+    _, child = repo.development_compose_invocation(isolated_runtime, *arguments)
+    assert child["APP_PUBLIC_BASE_URL"] == origin
+    created = repo.RUNTIME_ENV.read_bytes()
+    assert created != before
+    assert f"APP_PUBLIC_BASE_URL={origin}" in created.decode().splitlines()
+    assert f"CORS_ALLOW_ORIGINS={child['CORS_ALLOW_ORIGINS']}" in created.decode().splitlines()
+    repo.development_compose_invocation(isolated_runtime, "start", "web")
+    assert repo.RUNTIME_ENV.read_bytes() == created
+
+
+@pytest.mark.parametrize(
     "options,launches_web",
     [
         (("-d", "caddy"), True),
