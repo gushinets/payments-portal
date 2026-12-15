@@ -45,8 +45,14 @@ time. A later `dc start web` uses that configuration. With `--no-recreate`,
 the helper checks for an existing web service container in this worktree,
 including stopped containers. It preserves the saved URL if one exists and
 uses the configured URL when creating a new container after `repo:down`.
-If Docker cannot answer that check, the command stops before changing the
-saved URL.
+The helper validates launch settings before querying Docker or replacing
+the saved URL. Missing credentials for a custom database role or a failed
+container lookup leave the previous URL intact.
+
+The helper recognizes explicit Boolean options such as `--no-recreate=true`
+and `--no-deps=false`. The last assignment wins when an option is repeated.
+Help and dry runs preserve the saved web URL. The original arguments are
+passed to Compose unchanged.
 
 Use `dc ps`, `dc logs web` or `dc exec -T web …` to inspect existing
 containers even if the public URL is invalid or the local database password

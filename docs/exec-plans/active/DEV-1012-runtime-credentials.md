@@ -113,6 +113,20 @@ distinguish a missing service from an existing or stopped service. Verify
 the Docker lookup filters using synthetic output and preserve metadata on
 lookup failure. No daemon access is required by these unit tests.
 
+## Launch validation and explicit Compose options
+
+On `e3a88f76`, 16 of 18 new scenarios failed. Six rejected launches replaced
+the previous URL. Ten Boolean flag cases selected the wrong URL or skipped
+the container lookup. Validate the environment and resolve the executable
+before updating metadata. Only the validated public URL from the launch
+environment may be passed to the metadata writer.
+
+Check that an invalid launch preserves the file byte for byte and avoids
+Docker queries. Cover bare, explicit and repeated options, global dry runs,
+Caddy dependencies, previewing teardown and passing arguments through exec.
+These checks cover preparation of the command. They do not simulate a
+Docker daemon failure after a command starts.
+
 ## Follow-up after merge
 
 Confirm CodeQL alert #7 against the updated default branch. Review any

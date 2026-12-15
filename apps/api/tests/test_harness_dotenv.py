@@ -638,6 +638,9 @@ def test_rejected_launch_preserves_web_origin(
         (("up", "--dry-run=t", "--no-recreate", "web"), None, False),
         (("up", "--dry-run", "--dry-run=false", "web"), None, True),
         (("up", "--help=true", "web"), None, False),
+        (("--dry-run=false", "up", "web"), None, True),
+        (("--dry-run=true", "up", "--no-recreate", "web"), None, False),
+        (("up", "--no-deps=true", "caddy", "web"), None, True),
     ],
 )
 def test_compose_boolean_options(
@@ -662,6 +665,26 @@ def test_compose_boolean_options(
         exists.assert_not_called()
     else:
         exists.assert_called_once_with(isolated_runtime)
+
+
+@pytest.mark.parametrize("arguments", [("down", "--dry-run=true"), ("--dry-run", "down"), ("down", "--help")])
+def test_preview_down_preserves_saved_origin(isolated_runtime: repo.RuntimeConfig, arguments: tuple[str, ...]) -> None:
+    (repo.ROOT / ".env").write_text("APP_PUBLIC_BASE_URL=https://active.example\n", encoding="utf-8")
+    repo.write_runtime(isolated_runtime)
+    original = repo.RUNTIME_ENV.read_bytes()
+    repo.development_compose_invocation(isolated_runtime, *arguments)
+    assert repo.RUNTIME_ENV.read_bytes() == original
+
+
+def test_compose_boolean_validation_stops_at_exec(isolated_runtime: repo.RuntimeConfig) -> None:
+    repo.write_runtime(isolated_runtime)
+    original = repo.RUNTIME_ENV.read_bytes()
+    with pytest.raises(repo.HarnessError, match="Invalid boolean"):
+        repo.development_compose_invocation(isolated_runtime, "up", "--no-recreate=invalid", "web")
+    payload = ("exec", "web", "echo", "--no-recreate=invalid")
+    command, _ = repo.development_compose_invocation(isolated_runtime, *payload)
+    assert command[-len(payload) :] == list(payload)
+    assert repo.RUNTIME_ENV.read_bytes() == original
 
 
 @pytest.mark.parametrize("command", ["up", "create"])

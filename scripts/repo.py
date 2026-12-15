@@ -988,36 +988,79 @@ def _web_container_exists(config: RuntimeConfig) -> bool:
     return bool(result.stdout.strip())
 
 
-def _creates_web(config: RuntimeConfig, arguments: tuple[str, ...]) -> bool:
-    if not arguments or arguments[0] not in {"up", "create"} or {"--dry-run", "--help", "-h"}.intersection(arguments):
+def _compose_boolean(name: str, value: str) -> bool:
+    """Match Go's strconv.ParseBool, used by Compose for explicit boolean flags."""
+    if value in {"1", "t", "T", "true", "TRUE", "True"}:
+        return True
+    if value in {"0", "f", "F", "false", "FALSE", "False"}:
         return False
-    # Without service names both commands target the stack. Option values are not services.
-    options = iter(arguments[1:])
-    services = set()
+    raise HarnessError(f"Invalid boolean value for {name}")
+
+
+@dataclass(frozen=True)
+class _ComposeWebAction:
+    command: str
+    preview: bool = False
+    targets_web: bool = False
+    no_recreate: bool = False
+
+
+def _compose_web_action(arguments: tuple[str, ...]) -> _ComposeWebAction:
+    """Read only the command and options needed to select the saved origin."""
+    command = ""
+    options = iter(arguments)
+    services: set[str] = set()
+    flags = {"--no-deps": False, "--no-recreate": False, "--dry-run": False, "--help": False}
     for item in options:
+        if item == "--":
+            services.update(options)
+            break
         if item in {"--attach", "--no-attach", "--exit-code-from", "--pull", "--scale", "-t", "--timeout", "--wait-timeout"}:
             next(options, None)
+            continue
+        name, separator, value = item.partition("=")
+        if name == "-h":
+            name = "--help"
+        if name in flags:
+            # A bare flag enables it. For repeated flags the last assignment wins.
+            flags[name] = not separator or _compose_boolean(name, value)
+        elif not command and not item.startswith("-"):
+            command = item
+            if command not in {"up", "create", "down"}:
+                # In particular, do not interpret the payload of exec or run.
+                return _ComposeWebAction(command)
         elif not item.startswith("-"):
             services.add(item)
+
+    # Without service names both up and create target the whole stack.
     # docker-compose.agent.yml adds web as a dependency of caddy.
-    targets_web = not services or "web" in services or ("caddy" in services and "--no-deps" not in arguments)
-    # --no-start defers starting a newly configured container. --no-recreate
-    # keeps the old configuration only if the service container already exists.
-    return targets_web and ("--no-recreate" not in arguments or not _web_container_exists(config))
+    targets_web = not services or "web" in services or ("caddy" in services and not flags["--no-deps"])
+    return _ComposeWebAction(
+        command,
+        preview=flags["--dry-run"] or flags["--help"],
+        targets_web=command in {"up", "create"} and targets_web,
+        no_recreate=flags["--no-recreate"],
+    )
 
 
 def development_compose_invocation(
     config: RuntimeConfig, *arguments: str,
 ) -> tuple[list[str], dict[str, str]]:
-    command = arguments[0] if arguments else ""
-    if command == "down":
+    action = _compose_web_action(arguments)
+    # Reject invalid inputs before a Docker lookup or any change to Playwright's saved origin.
+    environment = development_compose_environment(config, command=action.command)
+    compose = compose_command(config)
+    if action.preview or action.command in _EXISTING_CONTAINER_COMMANDS:
+        _sync_saved_web_metadata(config)
+    elif action.command == "down":
         ensure_runtime_metadata(config, use_launch_origin=False)
-    elif command in _EXISTING_CONTAINER_COMMANDS or (RUNTIME_ENV.exists() and not _creates_web(config, arguments)):
+    elif RUNTIME_ENV.exists() and (
+        not action.targets_web or (action.no_recreate and _web_container_exists(config))
+    ):
         _sync_saved_web_metadata(config)
     else:
-        ensure_runtime_metadata(config)
-    environment = development_compose_environment(config, command=command)
-    return [*compose_command(config), *arguments], environment
+        ensure_runtime_metadata(config, environ={"APP_PUBLIC_BASE_URL": environment["APP_PUBLIC_BASE_URL"]})
+    return [*compose, *arguments], environment
 
 
 def run_development_compose(config: RuntimeConfig, *arguments: str) -> None:
