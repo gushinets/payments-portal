@@ -641,6 +641,11 @@ def test_rejected_launch_preserves_web_origin(
         (("--dry-run=false", "up", "web"), None, True),
         (("--dry-run=true", "up", "--no-recreate", "web"), None, False),
         (("up", "--no-deps=true", "caddy", "web"), None, True),
+        (("--progress", "plain", "up", "-d", "web"), None, True),
+        (("--parallel", "2", "up", "-d", "web"), None, True),
+        (("--progress=plain", "--profile", "web", "create", "caddy"), None, True),
+        (("--ansi", "never", "create", "--no-recreate", "web"), True, False),
+        (("--profile", "web", "up", "api"), None, False),
     ],
 )
 def test_compose_boolean_options(
@@ -749,7 +754,10 @@ def test_caddy_web_dependency(
     assert f"CORS_ALLOW_ORIGINS=http://localhost:{repo.runtime_caddy_port(isolated_runtime)},{expected}" in saved
 
 
-@pytest.mark.parametrize("arguments", [("ps",), ("logs", "web"), ("exec", "-T", "web", "true"), ("restart", "api")])
+@pytest.mark.parametrize(
+    "arguments",
+    [("ps",), ("--ansi", "never", "ps"), ("logs", "web"), ("exec", "-T", "web", "true"), ("restart", "api")],
+)
 @pytest.mark.parametrize("problem", ["empty_origin", "removed_password", "invalid_shell", "removed_mock_credentials"])
 def test_inspect_existing_stack(
     isolated_runtime: repo.RuntimeConfig, monkeypatch: pytest.MonkeyPatch, arguments: tuple[str, ...], problem: str
@@ -792,6 +800,64 @@ def test_inspect_existing_stack(
         with pytest.raises(repo.HarnessError):
             repo.development_compose_invocation(isolated_runtime, "up", "-d", "web")
     assert repo.RUNTIME_ENV.read_bytes() == original
+
+
+@pytest.mark.parametrize(
+    "arguments,removes_web",
+    [
+        (("down", "observability"), False),
+        (("down", "caddy"), False),
+        (("down", "--timeout", "5", "api", "caddy"), False),
+        (("down", "web"), True),
+        (("down", "caddy", "web"), True),
+        (("down", "--rmi", "local"), True),
+        (("--progress", "plain", "down", "-t", "3"), True),
+        (("--parallel", "2", "down", "--", "caddy"), False),
+    ],
+)
+def test_compose_down_service_scope(
+    isolated_runtime: repo.RuntimeConfig,
+    monkeypatch: pytest.MonkeyPatch,
+    arguments: tuple[str, ...],
+    removes_web: bool,
+) -> None:
+    source = repo.ROOT / ".env"
+    source.write_text("APP_PUBLIC_BASE_URL=https://active.example\n", encoding="utf-8")
+    repo.write_runtime(isolated_runtime)
+    original = repo.RUNTIME_ENV.read_bytes()
+    source.write_text("APP_PUBLIC_BASE_URL=\n", encoding="utf-8")
+    monkeypatch.setenv("POSTGRES_USER", "custom_role")
+    monkeypatch.delenv("POSTGRES_PASSWORD", raising=False)
+    command, _ = repo.development_compose_invocation(isolated_runtime, *arguments)
+    assert command[-len(arguments) :] == list(arguments)
+    if removes_web:
+        local = f"http://localhost:{repo.runtime_caddy_port(isolated_runtime)}"
+        assert f"APP_PUBLIC_BASE_URL={local}" in repo.RUNTIME_ENV.read_text().splitlines()
+    else:
+        assert repo.RUNTIME_ENV.read_bytes() == original
+
+
+@pytest.mark.parametrize("missing", ["KERNEL_MOCK_TOKEN", "KERNEL_SERVICE_TOKEN"])
+@pytest.mark.parametrize("entrypoint", ["create", "up", "repo:up"])
+def test_missing_mock_input_blocks_launch_before_publication(
+    isolated_runtime: repo.RuntimeConfig, monkeypatch: pytest.MonkeyPatch, missing: str, entrypoint: str
+) -> None:
+    source = repo.ROOT / ".env"
+    source.write_text("APP_PUBLIC_BASE_URL=https://active.example\n", encoding="utf-8")
+    repo.write_runtime(isolated_runtime)
+    saved = repo.RUNTIME_ENV.read_bytes(), repo.RUNTIME_JSON.read_bytes()
+    source.write_text("APP_PUBLIC_BASE_URL=https://next.example\nKERNEL_MOCK_ENABLED=1\n", encoding="utf-8")
+    monkeypatch.delenv("KERNEL_MOCK_ENABLED", raising=False)
+    for name in ("KERNEL_MOCK_TOKEN", "KERNEL_SERVICE_TOKEN"):
+        monkeypatch.setenv(name, "" if name == missing else "synthetic-present")
+    with patch.object(repo, "run") as run:
+        with pytest.raises(repo.HarnessError, match=missing):
+            if entrypoint == "repo:up":
+                repo.cmd_up(Namespace(port_offset=41, reuse=True))
+            else:
+                repo.development_compose_invocation(isolated_runtime, entrypoint, "web")
+    run.assert_not_called()
+    assert (repo.RUNTIME_ENV.read_bytes(), repo.RUNTIME_JSON.read_bytes()) == saved
 
 
 def test_rewrite_failure_blocks_legacy_reuse(
