@@ -137,6 +137,17 @@ in both directions. Verify missing mock inputs separately for `create`,
 value. Verify that a successful retry passes both synthetic inputs only to
 the child process. Rejected launches must preserve both runtime files.
 
+## Confirm the resulting web configuration
+
+On `7dd498f3`, nine of fourteen added cases failed. Another Compose project
+could reset the current URL, failed builds replaced active metadata, and
+one-off Caddy commands missed web dependency creation. The documented
+helpers must return control to the harness without echoing the command or
+polluting stdout. Publish the validated URL from a single regular web
+container after Compose succeeds. Keep proposed offsets out of the active
+runtime files during builds. Check project flag precedence, run payloads,
+failed dispatch and filtered Docker inspection with synthetic data.
+
 ## Follow-up after merge
 
 Confirm CodeQL alert #7 against the updated default branch. Review any

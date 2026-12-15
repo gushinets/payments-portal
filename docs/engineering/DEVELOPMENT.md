@@ -40,14 +40,16 @@ saved web origin used by Playwright. Recreate web to change its launch URL.
 `dc up -d caddy` includes web as a dependency and refreshes its saved URL.
 `dc up -d --no-deps caddy` leaves web and its saved URL unchanged.
 
-`dc create web` and `dc up --no-start web` save the public URL at creation
-time. A later `dc start web` uses that configuration. With `--no-recreate`,
-the helper checks for an existing web service container in this worktree,
-including stopped containers. It preserves the saved URL if one exists and
-uses the configured URL when creating a new container after `repo:down`.
-The helper validates launch settings before querying Docker or replacing
-the saved URL. Missing credentials for a custom database role or a failed
-container lookup leave the previous URL intact.
+After a successful web launch or creation, the harness reads only
+`APP_PUBLIC_BASE_URL` from the regular web container of this worktree.
+This includes stopped containers created with `dc create web` or
+`dc up --no-start web` and the web dependency of `dc run --rm caddy …`.
+A one-off web container is never the source. With `--no-recreate`, the
+existing container's URL wins. A failed build, an ambiguous lookup or
+a different project selected with `-p` leaves the saved URL unchanged.
+Redefine `dc` and `portal_compose` in any open shells using the current
+examples. The functions need to return control to the harness after Docker
+exits to update Playwright's metadata.
 
 The helper recognizes explicit Boolean options such as `--no-recreate=true`
 and `--no-deps=false`. The last assignment wins when an option is repeated.
@@ -448,11 +450,10 @@ npm run repo:up -- --reuse
 
 dc() {
   ./.venv/bin/python -c '
-import os, sys
+import sys
 from scripts import repo
 
-command, environment = repo.development_compose_invocation(repo.load_worktree_runtime(), *sys.argv[1:])
-os.execvpe(command[0], command, environment)
+raise SystemExit(repo.development_compose_cli(sys.argv[1:]))
 ' "$@"
 }
 dc config --quiet

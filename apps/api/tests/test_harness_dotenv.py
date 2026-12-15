@@ -23,6 +23,15 @@ from scripts import repo
 from .support.backend_consumers import backend_consumer
 
 
+def invoke_compose(config: repo.RuntimeConfig, *arguments: str) -> tuple[list[str], dict[str, str]]:
+    """Exercise the whole helper with a successful, isolated Compose process."""
+    with patch.object(repo, "run") as run:
+        repo.run_development_compose(config, *arguments)
+    run.assert_called_once()
+    assert not run.call_args.kwargs["echo"]
+    return run.call_args.args[0], run.call_args.kwargs["env"]
+
+
 @pytest.fixture
 def isolated_runtime(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> repo.RuntimeConfig:
     harness = tmp_path / ".harness"
@@ -34,6 +43,10 @@ def isolated_runtime(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> repo.Ru
     monkeypatch.setattr(repo, "read_dotenv", lambda: reader(tmp_path / ".env"))
     monkeypatch.setattr(repo, "tool", lambda name: name)
     monkeypatch.setattr(repo, "port_is_free", lambda port: True)
+    # By default simulate a recreated service. Retained and failed launches override this.
+    monkeypatch.setattr(
+        repo, "_web_container_origin", lambda config: repo.runtime_metadata(config)["APP_PUBLIC_BASE_URL"]
+    )
     for name in ("SMTP_PASSWORD", "SMTP_HOST", "LBX_SERVER_PASSWORD", "KERNEL_MOCK_TOKEN"):
         monkeypatch.delenv(name, raising=False)
     monkeypatch.setenv("APP_ENV", "development")
@@ -367,7 +380,7 @@ def test_teardown_cannot_override_worktree_origin_from_shell(
     repo.write_runtime(isolated_runtime)
     monkeypatch.setenv("APP_PUBLIC_BASE_URL", "invalid-origin")
     monkeypatch.setenv("CORS_ALLOW_ORIGINS", "invalid-origin")
-    _, environment = repo.development_compose_invocation(isolated_runtime, "down")
+    _, environment = invoke_compose(isolated_runtime, "down")
     # Compose reads these values from the protected worktree file.
     assert "APP_PUBLIC_BASE_URL" not in environment
     assert "CORS_ALLOW_ORIGINS" not in environment
@@ -547,7 +560,7 @@ def test_compose_preserves_web_origin(
     with repo.RUNTIME_ENV.open("a", encoding="utf-8") as legacy:
         legacy.write("SMTP_PASSWORD=synthetic-stale\n")
     monkeypatch.setenv("APP_PUBLIC_BASE_URL", "https://temporary.example")
-    _, child = repo.development_compose_invocation(isolated_runtime, *arguments)
+    _, child = invoke_compose(isolated_runtime, *arguments)
     assert child["APP_PUBLIC_BASE_URL"] == "https://temporary.example"
     assert repo.RUNTIME_ENV.read_bytes() == original
     assert_private_path(repo.RUNTIME_ENV)
@@ -559,7 +572,7 @@ def test_compose_updates_web_origin(
 ) -> None:
     repo.write_runtime(isolated_runtime)
     monkeypatch.setenv("APP_PUBLIC_BASE_URL", "https://temporary.example")
-    repo.development_compose_invocation(isolated_runtime, "up", *arguments)
+    invoke_compose(isolated_runtime, "up", *arguments)
     assert "APP_PUBLIC_BASE_URL=https://temporary.example" in repo.RUNTIME_ENV.read_text().splitlines()
 
 
@@ -583,14 +596,11 @@ def test_compose_creates_web_after_down(
     origin = "https://configured.example"
     (repo.ROOT / ".env").write_text(f"APP_PUBLIC_BASE_URL={origin}\n", encoding="utf-8")
     repo.write_runtime(isolated_runtime)
-    repo.development_compose_invocation(isolated_runtime, "down")
+    invoke_compose(isolated_runtime, "down")
     before = repo.RUNTIME_ENV.read_bytes()
-    with patch.object(repo, "_web_container_exists", return_value=False) as exists:
-        _, child = repo.development_compose_invocation(isolated_runtime, *arguments)
-    if "--no-recreate" in arguments:
-        exists.assert_called_once_with(isolated_runtime)
-    else:
-        exists.assert_not_called()
+    with patch.object(repo, "_web_container_origin", return_value=origin) as inspect:
+        _, child = invoke_compose(isolated_runtime, *arguments)
+    inspect.assert_called_once_with(isolated_runtime)
     assert child["APP_PUBLIC_BASE_URL"] == origin
     created = repo.RUNTIME_ENV.read_bytes()
     assert created != before
@@ -598,7 +608,7 @@ def test_compose_creates_web_after_down(
     expected_cors = f"http://localhost:{repo.runtime_caddy_port(isolated_runtime)},{origin}"
     assert child["CORS_ALLOW_ORIGINS"] == expected_cors
     assert f"CORS_ALLOW_ORIGINS={expected_cors}" in created.decode().splitlines()
-    repo.development_compose_invocation(isolated_runtime, "start", "web")
+    invoke_compose(isolated_runtime, "start", "web")
     assert repo.RUNTIME_ENV.read_bytes() == created
 
 
@@ -618,9 +628,9 @@ def test_rejected_launch_preserves_web_origin(
     else:
         monkeypatch.setenv("MAPPING_OPERATOR_LOCK_FILE", "invalid\npath")
 
-    with patch.object(repo, "_web_container_exists", return_value=False) as exists:
+    with patch.object(repo, "_web_container_origin") as exists:
         with pytest.raises(repo.HarnessError):
-            repo.development_compose_invocation(isolated_runtime, *arguments)
+            invoke_compose(isolated_runtime, *arguments)
     assert repo.RUNTIME_ENV.read_bytes() == original
     exists.assert_not_called()
 
@@ -660,18 +670,20 @@ def test_compose_boolean_options(
     repo.write_runtime(isolated_runtime)
     original = repo.RUNTIME_ENV.read_bytes()
     monkeypatch.setenv("APP_PUBLIC_BASE_URL", "https://next.example")
-    with patch.object(repo, "_web_container_exists", return_value=existing) as exists:
-        command, child = repo.development_compose_invocation(isolated_runtime, *arguments)
+    active = repo.runtime_metadata(isolated_runtime, use_launch_origin=False)["APP_PUBLIC_BASE_URL"]
+    observed = active if existing else "https://next.example"
+    with patch.object(repo, "_web_container_origin", return_value=observed) as inspect:
+        command, child = invoke_compose(isolated_runtime, *arguments)
     assert command[-len(arguments) :] == list(arguments)
     assert child["APP_PUBLIC_BASE_URL"] == "https://next.example"
     if updates:
         assert "APP_PUBLIC_BASE_URL=https://next.example" in repo.RUNTIME_ENV.read_text().splitlines()
     else:
         assert repo.RUNTIME_ENV.read_bytes() == original
-    if existing is None:
-        exists.assert_not_called()
+    if existing or updates:
+        inspect.assert_called_once_with(isolated_runtime)
     else:
-        exists.assert_called_once_with(isolated_runtime)
+        inspect.assert_not_called()
 
 
 @pytest.mark.parametrize("arguments", [("down", "--dry-run=true"), ("--dry-run", "down"), ("down", "--help")])
@@ -679,7 +691,7 @@ def test_preview_down_preserves_saved_origin(isolated_runtime: repo.RuntimeConfi
     (repo.ROOT / ".env").write_text("APP_PUBLIC_BASE_URL=https://active.example\n", encoding="utf-8")
     repo.write_runtime(isolated_runtime)
     original = repo.RUNTIME_ENV.read_bytes()
-    repo.development_compose_invocation(isolated_runtime, *arguments)
+    invoke_compose(isolated_runtime, *arguments)
     assert repo.RUNTIME_ENV.read_bytes() == original
 
 
@@ -687,9 +699,9 @@ def test_compose_boolean_validation_stops_at_exec(isolated_runtime: repo.Runtime
     repo.write_runtime(isolated_runtime)
     original = repo.RUNTIME_ENV.read_bytes()
     with pytest.raises(repo.HarnessError, match="Invalid boolean"):
-        repo.development_compose_invocation(isolated_runtime, "up", "--no-recreate=invalid", "web")
+        invoke_compose(isolated_runtime, "up", "--no-recreate=invalid", "web")
     payload = ("exec", "web", "echo", "--no-recreate=invalid")
-    command, _ = repo.development_compose_invocation(isolated_runtime, *payload)
+    command, _ = invoke_compose(isolated_runtime, *payload)
     assert command[-len(payload) :] == list(payload)
     assert repo.RUNTIME_ENV.read_bytes() == original
 
@@ -702,31 +714,49 @@ def test_no_recreate_preserves_existing_web(
     repo.write_runtime(isolated_runtime)
     original = repo.RUNTIME_ENV.read_bytes()
     monkeypatch.setenv("APP_PUBLIC_BASE_URL", "https://temporary.example")
-    with patch.object(repo, "_web_container_exists", return_value=True) as exists:
-        _, child = repo.development_compose_invocation(isolated_runtime, command, "--no-recreate", service)
-    exists.assert_called_once_with(isolated_runtime)
+    active = repo.runtime_metadata(isolated_runtime, use_launch_origin=False)["APP_PUBLIC_BASE_URL"]
+    with patch.object(repo, "_web_container_origin", return_value=active) as inspect:
+        _, child = invoke_compose(isolated_runtime, command, "--no-recreate", service)
+    inspect.assert_called_once_with(isolated_runtime)
     assert child["APP_PUBLIC_BASE_URL"] == "https://temporary.example"
     assert repo.RUNTIME_ENV.read_bytes() == original
 
 
-@pytest.mark.parametrize("output", [b"", b"synthetic-container\n"])
-def test_web_container_lookup(isolated_runtime: repo.RuntimeConfig, output: bytes) -> None:
-    with patch.object(repo.subprocess, "run", return_value=Mock(stdout=output)) as lookup:
-        assert repo._web_container_exists(isolated_runtime) is bool(output)
-    command = lookup.call_args.args[0]
+def test_web_container_lookup(monkeypatch: pytest.MonkeyPatch) -> None:
+    config = repo.runtime_config()
+    monkeypatch.setattr(repo, "tool", lambda name: name)
+    container = "a" * 64
+    outputs = [Mock(stdout=container.encode()), Mock(stdout=b'"APP_PUBLIC_BASE_URL=https://actual.example"\n')]
+    with patch.object(repo.subprocess, "run", side_effect=outputs) as lookup:
+        assert repo._web_container_origin(config) == "https://actual.example"
+    listing, inspect = lookup.call_args_list
+    command = listing.args[0]
     assert command[:5] == ["docker", "container", "ls", "--all", "--quiet"]
-    assert f"label=com.docker.compose.project={isolated_runtime.compose_project}" in command
+    assert f"label=com.docker.compose.project={config.compose_project}" in command
     assert "label=com.docker.compose.service=web" in command
     assert "label=com.docker.compose.oneoff=False" in command
-    assert lookup.call_args.kwargs["check"] and lookup.call_args.kwargs["capture_output"]
+    assert inspect.args[0][:4] == ["docker", "container", "inspect", "--format"]
+    assert "APP_PUBLIC_BASE_URL" in inspect.args[0][4]
+    assert inspect.args[0][-1] == container
+    for call in lookup.call_args_list:
+        assert call.kwargs["check"] and call.kwargs["capture_output"]
+
+
+@pytest.mark.parametrize("output", [b"", b"a" * 64 + b"\n" + b"b" * 64])
+def test_ambiguous_web_container_fails_closed(monkeypatch: pytest.MonkeyPatch, output: bytes) -> None:
+    monkeypatch.setattr(repo, "tool", lambda name: name)
+    with patch.object(repo.subprocess, "run", return_value=Mock(stdout=output)) as lookup:
+        with pytest.raises(repo.HarnessError, match="exactly one"):
+            repo._web_container_origin(repo.runtime_config())
+    lookup.assert_called_once()
 
 
 def test_failed_lookup_preserves_metadata(isolated_runtime: repo.RuntimeConfig) -> None:
     repo.write_runtime(isolated_runtime)
     original = repo.RUNTIME_ENV.read_bytes()
-    with patch.object(repo.subprocess, "run", side_effect=OSError):
-        with pytest.raises(repo.HarnessError, match="existing web container"):
-            repo.development_compose_invocation(isolated_runtime, "up", "--no-recreate", "web")
+    with patch.object(repo, "_web_container_origin", side_effect=repo.HarnessError("lookup failed")):
+        with pytest.raises(repo.HarnessError, match="lookup failed"):
+            invoke_compose(isolated_runtime, "up", "--no-recreate", "web")
     assert repo.RUNTIME_ENV.read_bytes() == original
 
 
@@ -748,7 +778,7 @@ def test_caddy_web_dependency(
     repo.write_runtime(isolated_runtime)
     source.write_text("APP_PUBLIC_BASE_URL=https://next.example\n", encoding="utf-8")
 
-    _, child = repo.development_compose_invocation(isolated_runtime, "up", *options)
+    _, child = invoke_compose(isolated_runtime, "up", *options)
     assert child["APP_PUBLIC_BASE_URL"] == "https://next.example"
     expected = "https://next.example" if launches_web else "https://active.example"
     saved = repo.RUNTIME_ENV.read_text(encoding="utf-8").splitlines()
@@ -782,7 +812,7 @@ def test_inspect_existing_stack(
         monkeypatch.setenv("KERNEL_MOCK_ENABLED", "1")
         monkeypatch.delenv("KERNEL_SERVICE_TOKEN", raising=False)
 
-    command, child = repo.development_compose_invocation(repo.load_worktree_runtime(), *arguments)
+    command, child = invoke_compose(repo.load_worktree_runtime(), *arguments)
     assert command[-len(arguments) :] == list(arguments)
     assert command[command.index("--env-file") + 1] == str(repo.RUNTIME_ENV)
     assert child["POSTGRES_DB"] == isolated_runtime.database_name
@@ -796,7 +826,7 @@ def test_inspect_existing_stack(
         # Only existing containers may use interpolation placeholders.
         assert child.get("KERNEL_MOCK_TOKEN") and child.get("KERNEL_SERVICE_TOKEN")
     with pytest.raises(repo.HarnessError):
-        repo.development_compose_invocation(isolated_runtime, "up", "-d", "web")
+        invoke_compose(isolated_runtime, "up", "-d", "web")
     assert repo.RUNTIME_ENV.read_bytes() == original
 
 
@@ -826,7 +856,7 @@ def test_compose_down_service_scope(
     source.write_text("APP_PUBLIC_BASE_URL=\n", encoding="utf-8")
     monkeypatch.setenv("POSTGRES_USER", "custom_role")
     monkeypatch.delenv("POSTGRES_PASSWORD", raising=False)
-    command, _ = repo.development_compose_invocation(isolated_runtime, *arguments)
+    command, _ = invoke_compose(isolated_runtime, *arguments)
     assert command[-len(arguments) :] == list(arguments)
     if removes_web:
         local = f"http://localhost:{repo.runtime_caddy_port(isolated_runtime)}"
@@ -853,7 +883,7 @@ def test_missing_mock_input_blocks_launch_before_publication(
             if entrypoint == "repo:up":
                 repo.cmd_up(Namespace(port_offset=41, reuse=True))
             else:
-                repo.development_compose_invocation(isolated_runtime, entrypoint, "web")
+                invoke_compose(isolated_runtime, entrypoint, "web")
     run.assert_not_called()
     assert (repo.RUNTIME_ENV.read_bytes(), repo.RUNTIME_JSON.read_bytes()) == saved
 
@@ -872,10 +902,10 @@ def test_mock_launch_validates_effective_credentials(
         encoding="utf-8",
     )
     with pytest.raises(repo.HarnessError, match="KERNEL_SERVICE_TOKEN"):
-        repo.development_compose_invocation(isolated_runtime, "create", "web")
+        invoke_compose(isolated_runtime, "create", "web")
     assert repo.RUNTIME_ENV.read_bytes() == original
     monkeypatch.delenv("KERNEL_SERVICE_TOKEN")
-    _, child = repo.development_compose_invocation(isolated_runtime, "create", "web")
+    _, child = invoke_compose(isolated_runtime, "create", "web")
     if any(child.get(key) != marker for key in ("KERNEL_MOCK_TOKEN", "KERNEL_SERVICE_TOKEN")):
         pytest.fail("The enabled mock did not receive its required inputs")
     saved = repo.RUNTIME_ENV.read_text(encoding="utf-8")
@@ -900,15 +930,10 @@ def test_other_compose_project_leaves_web_alone(
     repo.write_runtime(isolated_runtime)
     original = repo.RUNTIME_ENV.read_bytes()
     monkeypatch.setenv("APP_PUBLIC_BASE_URL", "https://other.example")
-    with (
-        patch.object(repo, "run") as run,
-        patch.object(repo, "_web_container_origin", create=True) as inspect,
-        patch.object(repo, "_web_container_exists", return_value=False, create=True) as lookup,
-    ):
+    with patch.object(repo, "run") as run, patch.object(repo, "_web_container_origin") as inspect:
         repo.run_development_compose(isolated_runtime, *arguments)
     assert run.call_args.args[0][-len(arguments) :] == list(arguments)
     inspect.assert_not_called()
-    lookup.assert_not_called()
     assert repo.RUNTIME_ENV.read_bytes() == original
 
 
@@ -953,7 +978,7 @@ def test_compose_run_tracks_regular_web_dependency(
     monkeypatch.setenv("APP_PUBLIC_BASE_URL", "https://attempted.example")
     with (
         patch.object(repo, "run") as run,
-        patch.object(repo, "_web_container_origin", return_value="https://observed.example", create=True) as inspect,
+        patch.object(repo, "_web_container_origin", return_value="https://observed.example") as inspect,
     ):
         repo.run_development_compose(isolated_runtime, *arguments)
     assert run.call_args.args[0][-len(arguments) :] == list(arguments)
@@ -963,6 +988,40 @@ def test_compose_run_tracks_regular_web_dependency(
     else:
         inspect.assert_not_called()
         assert repo.RUNTIME_ENV.read_bytes() == original
+
+
+def test_compose_cli_preserves_exit_status_and_output(
+    isolated_runtime: repo.RuntimeConfig, capsys: pytest.CaptureFixture[str]
+) -> None:
+    repo.write_runtime(isolated_runtime)
+    payload = "synthetic-opaque-argument"
+    failure = repo.subprocess.CalledProcessError(17, ["docker", "compose", "exec", "web", payload])
+    with patch.object(repo.subprocess, "run", side_effect=failure):
+        assert repo.development_compose_cli(["exec", "web", payload]) == 17
+    output = capsys.readouterr()
+    assert output.out == output.err == ""
+
+
+def test_compose_cli_publishes_only_after_observation(
+    isolated_runtime: repo.RuntimeConfig, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    repo.write_runtime(isolated_runtime)
+    original = repo.RUNTIME_ENV.read_bytes()
+    monkeypatch.setenv("APP_PUBLIC_BASE_URL", "https://requested.example")
+
+    def observed(config: repo.RuntimeConfig) -> str:
+        assert config == isolated_runtime
+        run.assert_called_once()
+        assert repo.RUNTIME_ENV.read_bytes() == original
+        return "https://observed.example"
+
+    arguments = ["-p", "other", "--project-name", isolated_runtime.compose_project, "up", "-d", "--build", "web"]
+    with patch.object(repo, "run") as run, patch.object(repo, "_web_container_origin", side_effect=observed):
+        assert repo.development_compose_cli(arguments) == 0
+    saved = repo.RUNTIME_ENV.read_text().splitlines()
+    assert "APP_PUBLIC_BASE_URL=https://observed.example" in saved
+    local = f"http://localhost:{repo.runtime_caddy_port(isolated_runtime)}"
+    assert f"CORS_ALLOW_ORIGINS={local},https://observed.example" in saved
 
 
 def test_rewrite_failure_blocks_legacy_reuse(

@@ -178,16 +178,16 @@ Use `repo:up -- --reuse` after changing `.env`.
 
 For an existing harness, this helper uses the same worktree checks and live
 settings as `repo:up`. It forwards the environment without printing it.
+Redefine the function in existing shells so the harness can read the web
+container's public URL after Compose returns.
 
 ```bash
 portal_compose() {
-  .venv/bin/python - "$@" <<'PYCOMPOSE'
-import os
+  .venv/bin/python -c '
 import sys
 from scripts import repo
-command, environment = repo.development_compose_invocation(repo.load_worktree_runtime(), *sys.argv[1:])
-os.execvpe(command[0], command, environment)
-PYCOMPOSE
+raise SystemExit(repo.development_compose_cli(sys.argv[1:]))
+' "$@"
 }
 portal_compose restart api web
 portal_compose up -d --build api web

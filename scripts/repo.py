@@ -144,9 +144,10 @@ def run(
     check: bool = True,
     capture: bool = False,
     env: dict[str, str] | None = None,
+    echo: bool = True,
 ) -> subprocess.CompletedProcess[str]:
-    display = subprocess.list2cmdline(command)
-    print(f"+ {display}")
+    if echo:
+        print(f"+ {subprocess.list2cmdline(command)}")
     return subprocess.run(
         command,
         cwd=cwd,
@@ -652,15 +653,19 @@ def write_runtime(config: RuntimeConfig) -> None:
     _write_runtime_metadata(config)
 
 
-def _write_runtime_metadata(
-    config: RuntimeConfig, *, use_launch_origin: bool = True, environ: Mapping[str, str] | None = None,
-) -> None:
-    metadata = runtime_metadata(config, use_launch_origin=use_launch_origin, environ=environ)
+def _prepare_runtime_directories() -> None:
     HARNESS_DIR.mkdir(parents=True, exist_ok=True, mode=0o700)
     protect_private_directory(HARNESS_DIR)
     lock_directory = HARNESS_DIR / "operator"
     lock_directory.mkdir(exist_ok=True, mode=0o700)
     protect_private_directory(lock_directory)
+
+
+def _write_runtime_metadata(
+    config: RuntimeConfig, *, use_launch_origin: bool = True, environ: Mapping[str, str] | None = None,
+) -> None:
+    metadata = runtime_metadata(config, use_launch_origin=use_launch_origin, environ=environ)
+    _prepare_runtime_directories()
     write_protected_runtime_env_file(RUNTIME_ENV, metadata_contents(metadata))
     # Publish authoritative offsets only after the protected replacement succeeds.
     _write_runtime_file(RUNTIME_JSON, json.dumps(asdict(config), indent=2) + "\n")
@@ -700,14 +705,14 @@ def kernel_mock_enabled() -> bool:
     return enabled == "1"
 
 
-def compose_command(config: RuntimeConfig) -> list[str]:
+def compose_command(config: RuntimeConfig, *, env_file: Path | None = None) -> list[str]:
     command = [
         tool("docker"),
         "compose",
         "--project-name",
         config.compose_project,
         "--env-file",
-        str(RUNTIME_ENV),
+        str(RUNTIME_ENV if env_file is None else env_file),
         "-f",
         str(ROOT / "docker-compose.yml"),
         "-f",
@@ -882,8 +887,7 @@ def cmd_up(args: argparse.Namespace) -> None:
             f"Ports are busy: {busy}. If this worktree already runs, pass --reuse; "
             "otherwise choose --port-offset."
         )
-    command, environment = development_compose_invocation(config, "up", "-d", "--build", initialize_runtime=True)
-    run(command, env=environment)
+    run_development_compose(config, "up", "-d", "--build", initialize_runtime=True)
     print(json.dumps(asdict(config), indent=2))
 
 
@@ -978,21 +982,37 @@ def development_compose_environment(config: RuntimeConfig, *, command: str) -> d
     return environment
 
 
-def _web_container_exists(config: RuntimeConfig) -> bool:
-    """Include stopped Compose services, excluding one-off runs and other worktrees."""
+def _web_container_origin(config: RuntimeConfig) -> str:
+    """Read only the public URL of this worktree's regular (possibly stopped) web service."""
+    docker = tool("docker")
     try:
         result = subprocess.run(
             [
-                tool("docker"), "container", "ls", "--all", "--quiet",
+                docker, "container", "ls", "--all", "--quiet", "--no-trunc",
                 "--filter", f"label=com.docker.compose.project={config.compose_project}",
                 "--filter", "label=com.docker.compose.service=web",
                 "--filter", "label=com.docker.compose.oneoff=False",
             ],
             check=True, capture_output=True, timeout=15,
         )
-    except (OSError, subprocess.SubprocessError):
-        raise HarnessError("Cannot check for an existing web container before --no-recreate") from None
-    return bool(result.stdout.strip())
+        container = result.stdout.decode("ascii").strip()
+        if not re.fullmatch(r"[0-9a-f]{64}", container):
+            raise HarnessError("Expected exactly one regular web container for this worktree")
+        # Filter inside Docker's formatter. Never collect the container's full environment.
+        template = (
+            '{{range .Config.Env}}{{if eq (index (split . "=") 0) "APP_PUBLIC_BASE_URL"}}'
+            '{{println (json .)}}{{end}}{{end}}'
+        )
+        inspected = subprocess.run(
+            [docker, "container", "inspect", "--format", template, container],
+            check=True, capture_output=True, timeout=15,
+        )
+        entry = json.loads(inspected.stdout)
+    except (OSError, subprocess.SubprocessError, ValueError):
+        raise HarnessError("Cannot read the web container's public URL") from None
+    if not isinstance(entry, str) or not entry.startswith("APP_PUBLIC_BASE_URL="):
+        raise HarnessError("Missing APP_PUBLIC_BASE_URL in the web container")
+    return entry.partition("=")[2]
 
 
 def _compose_boolean(name: str, value: str) -> bool:
@@ -1009,30 +1029,51 @@ class _ComposeWebAction:
     command: str
     preview: bool = False
     targets_web: bool = False
-    no_recreate: bool = False
+    project: str | None = None
 
 
 # Consume separate values both before and after the subcommand. Inline values
 # (--progress=plain, -fpath) already occupy a single argument.
 _COMPOSE_VALUE_OPTIONS = frozenset({
-    "--ansi", "--parallel", "--progress", "--profile", "--project-name", "-p",
+    "--ansi", "--parallel", "--progress", "--profile",
     "--file", "-f", "--env-file", "--project-directory", "--workdir", "--insecure-registry",
     "--attach", "--no-attach", "--exit-code-from", "--pull", "--scale",
     "--timeout", "-t", "--wait-timeout", "--rmi",
 })
 
 
+_RUN_VALUE_OPTIONS = frozenset({
+    "--cap-add", "--cap-drop", "--entrypoint", "--env", "-e", "--env-from-file", "--label", "-l",
+    "--name", "--publish", "-p", "--user", "-u", "--volume", "-v", "-w",
+})
+
+
 def _compose_web_action(arguments: tuple[str, ...]) -> _ComposeWebAction:
     """Read only the command and options needed to select the saved origin."""
     command = ""
+    project = None
     options = iter(arguments)
     services: set[str] = set()
     flags = {"--no-deps": False, "--no-recreate": False, "--dry-run": False, "--help": False}
     for item in options:
         if item == "--":
-            services.update(options)
+            if command == "run":
+                services.add(next(options, ""))
+            else:
+                services.update(options)
             break
-        if item in _COMPOSE_VALUE_OPTIONS:
+        # After 'run', -p publishes a port. All words after its service are opaque.
+        if item == "--project-name" or (command != "run" and item == "-p"):
+            project = next(options, "")
+            if not project:
+                raise HarnessError("Missing Compose project name")
+            continue
+        if item.startswith("--project-name=") or (command != "run" and item.startswith("-p")):
+            project = item.partition("=")[2] if item.startswith("--") else item[2:].removeprefix("=")
+            if not project:
+                raise HarnessError("Missing Compose project name")
+            continue
+        if item in _COMPOSE_VALUE_OPTIONS or (command == "run" and item in _RUN_VALUE_OPTIONS):
             if next(options, None) is None:
                 raise HarnessError(f"Missing value for Compose option {item}")
             continue
@@ -1044,50 +1085,69 @@ def _compose_web_action(arguments: tuple[str, ...]) -> _ComposeWebAction:
             flags[name] = not separator or _compose_boolean(name, value)
         elif not command and not item.startswith("-"):
             command = item
-            if command not in {"up", "create", "down"}:
-                # In particular, do not interpret the payload of exec or run.
-                return _ComposeWebAction(command)
+            if command not in {"up", "create", "down", "run"}:
+                return _ComposeWebAction(command, project=project)
         elif not item.startswith("-"):
             services.add(item)
+            if command == "run":
+                break
 
     # Caddy brings up its web dependency. Scoped down removes only named services.
-    targets_web = not services or "web" in services
-    if command in {"up", "create"} and "caddy" in services and not flags["--no-deps"]:
+    targets_web = command in {"up", "create", "down"} and (not services or "web" in services)
+    if command in {"up", "create", "run"} and "caddy" in services and not flags["--no-deps"]:
         targets_web = True
     return _ComposeWebAction(
         command,
         preview=flags["--dry-run"] or flags["--help"],
-        targets_web=command in {"up", "create", "down"} and targets_web,
-        no_recreate=flags["--no-recreate"],
+        targets_web=targets_web,
+        project=project,
     )
 
 
-def development_compose_invocation(
+def run_development_compose(
     config: RuntimeConfig, *arguments: str, initialize_runtime: bool = False,
-) -> tuple[list[str], dict[str, str]]:
+) -> None:
+    """Run Compose first. Only a verified web configuration can replace the saved origin."""
     action = _compose_web_action(arguments)
-    # Reject invalid inputs before a Docker lookup or any change to Playwright's saved origin.
     environment = development_compose_environment(config, command=action.command)
-    compose = compose_command(config)
-    if action.preview or not action.targets_web:
-        _sync_saved_web_metadata(config)
-    elif action.command == "down":
-        ensure_runtime_metadata(config, use_launch_origin=False)
-    elif action.no_recreate and RUNTIME_ENV.exists() and _web_container_exists(config):
-        _sync_saved_web_metadata(config)
+    local_project = action.project is None or action.project == config.compose_project
+
+    if initialize_runtime or not local_project:
+        # A new offset or another project must not overwrite the active stack's files.
+        _prepare_runtime_directories()
+        with tempfile.TemporaryDirectory(dir=HARNESS_DIR) as temporary:
+            staged = Path(temporary) / "compose.env"
+            defaults = runtime_metadata(config, use_launch_origin=False)
+            write_protected_runtime_env_file(staged, metadata_contents(defaults))
+            command = [*compose_command(config, env_file=staged), *arguments]
+            run(command, env=environment, echo=False)
     else:
-        public = {"APP_PUBLIC_BASE_URL": environment["APP_PUBLIC_BASE_URL"]}
-        if initialize_runtime:
-            # repo:up also publishes the selected port offset, only after validation.
-            _write_runtime_metadata(config, environ=public)
-        else:
-            ensure_runtime_metadata(config, environ=public)
-    return [*compose, *arguments], environment
+        _sync_saved_web_metadata(config)
+        run([*compose_command(config), *arguments], env=environment, echo=False)
+
+    if not local_project or action.preview or not action.targets_web:
+        return
+    if action.command == "down":
+        ensure_runtime_metadata(config, use_launch_origin=False)
+        return
+    # Compose may retain an existing container, including with --no-recreate.
+    public = {"APP_PUBLIC_BASE_URL": _web_container_origin(config)}
+    if initialize_runtime:
+        _write_runtime_metadata(config, environ=public)
+    else:
+        ensure_runtime_metadata(config, environ=public)
 
 
-def run_development_compose(config: RuntimeConfig, *arguments: str) -> None:
-    command, environment = development_compose_invocation(config, *arguments)
-    run(command, env=environment)
+def development_compose_cli(arguments: list[str]) -> int:
+    """Keep stdout usable for pipelines and never echo an exec/run payload on failure."""
+    try:
+        run_development_compose(load_worktree_runtime(), *arguments)
+    except subprocess.CalledProcessError as exc:
+        return exc.returncode
+    except (HarnessError, OSError) as exc:
+        print(f"ERROR: {exc}", file=sys.stderr)
+        return 1
+    return 0
 
 
 def cmd_down(_: argparse.Namespace) -> None:
