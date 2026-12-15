@@ -79,6 +79,17 @@ Five regressions on `56bc1cf4` cover DNS case, default and custom ports,
 IPv6 compression and host-only public URL overrides. Preserve the web
 launch metadata while resolving direct API and migration settings in memory.
 
+## Browser URL parsing and Compose queries
+
+On `f45ea061`, 17 of 19 focused cases failed. Use the web runtime's URL
+parser for custom origins and reject hosts that would split the CORS list.
+Check exact preflight response headers for international names, numeric IPv4
+and encoded hosts, including denial of unrelated origins. Verify that commands
+leaving web unchanged scrub old credentials without changing its saved URL.
+All 19 cases passed after the fix. Local Compose configuration matched Node
+for seven synthetic URLs. The Playwright loader retained the launch origin
+after `config --quiet` with a different shell origin.
+
 ## Follow-up after merge
 
 Confirm CodeQL alert #7 against the updated default branch. Review any

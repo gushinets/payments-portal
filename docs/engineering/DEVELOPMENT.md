@@ -32,6 +32,12 @@ Playwright accepts an explicit `PLAYWRIGHT_DATABASE_URL`. Teardown does not need
 the startup credentials. If `APP_PUBLIC_BASE_URL` is empty or invalid, teardown
 uses the saved worktree's local origin. Correct the value before starting again.
 
+For a custom public URL the harness uses Node.js to derive the same CORS
+origin as the web app, including international hostnames and IPv4 aliases.
+A temporary shell override reaches the requested Compose command. Commands
+such as `dc config --quiet`, `dc logs web` and API-only updates preserve the
+saved web origin used by Playwright. Recreate web to change its launch URL.
+
 On first use by the harness, a legacy generated env file is replaced from
 worktree metadata. Do not rely on it as the only copy of private inputs.
 If metadata is missing, follow [worktree recovery](TESTING.md#recovering-worktree-runtime-metadata).

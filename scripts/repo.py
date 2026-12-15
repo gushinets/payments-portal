@@ -21,6 +21,7 @@ import urllib.parse
 import urllib.request
 import uuid
 from dataclasses import dataclass, asdict
+from functools import lru_cache
 from pathlib import Path
 from typing import Any, Callable, Iterable, Mapping, get_type_hints
 
@@ -515,21 +516,37 @@ def runtime_metadata(
     }
 
 
-def browser_origin(origin: urllib.parse.SplitResult) -> str:
-    """Serialize a validated HTTP(S) origin for comparison with browser Origin headers."""
-    host = origin.hostname
-    if not host:
-        raise HarnessError("APP_PUBLIC_BASE_URL must have a host")
+_BROWSER_ORIGIN_SCRIPT = """
+try {
+  const url = new URL(require("node:fs").readFileSync(0, "utf8"));
+  if (!["http:", "https:"].includes(url.protocol) || url.username || url.password ||
+      url.pathname !== "/" || url.search || url.hash || url.origin.includes(",")) {
+    process.exit(1);
+  }
+  process.stdout.write(url.origin);
+} catch {
+  process.exit(1);
+}
+"""
+
+
+@lru_cache(maxsize=32)
+def browser_origin(value: str) -> str:
+    """Match the web app's WHATWG host parsing, including IDNs and numeric IPv4."""
+    # Generated worktree origins also need to work during teardown without Node.
+    if re.fullmatch(r"http://localhost:[1-9][0-9]{0,4}", value) and not value.endswith(":80"):
+        return value
     try:
-        if ":" in host:
-            host = f"[{ipaddress.IPv6Address(host).compressed}]"
-        else:
-            host = host.encode("idna").decode("ascii").lower()
-    except (UnicodeError, ValueError):
-        raise HarnessError("APP_PUBLIC_BASE_URL must have a valid host") from None
-    default_port = 443 if origin.scheme == "https" else 80
-    port = "" if origin.port in (None, default_port) else f":{origin.port}"
-    return f"{origin.scheme}://{host}{port}"
+        result = subprocess.run(
+            [tool("node"), "-e", _BROWSER_ORIGIN_SCRIPT],
+            input=value, encoding="utf-8", capture_output=True, timeout=10, check=False,
+            env={key: os.environ[key] for key in ("PATH", "SYSTEMROOT") if key in os.environ},
+        )
+    except (OSError, subprocess.SubprocessError, UnicodeError):
+        raise HarnessError("Could not parse APP_PUBLIC_BASE_URL with Node.js") from None
+    if result.returncode or not result.stdout:
+        raise HarnessError("APP_PUBLIC_BASE_URL must be a valid HTTP(S) origin for the CORS list")
+    return result.stdout
 
 
 def development_origins(
@@ -543,13 +560,14 @@ def development_origins(
             origin.scheme in {"http", "https"} and origin.hostname and origin.username is None
             and origin.path in {"", "/"} and not origin.query and not origin.fragment
             and (origin.port is None or origin.port > 0)
+            and "\\" not in app_public_base_url
             and not any(char.isspace() or ord(char) < 32 for char in app_public_base_url)
         )
     except ValueError:
         valid = False
     if not valid:
         raise HarnessError("APP_PUBLIC_BASE_URL must be a public HTTP(S) origin")
-    public_origin = browser_origin(origin)
+    public_origin = browser_origin(app_public_base_url)
     cors_allow_origins = caddy_origin
     if public_origin != caddy_origin:
         cors_allow_origins = f"{caddy_origin},{public_origin}"
@@ -938,12 +956,29 @@ def development_compose_environment(config: RuntimeConfig, *, teardown: bool = F
     return environment
 
 
+def _launches_web(arguments: tuple[str, ...]) -> bool:
+    if arguments[:1] != ("up",) or {"--no-recreate", "--no-start", "--dry-run", "--help", "-h"}.intersection(arguments):
+        return False
+    # A bare up targets the entire stack. Option values are not service names.
+    options = iter(arguments[1:])
+    services = set()
+    for item in options:
+        if item in {"--attach", "--no-attach", "--exit-code-from", "--pull", "--scale", "-t", "--timeout", "--wait-timeout"}:
+            next(options, None)
+        elif not item.startswith("-"):
+            services.add(item)
+    return not services or "web" in services
+
+
 def development_compose_invocation(
     config: RuntimeConfig, *arguments: str,
 ) -> tuple[list[str], dict[str, str]]:
     teardown = arguments[:1] == ("down",)
     # Down only needs the saved worktree coordinates, even after an invalid .env edit.
-    ensure_runtime_metadata(config, use_launch_origin=not teardown)
+    if teardown or not RUNTIME_ENV.exists() or _launches_web(arguments):
+        ensure_runtime_metadata(config, use_launch_origin=not teardown)
+    else:
+        _sync_saved_web_metadata(config)
     environment = development_compose_environment(config, teardown=teardown)
     return [*compose_command(config), *arguments], environment
 
@@ -3183,7 +3218,7 @@ def cmd_harness_smoke(_: argparse.Namespace) -> None:
     assert env["NEXT_PUBLIC_API_BASE_URL"] == caddy_origin
     cors_origins = set(env["CORS_ALLOW_ORIGINS"].split(","))
     assert caddy_origin in cors_origins
-    assert browser_origin(urllib.parse.urlsplit(env["APP_PUBLIC_BASE_URL"])) in cors_origins
+    assert browser_origin(env["APP_PUBLIC_BASE_URL"]) in cors_origins
     if not re.fullmatch(r"payments-[0-9a-f]{8}", config.compose_project):
         raise HarnessError("Invalid deterministic Compose project name")
     alternative = None
@@ -4273,9 +4308,13 @@ def read_runtime_env(*, environ: Mapping[str, str] | None = None) -> dict[str, s
     if not existing:
         return ensure_runtime_metadata(config, environ=environ)
 
-    # Host commands cannot change the origin of the running web container.
-    # Keep only the validated public origin when scrubbing legacy metadata.
     live = runtime_metadata(config, environ=environ)
+    _sync_saved_web_metadata(config)
+    return live
+
+
+def _sync_saved_web_metadata(config: RuntimeConfig) -> None:
+    """Scrub legacy fields without letting a temporary override replace the web launch origin."""
     stored = runtime_metadata(config, use_launch_origin=False)
     for number, line in enumerate(RUNTIME_ENV.read_text(encoding="utf-8").splitlines(), 1):
         if line.startswith("APP_PUBLIC_BASE_URL="):
@@ -4286,7 +4325,6 @@ def read_runtime_env(*, environ: Mapping[str, str] | None = None) -> dict[str, s
                 pass  # Invalid legacy origin. Retain only safe worktree defaults.
             break
     _sync_runtime_metadata(stored)
-    return live
 
 
 def fetch_json(url: str) -> object:

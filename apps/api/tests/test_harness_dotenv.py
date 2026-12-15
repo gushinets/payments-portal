@@ -487,6 +487,80 @@ def test_host_override_preserves_web_origin(
     assert repo.RUNTIME_ENV.read_bytes() == saved
 
 
+@pytest.mark.parametrize(
+    "configured,expected,rejected",
+    [
+        ("https://straße.example/", "https://xn--strae-oqa.example", "https://strasse.example"),
+        ("http://127.1:8081/", "http://127.0.0.1:8081", "http://127.0.0.1:8082"),
+        ("http://127.999/", "http://127.0.3.231", "http://127.0.3.232"),
+        ("http://0x7f000001/", "http://127.0.0.1", "http://127.0.0.2"),
+        ("https://%65xample.org/", "https://example.org", "http://example.org"),
+    ],
+)
+def test_browser_authority_preflight(configured: str, expected: str, rejected: str) -> None:
+    from starlette.applications import Starlette
+    from starlette.datastructures import Headers
+    from starlette.middleware.cors import CORSMiddleware
+
+    local = "http://localhost:8080"
+    values = repo.development_origins(local, {}, {"APP_PUBLIC_BASE_URL": configured})
+    assert values["APP_PUBLIC_BASE_URL"] == configured
+    allowed = Settings.parse_cors_origins(values["CORS_ALLOW_ORIGINS"])
+    assert allowed == (local, expected)
+    cors = CORSMiddleware(Starlette(), allow_origins=allowed, allow_credentials=True)
+    for candidate, status in [(expected, 200), (local, 200), (rejected, 400), ("null", 400)]:
+        headers = Headers({"origin": candidate, "access-control-request-method": "GET"})
+        response = cors.preflight_response(headers)
+        assert response.status_code == status
+        assert response.headers.get("access-control-allow-origin") == (candidate if status == 200 else None)
+
+
+@pytest.mark.parametrize("invalid", ["http://127.0.0.999/", "https://a,b.example/", "https://a%2cb.example/"])
+def test_reject_invalid_or_comma_separated_browser_host(invalid: str) -> None:
+    with pytest.raises(repo.HarnessError, match="APP_PUBLIC_BASE_URL"):
+        repo.development_origins("http://localhost:8080", {}, {"APP_PUBLIC_BASE_URL": invalid})
+
+
+@pytest.mark.parametrize(
+    "arguments",
+    [
+        ("config", "--quiet"),
+        ("ps",),
+        ("logs", "web"),
+        ("exec", "-T", "web", "true"),
+        ("restart", "web"),
+        ("up", "-d", "--no-deps", "--force-recreate", "api"),
+        ("up", "-d", "--no-recreate", "web"),
+        ("up", "--no-start", "web"),
+        ("up", "--attach", "web", "api"),
+    ],
+)
+def test_compose_preserves_web_origin(
+    isolated_runtime: repo.RuntimeConfig, monkeypatch: pytest.MonkeyPatch, arguments: tuple[str, ...]
+) -> None:
+    source = repo.ROOT / ".env"
+    source.write_text("APP_PUBLIC_BASE_URL=https://active.example\n", encoding="utf-8")
+    repo.write_runtime(isolated_runtime)
+    original = repo.RUNTIME_ENV.read_bytes()
+    with repo.RUNTIME_ENV.open("a", encoding="utf-8") as legacy:
+        legacy.write("SMTP_PASSWORD=synthetic-stale\n")
+    monkeypatch.setenv("APP_PUBLIC_BASE_URL", "https://temporary.example")
+    _, child = repo.development_compose_invocation(isolated_runtime, *arguments)
+    assert child["APP_PUBLIC_BASE_URL"] == "https://temporary.example"
+    assert repo.RUNTIME_ENV.read_bytes() == original
+    assert_private_path(repo.RUNTIME_ENV)
+
+
+@pytest.mark.parametrize("arguments", [("-d", "--build", "api", "web"), ("-d", "--pull", "never")])
+def test_compose_updates_web_origin(
+    isolated_runtime: repo.RuntimeConfig, monkeypatch: pytest.MonkeyPatch, arguments: tuple[str, ...]
+) -> None:
+    repo.write_runtime(isolated_runtime)
+    monkeypatch.setenv("APP_PUBLIC_BASE_URL", "https://temporary.example")
+    repo.development_compose_invocation(isolated_runtime, "up", *arguments)
+    assert "APP_PUBLIC_BASE_URL=https://temporary.example" in repo.RUNTIME_ENV.read_text().splitlines()
+
+
 def test_rewrite_failure_blocks_legacy_reuse(
     isolated_runtime: repo.RuntimeConfig, monkeypatch: pytest.MonkeyPatch
 ) -> None:
