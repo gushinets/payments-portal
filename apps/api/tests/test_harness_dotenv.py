@@ -574,7 +574,10 @@ def test_compose_updates_web_origin(
         ("create", "--pull", "never"),
     ],
 )
-def test_compose_creates_web_after_down(isolated_runtime: repo.RuntimeConfig, arguments: tuple[str, ...]) -> None:
+def test_compose_creates_web_after_down(
+    isolated_runtime: repo.RuntimeConfig, monkeypatch: pytest.MonkeyPatch, arguments: tuple[str, ...]
+) -> None:
+    monkeypatch.delenv("CORS_ALLOW_ORIGINS", raising=False)
     origin = "https://configured.example"
     (repo.ROOT / ".env").write_text(f"APP_PUBLIC_BASE_URL={origin}\n", encoding="utf-8")
     repo.write_runtime(isolated_runtime)
@@ -590,7 +593,9 @@ def test_compose_creates_web_after_down(isolated_runtime: repo.RuntimeConfig, ar
     created = repo.RUNTIME_ENV.read_bytes()
     assert created != before
     assert f"APP_PUBLIC_BASE_URL={origin}" in created.decode().splitlines()
-    assert f"CORS_ALLOW_ORIGINS={child['CORS_ALLOW_ORIGINS']}" in created.decode().splitlines()
+    expected_cors = f"http://localhost:{repo.runtime_caddy_port(isolated_runtime)},{origin}"
+    assert child["CORS_ALLOW_ORIGINS"] == expected_cors
+    assert f"CORS_ALLOW_ORIGINS={expected_cors}" in created.decode().splitlines()
     repo.development_compose_invocation(isolated_runtime, "start", "web")
     assert repo.RUNTIME_ENV.read_bytes() == created
 
