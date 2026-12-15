@@ -148,6 +148,42 @@ above under its own integration scope.
   facts normalized through the local transition path. Browser returns are
   informational and never authoritative.
 
+## Password reset token lookup (ANY-1013)
+
+[CodeQL alert #8](https://github.com/gushinets/payments-portal/security/code-scanning/8)
+was open on main at `7f5dd7ed8c862adc9c672247a0ca2fa3d64bc6d8`.
+**False positive for password hashing.** Both password labels in
+`py/weak-sensitive-data-hashing` point to the same generator call in
+[test setup](../apps/api/tests/test_password_reset_persistence_postgres.py#L84).
+The first tuple item goes through `_seed` and `_reset` as the token argument
+to [confirmation](../apps/api/app/domains/identity/services/password_reset.py#L186).
+The password is a separate argument.
+
+- Issuance uses `secrets.token_urlsafe(48)` (384 random bits). The service
+  stores the SHA-256 hex digest of the exact UTF-8 token in the unique
+  `magic_link_tokens.token_hash` column. The email carries the original
+  token in a URL fragment. The web client submits it separately from the
+  new password. The API checks length and hashes it without trimming or
+  case folding.
+- A caller can choose a candidate, but must match an issued digest and
+  reset purpose. The service checks scope and locks the active owner.
+  A conditional update requires the same tenant, region, purpose and digest,
+  an unused row and an unexpired 30-minute lifetime. Only one successful
+  claim permits the [salted PBKDF2 password write](../apps/api/app/domains/identity/passwords.py),
+  invalidation of outstanding links and session revocation.
+- A read-only leak of the lookup digest allows offline guesses. Submitting
+  the digest itself hashes it again. Matching a fixed target generically
+  costs about 2^256 trials under the random-token assumption. Finding any
+  colliding pair does not match an issued target. The digest authenticates
+  no sender. Theft of the live bearer link still permits reset before use
+  or expiry.
+
+Keep the lookup format and outstanding links. No migration, external digest
+consumer change or rule suppression is needed. The
+[issuance test](../apps/api/tests/test_password_reset_token.py) guards the
+randomness request and lookup encoding. Reassess if issuance ever accepts
+predictable input. Review alert disposition separately after a new main scan.
+
 ## Account Widget credentials (ANY-709 Step 2)
 
 Only explicit authenticated POST after verified email may allocate the single
