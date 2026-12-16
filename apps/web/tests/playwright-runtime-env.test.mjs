@@ -120,3 +120,27 @@ test("Playwright decodes literal dollars in generated public origins", async () 
   loadRuntimeEnv(repositoryRoot, targetEnv);
   assert.equal(targetEnv.APP_PUBLIC_BASE_URL, "http://portal$preview.localhost:4100");
 });
+
+test("Playwright uses one env snapshot while runtime JSON replacement is pending", async () => {
+  const root = await mkdtemp(`${tmpdir()}/payments-playwright-env-`);
+  await mkdir(`${root}/.harness`);
+  await writeFile(`${root}/.harness/runtime.json`, JSON.stringify({ api_port: 31001, otlp_http_port: 38001 }));
+  await writeFile(`${root}/.harness/runtime.pending.json`, JSON.stringify({ api_port: 31041, otlp_http_port: 38041 }));
+  await writeFile(
+    `${root}/.harness/runtime.env`,
+    ["CADDY_PORT=39041", "API_PORT=31041", "POSTGRES_PORT=32041", "POSTGRES_DB=synthetic", "POSTGRES_USER=anytoolai"].join("\n")
+  );
+  const target = {};
+  loadRuntimeEnv(root, target);
+  assert.equal(target.PLAYWRIGHT_BASE_URL, "http://localhost:39041");
+  assert.equal(target.PLAYWRIGHT_API_BASE_URL, "http://127.0.0.1:31041");
+  assert.equal(new URL(target.PLAYWRIGHT_DATABASE_URL).port, "32041");
+  const overrides = {
+    PLAYWRIGHT_BASE_URL: "http://localhost:4100",
+    PLAYWRIGHT_API_BASE_URL: "http://127.0.0.1:8100",
+    PLAYWRIGHT_DATABASE_URL: "sqlite+pysqlite:///:memory:"
+  };
+  const explicit = { ...overrides };
+  loadRuntimeEnv(root, explicit);
+  for (const [name, value] of Object.entries(overrides)) assert.equal(explicit[name], value);
+});

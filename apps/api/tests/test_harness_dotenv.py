@@ -1437,7 +1437,10 @@ def test_newer_launch_wins(isolated_runtime: repo.RuntimeConfig, failed: bool, c
         if failed:
             raise repo.subprocess.CalledProcessError(17, ["docker"])
 
-    with patch.object(repo, "run", side_effect=overlap):
+    with (
+        patch.object(repo, "run", side_effect=overlap),
+        patch.object(repo, "_project_ports", return_value=(newer.web_port, newer.postgres_port)),
+    ):
         assert repo.development_compose_cli(list(command)) == (17 if failed else 0)
     assert repo.load_runtime() == newer
     assert repo.RUNTIME_ENV.read_text() == repo.metadata_contents(repo.runtime_metadata(newer))
@@ -1646,3 +1649,55 @@ def test_scrub_without_node(isolated_runtime: repo.RuntimeConfig, monkeypatch: p
     monkeypatch.setattr(repo, "tool", missing_node)
     invoke_compose(isolated_runtime, "ps")
     assert repo.RUNTIME_ENV.read_bytes() == clean
+
+
+@pytest.mark.parametrize("original_last", [True, False])
+def test_dc_uses_observed_replacement_order(isolated_runtime: repo.RuntimeConfig, original_last: bool) -> None:
+    repo.write_runtime(isolated_runtime)
+    newer = repo.runtime_config(41, root=repo.ROOT)
+    actual = isolated_runtime if original_last else newer
+    origin = "https://original.example" if original_last else "https://newer.example"
+
+    def overlap(*args: object, **kwargs: object) -> None:
+        repo._write_runtime_metadata(newer, environ={"APP_PUBLIC_BASE_URL": "https://newer.example"})
+
+    with (
+        patch.object(repo, "run", side_effect=overlap),
+        patch.object(repo, "_project_ports", return_value=(actual.web_port, actual.postgres_port)),
+        patch.object(repo, "_web_container_origin", return_value=origin),
+    ):
+        assert repo.development_compose_cli(["up", "-d", "--build", "web", "postgres"]) == 0
+    assert repo.load_runtime() == actual
+    assert repo.RUNTIME_ENV.read_text() == repo.metadata_contents(
+        repo.runtime_metadata(actual, environ={"APP_PUBLIC_BASE_URL": origin})
+    )
+
+
+def test_down_observes_same_offset_recreation(isolated_runtime: repo.RuntimeConfig) -> None:
+    repo.write_runtime(isolated_runtime)
+    origin = "https://replacement.example"
+
+    def recreate(*args: object, **kwargs: object) -> None:
+        repo._write_runtime_metadata(isolated_runtime, environ={"APP_PUBLIC_BASE_URL": origin})
+
+    with (
+        patch.object(repo, "run", side_effect=recreate),
+        patch.object(repo, "_regular_container", return_value="a" * 64),
+        patch.object(repo, "_web_container_origin", return_value=origin),
+    ):
+        assert repo.development_compose_cli(["down"]) == 0
+    assert f"APP_PUBLIC_BASE_URL={origin}" in repo.RUNTIME_ENV.read_text().splitlines()
+
+
+@pytest.mark.parametrize("missing", [True, False])
+def test_failed_scale_checks_removal(isolated_runtime: repo.RuntimeConfig, missing: bool) -> None:
+    origin = "https://retained.example"
+    repo._write_runtime_metadata(isolated_runtime, environ={"APP_PUBLIC_BASE_URL": origin})
+    result = repo._NoContainer("absent") if missing else repo.HarnessError("ambiguous")
+    with (
+        patch.object(repo, "run", side_effect=repo.subprocess.CalledProcessError(17, ["docker"])),
+        patch.object(repo, "_regular_container", side_effect=result),
+        patch.object(repo, "_web_container_origin", side_effect=repo.HarnessError("unavailable")),
+    ):
+        assert repo.development_compose_cli(["up", "-d", "--scale", "web=0", "web", "independent"]) == 17
+    assert (origin in repo.RUNTIME_ENV.read_text()) is not missing
