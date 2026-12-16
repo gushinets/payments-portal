@@ -334,6 +334,8 @@ def schedule_reconciliation(
         # For an exact Widget wakeup, merge urgent follow-up into the underlying
         # schedule so the wakeup retains its generation and current lease waits.
         due = next_due(sub.subscription_id, attempt_started_at or now, URGENT_SECONDS if urgent else NORMAL_SECONDS)
+        # The locked read refreshes the row and would discard pending schedule changes.
+        db.flush()
         row = queries.by_key(db, RECONCILIATION, key(sub), lock=True)
         payload = ReconciliationQueuePayload.from_job(row)
         signal = payload.activation_wakeup
