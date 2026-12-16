@@ -47,12 +47,14 @@ def isolated_runtime(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> repo.Ru
     monkeypatch.setattr(
         repo, "_web_container_origin", lambda config: repo.runtime_metadata(config)["APP_PUBLIC_BASE_URL"]
     )
-    monkeypatch.setattr(repo, "_project_ports", lambda config: (config.web_port, config.postgres_port))
+    # Failed builds leave the original bindings unless the test models a partial replacement.
+    initial = repo.runtime_config(37, root=tmp_path)
+    monkeypatch.setattr(repo, "_project_ports", lambda config: (initial.web_port, initial.postgres_port))
     for name in ("SMTP_PASSWORD", "SMTP_HOST", "LBX_SERVER_PASSWORD", "KERNEL_MOCK_TOKEN"):
         monkeypatch.delenv(name, raising=False)
     monkeypatch.setenv("APP_ENV", "development")
     monkeypatch.delenv("APP_PUBLIC_BASE_URL", raising=False)
-    return repo.runtime_config(37, root=tmp_path)
+    return initial
 
 
 @pytest.mark.parametrize("mock_enabled", [False, True])
