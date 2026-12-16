@@ -8,7 +8,9 @@ import hmac
 import json
 from argparse import Namespace
 from collections.abc import Callable
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
+from threading import Event
 from unittest.mock import Mock, patch
 from urllib.parse import unquote, urlsplit
 
@@ -1534,3 +1536,113 @@ def test_project_port_lookup(monkeypatch: pytest.MonkeyPatch) -> None:
         assert "label=com.docker.compose.oneoff=False" in listing
         template = lookup.call_args_list[index + 1].args[0][4]
         assert ".NetworkSettings.Ports" in template and port in template
+
+
+@pytest.mark.parametrize("fresh", [True, False])
+def test_last_actual_replacement_wins(isolated_runtime: repo.RuntimeConfig, fresh: bool) -> None:
+    if not fresh:
+        repo.write_runtime(isolated_runtime)
+    requested = repo.runtime_config(41, root=repo.ROOT)
+
+    def overlap(*args: object, **kwargs: object) -> None:
+        if fresh:
+            repo.load_worktree_runtime()
+        else:
+            repo.write_runtime(repo.runtime_config(42, root=repo.ROOT))
+
+    with (
+        patch.object(repo, "run", side_effect=overlap),
+        patch.object(repo, "_project_ports", return_value=(requested.web_port, requested.postgres_port)),
+    ):
+        repo.cmd_up(Namespace(port_offset=41, reuse=True))
+    assert repo.load_worktree_runtime() == requested
+    assert repo.RUNTIME_ENV.read_text() == repo.metadata_contents(repo.runtime_metadata(requested))
+
+
+@pytest.mark.parametrize("scrub", [True, False])
+def test_metadata_publication_is_serialized(isolated_runtime: repo.RuntimeConfig, scrub: bool) -> None:
+    repo.write_runtime(isolated_runtime)
+    newer = repo.runtime_config(41, root=repo.ROOT) if scrub else isolated_runtime
+    started = Event()
+    finished = Event()
+    original = repo._sync_runtime_metadata
+
+    def replace() -> None:
+        started.set()
+        repo._write_runtime_metadata(newer, environ={"APP_PUBLIC_BASE_URL": "https://new.example"})
+        finished.set()
+
+    def pause() -> str:
+        pool.submit(replace)
+        assert started.wait(5)
+        finished.wait(0.5)
+        return "https://old.example"
+
+    def before_scrub(metadata: dict[str, str]) -> None:
+        pause()
+        original(metadata)
+
+    with ThreadPoolExecutor(max_workers=1) as pool:
+        if scrub:
+            with patch.object(repo, "_sync_runtime_metadata", side_effect=before_scrub):
+                repo._scrub_owned_runtime()
+        else:
+            with patch.object(repo, "_web_container_origin", side_effect=pause):
+                invoke_compose(isolated_runtime, "up", "-d", "web")
+    assert finished.is_set()
+    assert repo.load_runtime() == newer
+    lines = repo.RUNTIME_ENV.read_text().splitlines()
+    assert "APP_PUBLIC_BASE_URL=https://new.example" in lines
+    assert f"POSTGRES_PORT={newer.postgres_port}" in lines
+
+
+@pytest.mark.parametrize("existing", [False, True])
+def test_recover_interrupted_json_publication(isolated_runtime: repo.RuntimeConfig, existing: bool) -> None:
+    if existing:
+        repo.write_runtime(repo.runtime_config(root=repo.ROOT))
+    replace = repo.os.replace
+
+    def fail_json(source: Path, target: Path) -> None:
+        if target == repo.RUNTIME_JSON:
+            raise PermissionError
+        replace(source, target)
+
+    with (
+        patch.object(repo.os, "replace", side_effect=fail_json),
+        patch.object(repo, "run"),
+        pytest.raises(PermissionError),
+    ):
+        repo.cmd_up(Namespace(port_offset=37, reuse=True))
+    assert repo.load_worktree_runtime() == isolated_runtime
+    assert repo.load_runtime() == isolated_runtime
+    assert repo.direct_api_environment()["POSTGRES_PORT"] == str(isolated_runtime.postgres_port)
+    invoke_compose(isolated_runtime, "down")
+
+
+@pytest.mark.parametrize("scale", [("--scale", "web=0"), ("--scale=web=0",)])
+def test_scale_zero_clears_origin(isolated_runtime: repo.RuntimeConfig, scale: tuple[str, ...]) -> None:
+    repo._write_runtime_metadata(isolated_runtime, environ={"APP_PUBLIC_BASE_URL": "https://old.example"})
+    with (
+        patch.object(repo, "run"),
+        patch.object(repo, "_web_container_origin", side_effect=repo.HarnessError("missing web")),
+        patch.object(repo.subprocess, "run", return_value=Mock(stdout=b"")),
+    ):
+        assert repo.development_compose_cli(["up", "-d", *scale, "web"]) == 0
+    assert "https://old.example" not in repo.RUNTIME_ENV.read_text()
+
+
+def test_scrub_without_node(isolated_runtime: repo.RuntimeConfig, monkeypatch: pytest.MonkeyPatch) -> None:
+    repo._write_runtime_metadata(isolated_runtime, environ={"APP_PUBLIC_BASE_URL": "https://custom.example"})
+    clean = repo.RUNTIME_ENV.read_bytes()
+    with repo.RUNTIME_ENV.open("a", encoding="utf-8") as legacy:
+        legacy.write("SMTP_PASSWORD=synthetic-stale\n")
+    repo.browser_origin.cache_clear()
+
+    def missing_node(name: str) -> str:
+        if name == "node":
+            raise repo.HarnessError("Required executable is missing")
+        return name
+
+    monkeypatch.setattr(repo, "tool", missing_node)
+    invoke_compose(isolated_runtime, "ps")
+    assert repo.RUNTIME_ENV.read_bytes() == clean
