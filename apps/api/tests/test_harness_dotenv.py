@@ -1024,6 +1024,92 @@ def test_compose_cli_publishes_only_after_observation(
     assert f"CORS_ALLOW_ORIGINS={local},https://observed.example" in saved
 
 
+@pytest.mark.parametrize("entry", ["up", "run"])
+def test_partial_failure_observes_replaced_web(
+    isolated_runtime: repo.RuntimeConfig, monkeypatch: pytest.MonkeyPatch, entry: str
+) -> None:
+    repo.write_runtime(isolated_runtime)
+    monkeypatch.setenv("APP_PUBLIC_BASE_URL", "https://requested.example")
+    failure = repo.subprocess.CalledProcessError(17, ["docker", "compose"])
+    with (
+        patch.object(repo, "run", side_effect=failure),
+        patch.object(repo, "_web_container_origin", return_value="https://observed.example"),
+        pytest.raises(repo.subprocess.CalledProcessError) as error,
+    ):
+        if entry == "up":
+            repo.cmd_up(Namespace(port_offset=None, reuse=True))
+        else:
+            repo.run_development_compose(isolated_runtime, "run", "--rm", "-T", "caddy", "false")
+    assert error.value.returncode == 17
+    assert "APP_PUBLIC_BASE_URL=https://observed.example" in repo.RUNTIME_ENV.read_text().splitlines()
+
+
+def test_failed_staged_launch_scrubs_owned_file(
+    isolated_runtime: repo.RuntimeConfig, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("APP_PUBLIC_BASE_URL", "https://active.example")
+    repo.write_runtime(isolated_runtime)
+    original = repo.RUNTIME_ENV.read_bytes(), repo.RUNTIME_JSON.read_bytes()
+    with repo.RUNTIME_ENV.open("a", encoding="utf-8") as legacy:
+        legacy.write("SMTP_PASSWORD=synthetic-stale\n")
+    monkeypatch.setenv("APP_PUBLIC_BASE_URL", "https://requested.example")
+    failure = repo.subprocess.CalledProcessError(23, ["docker", "compose"])
+    with (
+        patch.object(repo, "run", side_effect=failure),
+        patch.object(repo, "_web_container_origin", side_effect=repo.HarnessError("unavailable")),
+        pytest.raises(repo.subprocess.CalledProcessError) as error,
+    ):
+        repo.cmd_up(Namespace(port_offset=41, reuse=True))
+    assert error.value.returncode == 23
+    assert (repo.RUNTIME_ENV.read_bytes(), repo.RUNTIME_JSON.read_bytes()) == original
+
+
+def test_attached_up_publishes_before_exit(isolated_runtime: repo.RuntimeConfig) -> None:
+    repo.write_runtime(isolated_runtime)
+
+    def attached(*args: object, **kwargs: object) -> None:
+        observe = kwargs.get("while_running")
+        assert callable(observe)
+        observe()
+        assert "APP_PUBLIC_BASE_URL=https://attached.example" in repo.RUNTIME_ENV.read_text().splitlines()
+
+    with (
+        patch.object(repo, "run", side_effect=attached),
+        patch.object(repo, "_web_container_origin", return_value="https://attached.example"),
+    ):
+        repo.run_development_compose(isolated_runtime, "up", "web")
+
+
+@pytest.mark.parametrize("shell", [None, "", "synthetic-shell"])
+@pytest.mark.parametrize("local", [None, "", "synthetic-local"])
+def test_direct_url_fresh_settings(
+    isolated_runtime: repo.RuntimeConfig, monkeypatch: pytest.MonkeyPatch, shell: str | None, local: str | None
+) -> None:
+    monkeypatch.delenv("PYTHON_DOTENV_DISABLED", raising=False)
+    monkeypatch.setenv("DATABASE_URL", "postgresql+psycopg://localhost/synthetic")
+    if shell is None:
+        monkeypatch.delenv("POSTGRES_PASSWORD", raising=False)
+    else:
+        monkeypatch.setenv("POSTGRES_PASSWORD", shell)
+    if local is not None:
+        (repo.ROOT / ".env").write_text(f"POSTGRES_PASSWORD={local}\n", encoding="utf-8")
+    # Import the real settings module alongside the disposable dotenv in a fresh interpreter.
+    source = repo.API_DIR / "app" / "core" / "settings.py"
+    (repo.ROOT / "isolated_settings.py").write_bytes(source.read_bytes())
+    child = repo.direct_api_environment()
+    child["PYTHONPATH"] = str(repo.API_DIR)
+    child["EXPECTED_MODE"] = (local if shell is None else shell) or ""
+    check = (
+        "import os, isolated_settings as module\n"
+        "assert module.settings.postgres_password == (os.environ['EXPECTED_MODE'] or None)\n"
+        "assert module.settings.database_url == os.environ['DATABASE_URL']"
+    )
+    result = repo.subprocess.run(
+        [repo.sys.executable, "-c", check], cwd=repo.ROOT, env=child, capture_output=True, timeout=30
+    )
+    assert result.returncode == 0
+
+
 def test_rewrite_failure_blocks_legacy_reuse(
     isolated_runtime: repo.RuntimeConfig, monkeypatch: pytest.MonkeyPatch
 ) -> None:
