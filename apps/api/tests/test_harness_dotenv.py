@@ -1813,7 +1813,9 @@ def test_mixed_bindings_do_not_report_success(
         ("kill", "postgres"),
     ],
 )
-def test_scoped_mutation_excludes_offset_change(isolated_runtime: repo.RuntimeConfig, operation: tuple[str, ...]) -> None:
+def test_scoped_mutation_excludes_offset_change(
+    isolated_runtime: repo.RuntimeConfig, operation: tuple[str, ...]
+) -> None:
     repo.write_runtime(isolated_runtime)
     started = Event()
     release = Event()
