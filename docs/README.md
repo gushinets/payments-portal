@@ -80,6 +80,8 @@ Start with the smallest document that matches the task.
 - [ANY-951 Step 2 LBX 043 webhook probe](engineering/evidence/ANY-951/B14-webhook-probe.md)
   — authenticated sender and purchase correlation evidence, timing and the
   polling-only handoff.
+- [ANY-951 Step 4 candidate acceptance](engineering/evidence/ANY-951/candidate-acceptance.md)
+  — real receiver durability, three timed LBX 043 payments and rollback evidence.
 - [ANY-765 completed porting plan](exec-plans/completed/ANY-765-implementation-plan-refactor.md)
   — DONE and archived by owner request on 2026-11-09; verification and live-evidence limits retained.
 - [ANY-864 monthly LBX calendar and P03 checkpoint](engineering/billing-background-operations.md#monthly-lbx-instance-start-calendar-any-864)
