@@ -52,9 +52,13 @@ class PasswordResetDeliveryResult:
     route_locale: RouteLocale
 
 
-def make_password_reset_token() -> tuple[str, str, datetime]:
+def _reset_token_digest(token: str) -> str:
+    return hashlib.sha256(token.encode("utf-8")).hexdigest()
+
+
+def make_reset_token() -> tuple[str, str, datetime]:
     token = secrets.token_urlsafe(48)
-    token_hash = hashlib.sha256(token.encode("utf-8")).hexdigest()
+    token_hash = _reset_token_digest(token)
     expires_at = utc_now() + timedelta(minutes=PASSWORD_RESET_TTL_MINUTES)
     return token, token_hash, expires_at
 
@@ -133,7 +137,7 @@ def prepare_password_reset(
         db.rollback()
         raise
 
-    token, token_hash, expires_at = make_password_reset_token()
+    token, token_hash, expires_at = make_reset_token()
     user = get_active_user_by_normalized_email(
         db,
         tenant_id=tenant_id,
@@ -183,7 +187,7 @@ def confirm_password_reset(
     if not password_meets_policy(password):
         raise PasswordPolicyError()
 
-    token_hash = hashlib.sha256(token.encode("utf-8")).hexdigest()
+    token_hash = _reset_token_digest(token)
     reset_token = get_magic_link_token_by_hash_and_purpose(
         db,
         token_hash=token_hash,
