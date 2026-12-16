@@ -39,10 +39,12 @@ The former CloudPayments/direct-provider implementation and Portal-owned
 catalog/order/payment/subscription/entitlement runtime have been physically
 removed. The clean database contains provider-neutral target persistence;
 ANY-664 can append immutable mapping revisions. Purchase orchestration is
-implemented by ANY-709. ANY-715 implements polling-only embedded reconciliation,
-GET-only recovery/inventory and audited operator controls. The webhook receiver
-is removed and retained inbox history is not processed. ANY-765 implements local
-paid projection, allowances, revisions/outbox and autonomous expiry. ANY-766
+implemented by ANY-709. ANY-715 implements embedded polling, GET-only
+recovery/inventory and audited operator controls. Polling is the default.
+ANY-951 adds a default-disabled LBX first-activation receiver that advances the
+existing reconciliation queue. Retained historical receipts stay inert.
+ANY-765 implements local paid projection, allowances, revisions/outbox and
+autonomous expiry. ANY-766
 implements session delegation, consumer-scoped snapshot V3 and durable invalidation delivery;
 Kernel provides coherent paid admission and ownership. Step 8 implements
 recoverable paid browser launch. Step 15 implements isolated cabinet usage;

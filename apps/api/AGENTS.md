@@ -139,9 +139,10 @@ level; it is the detailed authority for test execution.
   callback, webhook, outbound request success, or payment state alone is not
   access authority. Direct product links, live catalog reads, account Widget,
   accepted purchases and request-driven financial preparation/recovery are
-  implemented. ANY-715 implements polling-only embedded reconciliation/recovery,
-  scoped inventory and audited operator controls; the receiver is removed and
-  retained inbox history is not processed. See
+  implemented. ANY-715 implements embedded polling, scoped inventory and audited
+  recovery. The ANY-951 first-activation receiver is disabled by default and
+  advances the existing reconciliation queue when enabled. Historical receipts
+  stay inert. See
   [billing operations](../../docs/engineering/billing-background-operations.md).
   ANY-765 implements local paid derivation and authenticated reads; Kernel
   delivery and real-source acceptance retain their gates. See the

@@ -80,6 +80,16 @@ receipts with decision `advanced`.
 | 180 | `f840c16541c849cba453d6174a7d0f9a` | `dae013ad-850c-4adb-ae47-715db23dd612` |
 | 181 | `81464b7810a94a3faf07869eaedcc6dc` | `f2927fa2-183e-4656-855d-40a96256be66` |
 
+The trace excerpt below uses the handler's monotonic clock for the first two
+timestamps. The separate database observer read the same receipt IDs listed
+above. Its sample end times are UTC epoch nanoseconds on the observer clock.
+
+| Subscription | `receipt_db_commit_returned` (monotonic ns) | `asgi_response_start` for HTTP `204` (monotonic ns) | Independent DB sample end (epoch ns) | Persisted queue decision |
+| --- | ---: | ---: | ---: | --- |
+| 179 | 16474805742696 | 16474809896003 | 1797391993977490561 | `advanced` |
+| 180 | 16779607468608 | 16779608998663 | 1797392298344618957 | `advanced` |
+| 181 | 17028091605496 | 17028094297184 | 1797392547227561618 | `advanced` |
+
 QA removed the temporary LBX rule, verified that the original rule remained,
 closed the tunnel, and verified HTTP `404` at the disabled receiver. To
 exercise fallback without waiting through a full interval, QA moved the

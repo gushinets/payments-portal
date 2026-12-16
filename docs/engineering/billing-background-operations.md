@@ -564,11 +564,18 @@ the same opaque token. The Step 2 evidence established the `api_key` query
 transport and numeric agreement/subscription pair. Keep query strings out of
 proxy, application, tracing, error reporting and QA capture.
 
-HTTP 204 acknowledges a committed decision, including an exact repeat or an
-ineligible pair. Authentication failures return 401. Treat a failed
-acknowledgement as uncertain and retry the original payload. The versioned
-receipt stores the scoped pair, fingerprint, local subscription reference and
-decision. Historical receipts stay inert in the same table.
+For a valid `create_subscription` event, HTTP `204` follows the commit of the
+receipt and queue decision or recognition of an exact repeat of a committed
+receipt. An ineligible pair commits an ignored receipt. Other well-formed
+event types return `204` without a receipt or queue work. Authentication
+failures return `401`, malformed events return `400`, and oversized bodies
+return `413`.
+
+If a transport error or a `5xx` response leaves the outcome uncertain, use the
+exact original payload for a controlled retry. Recovery does not depend on
+automatic LBX redelivery. The versioned receipt stores the scoped pair,
+fingerprint, local subscription reference and decision. Historical receipts
+stay inert in the same table.
 
 Correlate the safe `lbx_activation_webhook` log's request, receipt and local
 subscription IDs with the existing subscription reconciliation work key and
@@ -578,9 +585,13 @@ ordinary due time and priority. Worker attempts and authoritative observations
 record the application reads. Keep independent QA observer requests in a
 separate client log.
 
-To roll back, turn off the LBX delivery rule, set `LBX_WEBHOOK_ENABLED=false`,
-and revoke the dedicated token. Committed hints finish through the ordinary
-worker. Keep polling enabled and retain both receipt formats for diagnosis.
+To roll back, turn off the LBX delivery rule and set `LBX_WEBHOOK_ENABLED=false`
+in the deployment environment. In Compose, recreate the API service with the
+updated environment using the existing project, environment file and overlays.
+After the API is ready, verify that `POST /api/billing/lbx/webhook` returns
+HTTP `404` without a credential and revoke the dedicated token. Committed hints
+finish through the ordinary worker. Keep polling enabled and retain both
+receipt formats for diagnosis.
 
 ## Startup, inspection and shutdown
 
