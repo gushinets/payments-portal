@@ -78,8 +78,7 @@ Start with the smallest document that matches the task.
   — implemented local projection/allowance/revision/outbox semantics, B10 boundary
   and acceptance limits; verification history is in the linked porting plan.
 - [ANY-951 Step 2 LBX 043 webhook probe](engineering/evidence/ANY-951/B14-webhook-probe.md)
-  — authenticated sender and purchase correlation evidence, timing and the
-  polling-only handoff.
+  — historical sender contract, purchase correlation and timing evidence.
 - [ANY-951 Step 4 candidate acceptance](engineering/evidence/ANY-951/candidate-acceptance.md)
   — real receiver durability, three timed LBX 043 payments and rollback evidence.
 - [ANY-765 completed porting plan](exec-plans/completed/ANY-765-implementation-plan-refactor.md)
@@ -155,7 +154,7 @@ Start with the smallest document that matches the task.
 - [Joint paid-runtime harness](../tools/joint_paid_runtime/README.md) — isolated real-app HTTP/PostgreSQL and desktop/mobile smoke, explicit external substitutes and run-owned cleanup.
 - [ANY-822 test-execution acceleration plan](exec-plans/active/ANY-822-implementation-plan.md) — acceptance criteria, retained test guarantees and verification.
 - [ANY-715 completed MVP rebuild plan](exec-plans/completed/ANY-715-mvp-rebuild-plan.md) — Stages 0–6 closed by owner decision; verification evidence, limitations and follow-ups under ANY-820 are retained.
-- [Background billing operations](engineering/billing-background-operations.md) — worker settings, scheduling, polling-only operation, retained inbox history, operator commands and diagnostics.
+- [Background billing operations](engineering/billing-background-operations.md) — worker settings, default polling, opt-in first-activation webhook, operator commands and diagnostics.
 
 ## Legal
 

@@ -163,7 +163,7 @@ allowance after the normal worker commit.
 · [REST observer](live-rest-sanitized.jsonl)
 · [Portal binding and worker observations](live-portal-sanitized.json)
 
-## Handoff to Steps 3 and 4
+## Step 2 handoff recorded on 2026-12-14
 
 The 043 sender contract and exact-pair correlation are established for this
 configuration. Before choosing the Step 3 trigger, verify that ingress,
@@ -177,3 +177,7 @@ receipt-and-queue-commit before `2xx` on its actual receiver and the separate
 normal committed projection remain the source of confirmed commercial facts.
 [Phase 0 B14 handoff](../../../superpowers/phase0/2026-10-14-any-634-lbx-evidence-handoff.md)
 · [Polling-only operation](../../billing-background-operations.md#polling-only-operation)
+
+The [Step 4 candidate report](candidate-acceptance.md#b14-real-receiver)
+records the subsequent isolated receiver verification and the separate timing
+series. Wider enablement requires separate approval.
