@@ -127,10 +127,10 @@ test("embedded checkout keeps pending and the exact full package in the viewport
   await page.getByRole("article").filter({ hasText: "proposal_ai" }).getByRole("button", { name: ru.Purchase.manage }).click();
   await expect(frame.getByRole("button", { name: "Pay in embedded checkout" })).toBeVisible();
   const summary = page.getByRole("region", { name: ru.Billing.title }).getByRole("status").filter({ hasText: a.checkingPackage });
+  await page.evaluate(() => document.fonts.ready.then(() => undefined));
   await expectInViewport(summary);
   await frame.getByRole("button", { name: "Pay in embedded checkout" }).click();
   await expectInViewport(summary);
-  await page.evaluate(() => document.fonts.ready.then(() => undefined));
   await page.screenshot({ path: testInfo.outputPath("embedded-pending.png") });
   const { reads, usageReads } = state;
   state.paid = confirmedPackage();

@@ -293,10 +293,10 @@ def _activation_status(
                 if now < window.deadline_at + CLOSING_GRACE:
                     return ActivationCheckStatus.CHECKING
             elif completion.reason == WidgetActivationCompletionReason.ACTIVATION_DETECTED:
-                wakeup = (
-                    reconciliation_payload.wakeup_for_generation(reconciliation.enqueue_generation)
+                handoff_window, ordinary_due = (
+                    reconciliation_payload.activation_schedule(reconciliation.enqueue_generation)
                     if reconciliation is not None
-                    else None
+                    else (None, None)
                 )
                 # A pending job would be picked up at the current time.
                 pickup_at = (
@@ -305,9 +305,8 @@ def _activation_status(
                     else now
                 )
                 if (
-                    wakeup is not None
-                    and wakeup.window == window_key
-                    and not wakeup.ordinary_check_due(pickup_at)
+                    handoff_window == window_key
+                    and (ordinary_due is None or pickup_at is None or as_utc(pickup_at) < ordinary_due)
                     and not reconciliation_payload.was_reclaimed_since(completion.at)
                     and _handoff_in_progress(reconciliation, completion.at, now)
                 ) or _handoff_in_progress(inventory, completion.inventory_due_at, now):

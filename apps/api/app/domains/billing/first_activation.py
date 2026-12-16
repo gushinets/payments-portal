@@ -7,6 +7,7 @@ from sqlalchemy.orm import Session
 
 from app.domains.billing.contracts import BillingRefused
 from app.domains.billing.first_activation_contracts import (
+    ActivationDecision,
     ActivationWindowKey,
     FirstPrimaryAttempt,
     InventoryAttempt,
@@ -60,7 +61,7 @@ def hint_reconciliation(
     receipt_id: UUID | None = None,
     received_at: datetime | None = None,
     coalesce_signals: bool = False,
-) -> str:
+) -> ActivationDecision:
     """Attach both signals to the exact subscription even when its worker owns the lease."""
     from app.domains.billing import work
 
@@ -68,14 +69,14 @@ def hint_reconciliation(
     payload = ReconciliationQueuePayload.from_job(row)
     now = as_utc(billing_reconciliation.database_now(db))
     if row is not None and row.work_state == BillingWorkState.INVALID:
-        return "ignored"
+        return ActivationDecision.IGNORED
     coverage = payload.first_activation_inventory
     combined = coalesce_signals or receipt_id is not None or payload.activation_wakeup is not None
     if combined and coverage is not None and _reusable_activation_inventory(db, sub, coverage, now):
-        return "inventory"
+        return ActivationDecision.INVENTORY
     legacy = payload.widget_wakeup
     if combined and legacy is not None and widget_wakeup_is_covered(db, sub, legacy, payload.first_primary, now):
-        return "inventory"
+        return ActivationDecision.INVENTORY
 
     signal = payload.activation_wakeup
     pending = row is not None and row.work_state == BillingWorkState.PENDING
@@ -111,9 +112,9 @@ def hint_reconciliation(
         payload = payload.model_copy(update={"activation_wakeup": signal, "widget_wakeup": None})
         if join and row is not None:
             row.payload_document = payload.model_dump(mode="json")
-            return "joined"
+            return ActivationDecision.JOINED
         work.enroll_subscription(db, sub, hint=row is not None, payload=payload)
-        return "advanced"
+        return ActivationDecision.ADVANCED
 
     assert window is not None
     # Keep the in-flight ANY-897 representation readable. A later webhook can
@@ -130,7 +131,7 @@ def hint_reconciliation(
         )
         payload = payload.model_copy(update={"widget_wakeup": wakeup})
     work.enroll_subscription(db, sub, hint=row is not None, payload=payload)
-    return "advanced"
+    return ActivationDecision.ADVANCED
 
 
 def _reusable_activation_inventory(

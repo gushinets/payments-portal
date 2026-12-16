@@ -1466,6 +1466,23 @@ export type ValidationError = {
 };
 
 /**
+ * WebhookErrorDetail
+ */
+export type WebhookErrorDetail = {
+    /**
+     * Code
+     */
+    code: string;
+};
+
+/**
+ * WebhookErrorResponse
+ */
+export type WebhookErrorResponse = {
+    detail: WebhookErrorDetail;
+};
+
+/**
  * WidgetBootstrapRequest
  */
 export type WidgetBootstrapRequest = {
@@ -1828,24 +1845,26 @@ export type ReceiveActivationWebhookApiBillingLbxWebhookPostErrors = {
     /**
      * Malformed event
      */
-    400: unknown;
+    400: WebhookErrorResponse;
     /**
      * Missing or invalid webhook credential
      */
-    401: unknown;
+    401: WebhookErrorResponse;
     /**
      * Webhook ingress disabled
      */
-    404: unknown;
+    404: WebhookErrorResponse;
     /**
      * Event body exceeds the size limit
      */
-    413: unknown;
+    413: WebhookErrorResponse;
     /**
      * Billing ingress temporarily unavailable
      */
-    503: unknown;
+    503: WebhookErrorResponse;
 };
+
+export type ReceiveActivationWebhookApiBillingLbxWebhookPostError = ReceiveActivationWebhookApiBillingLbxWebhookPostErrors[keyof ReceiveActivationWebhookApiBillingLbxWebhookPostErrors];
 
 export type ReceiveActivationWebhookApiBillingLbxWebhookPostResponses = {
     /**

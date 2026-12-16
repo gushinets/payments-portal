@@ -12,6 +12,7 @@ from fastapi import APIRouter, BackgroundTasks, Depends, Header, HTTPException, 
 from pydantic import BaseModel, ConfigDict, Field, ValidationError
 from starlette.concurrency import run_in_threadpool
 from starlette.datastructures import QueryParams
+from starlette.responses import JSONResponse
 from starlette.types import ASGIApp, Receive, Scope, Send
 
 from app.composition.billing import bootstrap_account, decode_activation_event
@@ -30,6 +31,21 @@ router = APIRouter(prefix="/api/billing", tags=["billing"])
 WEBHOOK_ROUTE = "/lbx/webhook"
 WEBHOOK_PATH = router.prefix + WEBHOOK_ROUTE
 WEBHOOK_MAX_BYTES = 64 * 1024
+WEBHOOK_HEADERS = {"Cache-Control": "no-store"}
+WEBHOOK_UNAVAILABLE = "webhook_unavailable"
+
+
+class WebhookErrorDetail(BaseModel):
+    code: str
+
+
+class WebhookErrorResponse(BaseModel):
+    detail: WebhookErrorDetail
+
+
+def _webhook_error(status: int, code: str) -> JSONResponse:
+    body = WebhookErrorResponse(detail=WebhookErrorDetail(code=code))
+    return JSONResponse(status_code=status, content=body.model_dump(mode="json"), headers=WEBHOOK_HEADERS)
 
 
 class LbxWebhookCredentialMiddleware:
@@ -44,11 +60,11 @@ class LbxWebhookCredentialMiddleware:
             scope["query_string"] = b""
             secret = settings.lbx_webhook_secret.get_secret_value().encode()
             if scope["path"] != WEBHOOK_PATH or not settings.lbx_webhook_configured:
-                await Response(status_code=404, headers={"Cache-Control": "no-store"})(scope, receive, send)
+                await _webhook_error(404, WEBHOOK_UNAVAILABLE)(scope, receive, send)
                 return
             tokens = QueryParams(query).getlist("api_key") if len(query) <= 4096 else []
             if len(tokens) != 1 or not compare_digest(tokens[0].encode(), secret):
-                await Response(status_code=401, headers={"Cache-Control": "no-store"})(scope, receive, send)
+                await _webhook_error(401, "webhook_authentication_failed")(scope, receive, send)
                 return
             scope.setdefault("state", {})["lbx_webhook_authenticated"] = True
         await self.app(scope, receive, send)
@@ -59,37 +75,42 @@ class LbxWebhookCredentialMiddleware:
     status_code=204,
     response_class=Response,
     responses={
-        400: {"description": "Malformed event"},
-        401: {"description": "Missing or invalid webhook credential"},
-        404: {"description": "Webhook ingress disabled"},
-        413: {"description": "Event body exceeds the size limit"},
-        503: {"description": "Billing ingress temporarily unavailable"},
+        400: {"description": "Malformed event", "model": WebhookErrorResponse},
+        401: {"description": "Missing or invalid webhook credential", "model": WebhookErrorResponse},
+        404: {"description": "Webhook ingress disabled", "model": WebhookErrorResponse},
+        413: {"description": "Event body exceeds the size limit", "model": WebhookErrorResponse},
+        503: {"description": "Billing ingress temporarily unavailable", "model": WebhookErrorResponse},
     },
 )
 async def receive_activation_webhook(
     request: Request, factory: Annotated[SessionFactory, Depends(get_session_factory)]
 ) -> Response:
-    headers = {"Cache-Control": "no-store"}
     if not getattr(request.state, "lbx_webhook_authenticated", False):
-        return Response(status_code=404, headers=headers)
+        return _webhook_error(404, WEBHOOK_UNAVAILABLE)
     body = bytearray()
     async for chunk in request.stream():
         if len(body) + len(chunk) > WEBHOOK_MAX_BYTES:
-            return Response(status_code=413, headers=headers)
+            return _webhook_error(413, "webhook_event_too_large")
         body.extend(chunk)
     try:
-        pair = decode_activation_event(body)
+        event = decode_activation_event(body)
     except ValidationError:
-        return Response(status_code=400, headers=headers)
-    if pair is None:
-        return Response(status_code=204, headers=headers)
+        return _webhook_error(400, "webhook_event_invalid")
+    if event is None:
+        return Response(status_code=204, headers=WEBHOOK_HEADERS)
     try:
         await run_in_threadpool(
-            activation_webhook.receive, factory, settings, pair, sha256(body).hexdigest(), request_id_context.get()
+            activation_webhook.receive,
+            factory,
+            settings,
+            event.pair,
+            sha256(body).hexdigest(),
+            request_id_context.get(),
+            source_event=event.source_event,
         )
     except BillingRefused:
-        return Response(status_code=503, headers=headers)
-    return Response(status_code=204, headers=headers)
+        return _webhook_error(503, "webhook_temporarily_unavailable")
+    return Response(status_code=204, headers=WEBHOOK_HEADERS)
 
 
 class WidgetBootstrapRequest(BaseModel):

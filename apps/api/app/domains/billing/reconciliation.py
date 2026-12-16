@@ -265,7 +265,9 @@ def apply_reconciliation(
                     generation=subscription_claim.generation, number=queue_row.attempt_count
                 )
                 payload = ReconciliationQueuePayload.from_job(queue_row)
-                reconciliation_window = payload.window_for_attempt(queue_row.enqueue_generation, attempt)
+                reconciliation_window = payload.window_for_attempt(
+                    queue_row.enqueue_generation, attempt, source_claimed_at=subject.claimed_at
+                )
             elif queue_row.coalescing_key != f"{purchase.account_id}:{purchase.customer_id}":
                 raise BillingRefused("billing_work_stale", 409)
             else:
