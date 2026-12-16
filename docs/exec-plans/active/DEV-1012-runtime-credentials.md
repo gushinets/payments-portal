@@ -195,6 +195,15 @@ binding outcomes after a successful offset switch. Verify confirmed web
 removal with create and standalone scale, including inline and separated
 option forms and the end-of-options marker.
 
+## Coordinate scoped mutations with offset changes
+
+Nine cases failed on `2236bdd8`. Check stale shell ports and mixed Docker
+bindings, scoped web, API and PostgreSQL launches, Caddy scaling with and
+without dependencies, and numeric zero replicas. Exercise both command
+orders with threaded fixtures, real file locks and simulated Compose.
+The CLI status test mocks only the Compose runner so that Windows ACL
+setup remains independent of the injected exit status.
+
 ## Follow-up after merge
 
 Confirm CodeQL alert #7 against the updated default branch. Review any

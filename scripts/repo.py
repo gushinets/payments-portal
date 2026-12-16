@@ -933,7 +933,45 @@ def cmd_check_api_lock(_: argparse.Namespace) -> None:
     run(api_uv_command("lock", "--check", "--no-build"), env=uv_environment())
 
 
+@contextmanager
+def _compose_mutation_lock(*, exclusive: bool) -> Iterator[None]:
+    """Exclude offset changes while commands consume or publish worktree coordinates."""
+    HARNESS_DIR.mkdir(parents=True, exist_ok=True, mode=0o700)
+    with (HARNESS_DIR / "compose.lock").open("a+b") as handle:
+        try:
+            if os.name == "nt":
+                import msvcrt
+
+                # The CRT only provides exclusive byte-range locks. Each scoped
+                # command reserves one byte. An offset switch needs the whole range.
+                slots = 256
+                for slot in range(1 if exclusive else slots):
+                    handle.seek(slot)
+                    try:
+                        msvcrt.locking(handle.fileno(), msvcrt.LK_NBLCK, slots if exclusive else 1)
+                        break
+                    except PermissionError:
+                        if exclusive or slot == slots - 1:
+                            raise
+            else:
+                import fcntl
+
+                mode = fcntl.LOCK_EX if exclusive else fcntl.LOCK_SH
+                fcntl.flock(handle, mode | fcntl.LOCK_NB)
+        except OSError as exc:
+            raise HarnessError(
+                "Cannot reserve worktree ports. Finish the concurrent Compose operation and retry."
+            ) from exc
+        # Closing the file releases the lock even on failure or process termination.
+        yield
+
+
 def cmd_up(args: argparse.Namespace) -> None:
+    with _compose_mutation_lock(exclusive=args.port_offset is not None or not args.reuse):
+        _launch_worktree(args)
+
+
+def _launch_worktree(args: argparse.Namespace) -> None:
     saved = _scrub_owned_runtime()
     if args.reuse and args.port_offset is None:
         config = saved or runtime_config(root=ROOT)
@@ -945,8 +983,8 @@ def cmd_up(args: argparse.Namespace) -> None:
             f"Ports are busy: {busy}. If this worktree already runs, pass --reuse; "
             "otherwise choose --port-offset."
         )
-    run_development_compose(config, "up", "-d", "--build", initialize_runtime=True)
-    print(json.dumps(asdict(config), indent=2))
+    _run_development_compose(config, ("up", "-d", "--build"), initialize_runtime=True)
+    print(json.dumps(asdict(load_worktree_runtime(initialize=False)), indent=2))
 
 
 @_metadata_lock()
@@ -1067,7 +1105,11 @@ def development_compose_environment(config: RuntimeConfig, *, command: str) -> d
         environment = {**settings, **os.environ, "DATABASE_URL": settings["DATABASE_URL"]}
     # Docker gives the shell precedence over --env-file. Keep the server and
     # the generated connection URL on the same saved worktree coordinates.
-    environment.update(POSTGRES_DB=config.database_name, POSTGRES_PORT=str(config.postgres_port))
+    coordinates = runtime_metadata(config, use_launch_origin=False)
+    environment.update({
+        key: value for key, value in coordinates.items()
+        if key.endswith("_PORT") or key in {"POSTGRES_PORT_TEST", "POSTGRES_DB", "NEXT_PUBLIC_API_BASE_URL"}
+    })
     return environment
 
 
@@ -1175,6 +1217,11 @@ _RUN_VALUE_OPTIONS = frozenset({
 })
 
 
+def _zero_replicas(assignment: str) -> bool:
+    # Compose accepts decimal counts with leading zeroes. Leave invalid input to Compose.
+    return re.fullmatch(r"[+-]?0+", assignment.partition("=")[2]) is not None
+
+
 def _compose_web_action(arguments: tuple[str, ...]) -> _ComposeWebAction:
     """Read only the command and options needed to select the saved origin."""
     command = ""
@@ -1206,7 +1253,7 @@ def _compose_web_action(arguments: tuple[str, ...]) -> _ComposeWebAction:
             if not scale:
                 raise HarnessError("Missing value for Compose option --scale")
             if scale.startswith("web="):
-                remove_web = scale == "web=0"
+                remove_web = _zero_replicas(scale)
             continue
         if item in _COMPOSE_VALUE_OPTIONS or (command == "run" and item in _RUN_VALUE_OPTIONS):
             if next(options, None) is None:
@@ -1236,7 +1283,9 @@ def _compose_web_action(arguments: tuple[str, ...]) -> _ComposeWebAction:
         for assignment in services:
             if assignment.startswith("web="):
                 targets_web = True
-                remove_web = assignment == "web=0"
+                remove_web = _zero_replicas(assignment)
+            elif assignment.startswith("caddy=") and not flags["--no-deps"] and not _zero_replicas(assignment):
+                targets_web = True
     if command in {"up", "create", "run"} and "caddy" in services and not flags["--no-deps"]:
         targets_web = True
     return _ComposeWebAction(
@@ -1258,11 +1307,23 @@ def _scrub_owned_runtime() -> RuntimeConfig | None:
     return saved
 
 
-def run_development_compose(
-    config: RuntimeConfig, *arguments: str, initialize_runtime: bool = False,
+def run_development_compose(config: RuntimeConfig, *arguments: str) -> None:
+    action = _compose_web_action(arguments)
+    local_project = action.project is None or action.project == config.compose_project
+    mutating = action.command in {"up", "create", "down", "run", "scale", "start", "restart", "rm"}
+    if local_project and mutating and not action.preview:
+        with _compose_mutation_lock(exclusive=False):
+            _run_development_compose(config, arguments, action=action)
+    else:
+        _run_development_compose(config, arguments, action=action)
+
+
+def _run_development_compose(
+    config: RuntimeConfig, arguments: tuple[str, ...], *,
+    action: _ComposeWebAction | None = None, initialize_runtime: bool = False,
 ) -> None:
     """Keep Playwright aligned with the regular web container, even on partial failure."""
-    action = _compose_web_action(arguments)
+    action = action or _compose_web_action(arguments)
     local_project = action.project is None or action.project == config.compose_project
     with _metadata_lock():
         saved = _scrub_owned_runtime() if local_project else None
@@ -1301,7 +1362,10 @@ def run_development_compose(
             ports = _project_ports(config)
             if ports != (config.web_port, config.postgres_port):
                 if current is None or ports != (current.web_port, current.postgres_port):
-                    return False
+                    raise HarnessError(
+                        "Docker web and PostgreSQL bindings do not match the requested or saved ports. "
+                        "Inspect the worktree services and rerun repo:up with the intended offset."
+                    )
                 active = current
         observed = _web_container_origin(active)
         public = {"APP_PUBLIC_BASE_URL": observed}

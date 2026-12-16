@@ -1010,8 +1010,10 @@ def test_compose_cli_preserves_exit_status_and_output(
     repo.write_runtime(isolated_runtime)
     payload = "synthetic-opaque-argument"
     failure = repo.subprocess.CalledProcessError(17, ["docker", "compose", "exec", "web", payload])
-    with patch.object(repo.subprocess, "run", side_effect=failure):
+    # Windows ACL setup also uses subprocess.run. Fail only the Compose invocation.
+    with patch.object(repo, "run", side_effect=failure) as compose:
         assert repo.development_compose_cli(["exec", "web", payload]) == 17
+    compose.assert_called_once()
     output = capsys.readouterr()
     assert output.out == output.err == ""
 
@@ -1847,3 +1849,31 @@ def test_numeric_zero_removes_web(isolated_runtime: repo.RuntimeConfig, args: tu
     ):
         assert repo.development_compose_cli(list(args)) == 0
     assert "https://old.example" not in repo.RUNTIME_ENV.read_text()
+
+
+def test_offset_switch_allows_inspection_but_blocks_mutation(isolated_runtime: repo.RuntimeConfig) -> None:
+    repo.write_runtime(isolated_runtime)
+    requested = repo.runtime_config(41, root=repo.ROOT)
+    started = Event()
+    release = Event()
+
+    def compose(command: list[str], **kwargs: object) -> None:
+        if command[-1] == "--build":
+            started.set()
+            assert release.wait(10)
+
+    with (
+        patch.object(repo, "run", side_effect=compose),
+        patch.object(repo, "_project_ports", return_value=(requested.web_port, requested.postgres_port)),
+        ThreadPoolExecutor(max_workers=1) as pool,
+    ):
+        launch = pool.submit(repo.cmd_up, Namespace(port_offset=41, reuse=True))
+        try:
+            assert started.wait(5)
+            assert repo.development_compose_cli(["ps"]) == 0
+            assert repo.development_compose_cli(["up", "-d", "postgres"]) == 1
+        finally:
+            release.set()
+        launch.result()
+    assert repo.load_runtime() == requested
+    invoke_compose(requested, "up", "-d", "postgres")
