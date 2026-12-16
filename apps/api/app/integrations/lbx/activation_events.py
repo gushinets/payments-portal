@@ -1,8 +1,12 @@
 """Decode the LBX 043 event into its whitelisted activation correlation."""
 
+from dataclasses import dataclass
+
 from pydantic import BaseModel, Field
 
-from app.domains.billing.first_activation_contracts import ACTIVATION_EVENT, ActivationPair
+from app.domains.billing.first_activation_contracts import ActivationPair
+
+_ACTIVATION_EVENT = "create_subscription"
 
 
 class _Event(BaseModel):
@@ -10,6 +14,14 @@ class _Event(BaseModel):
     parameters: dict[str, object] | None = None
 
 
-def decode_activation_event(body: bytearray) -> ActivationPair | None:
+@dataclass(frozen=True)
+class DecodedActivationEvent:
+    pair: ActivationPair
+    source_event: str
+
+
+def decode_activation_event(body: bytearray) -> DecodedActivationEvent | None:
     event = _Event.model_validate_json(body)
-    return ActivationPair.model_validate(event.parameters) if event.event == ACTIVATION_EVENT else None
+    if event.event != _ACTIVATION_EVENT:
+        return None
+    return DecodedActivationEvent(ActivationPair.model_validate(event.parameters), event.event)

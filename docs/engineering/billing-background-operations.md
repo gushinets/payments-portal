@@ -422,23 +422,24 @@ priority. The same transaction advances the queue's next attempt time if it
 falls after the saved regular due time. A matching live inventory can record
 its wait before the first pickup. The wakeup becomes eligible after all
 recorded owners finish, expire or are superseded. An independent reconciliation
-hint or a due ordinary check can run on its own. When local contention prevents
-a Widget-only attempt from acquiring the subscription source lease, its retry
-is due no later than the saved regular check if the attempt started before
-that check was due. This also applies when the lock wait crosses the saved due
-time. A current grant for the selected subscription satisfies the wakeup even
-if it commits before the first pickup. The worker restores the ordinary
+hint or a due ordinary check can run on its own. When a source lease or local
+contention blocks an early reconciliation attempt before the source claim, the
+retry for either wakeup format keeps the earlier saved regular due time for the
+same generation. This also applies when the lock wait crosses that due time.
+A current grant for the selected subscription satisfies the Widget-only wakeup
+even if it commits before the first pickup. The worker restores the ordinary
 schedule in that case and uses the ordinary proof path when more evidence is
 needed.
 
 The reconciliation row records wakeup coverage independently of the cabinet's
 inventory link, without locking the Widget row. After a positive signal, the
 cabinet tracks a reconciliation and its first-primary inventory through the
-matching Widget wakeup. The first claim for that wakeup can keep `checking`
-after the preceding ordinary claim expires. Reclaiming the Widget's own
-expired attempt leaves `unconfirmed`. The cabinet treats a claim taken at or
-after the saved ordinary due time as ordinary. The worker clears that wakeup
-when acquiring the source lease if the ordinary check is due by then. Ordinary
+matching Widget window, including when it is recorded in `activation_wakeup`.
+The first claim for a Widget-only wakeup can keep `checking` after the preceding
+ordinary claim expires. Reclaiming the Widget's own expired attempt leaves
+`unconfirmed`. The cabinet treats a claim taken at or after the saved ordinary
+due time as ordinary. The worker clears a Widget-only wakeup when acquiring
+the source lease if the ordinary check is due by then. Ordinary
 reconciliation and the primary selection it queues leave the cabinet at
 `unconfirmed` after the window.
 Paid access and purchased allowances are written by standard reconciliation and
@@ -596,9 +597,11 @@ proxy, application, tracing, error reporting and QA capture.
 For a valid `create_subscription` event, HTTP `204` follows the commit of the
 receipt and queue decision or recognition of an exact repeat of a committed
 receipt. An ineligible pair commits an ignored receipt. Other well-formed
-event types return `204` without a receipt or queue work. Authentication
-failures return `401`, malformed events return `400`, and oversized bodies
-return `413`.
+event types return `204` without a receipt or queue work. The receiver uses
+`Cache-Control: no-store` and an empty `204` body. For refusals, `detail.code`
+is `webhook_unavailable` (`404`), `webhook_authentication_failed` (`401`),
+`webhook_event_invalid` (`400`), `webhook_event_too_large` (`413`) or
+`webhook_temporarily_unavailable` (`503`).
 
 If a transport error or a `5xx` response leaves the outcome uncertain, use the
 exact original payload for a controlled retry. Recovery does not depend on
@@ -614,13 +617,21 @@ ordinary due time and priority. Worker attempts and authoritative observations
 record the application reads. Keep independent QA observer requests in a
 separate client log.
 
-To roll back, turn off the LBX delivery rule and set `LBX_WEBHOOK_ENABLED=false`
-in the deployment environment. In Compose, recreate the API service with the
-updated environment using the existing project, environment file and overlays.
+To roll back webhook delivery, turn off the LBX delivery rule and set
+`LBX_WEBHOOK_ENABLED=false` in the deployment environment. In Compose, recreate
+the API service with the updated environment using the existing project,
+environment file and overlays.
 After the API is ready, verify that `POST /api/billing/lbx/webhook` returns
 HTTP `404` without a credential and revoke the dedicated token. Committed hints
-finish through the ordinary worker. Keep polling enabled and retain both
-receipt formats for diagnosis.
+finish through the ordinary worker in the same application revision. Keep
+polling enabled and retain both receipt formats for diagnosis.
+
+Use the [reviewed-image deployment procedure](../architecture/deployment.md#reviewed-image-installation-any-766-step-17)
+to stop the old API and embedded worker before starting this version on retained
+data. For image rollback, use a matching application and database backup pair.
+An older worker can discard the extended queue payload when reclaiming work.
+First-primary reconciliation can write the extended inventory metadata even
+with webhook ingress disabled.
 
 ## Startup, inspection and shutdown
 

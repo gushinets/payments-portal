@@ -1,23 +1,37 @@
 """LBX ingress and the existing first-activation workers."""
 
 import asyncio
+from collections.abc import Awaitable, Callable
 from dataclasses import replace
-from datetime import timedelta
+from datetime import datetime, timedelta
 from hashlib import sha256
-from uuid import uuid4
+from typing import Any
+from uuid import UUID, uuid4
 
 import httpx
 import pytest
 from pydantic import SecretStr
 from sqlalchemy import select
 from sqlalchemy.orm import Session
+from starlette.concurrency import run_in_threadpool
 
 from app.composition import reconciliation as orchestration
-from app.domains.billing import router as billing_routes, work
+from app.core.settings import Settings
+from app.domains.billing import paid_read, router as billing_routes, work
 from app.domains.billing.activation_webhook import RECEIPT_SCHEMA
+from app.domains.billing.financial_point import FinancialPoint
 from app.domains.billing.first_activation_contracts import ReconciliationQueuePayload
+from app.domains.billing.reconciliation_contracts import (
+    ReconciliationSubject,
+    SubscriptionCandidateSubject,
+    SubscriptionProof,
+)
 from app.domains.billing.work_contracts import WorkLane
+from app.domains.catalog.publication import SessionFactory
 from app.http.dependencies import get_session_factory
+from app.infrastructure.preflight import PreflightBudget
+from app.integrations.lbx.client import LbxServerClient
+from app.integrations.lbx.reconciliation import SubscriptionPointRead
 from app.main import create_app
 from app.models import (
     BillingWorkItem,
@@ -27,28 +41,30 @@ from app.models import (
     ExternalSubscription,
     PaidAccessState,
     PurchasedAllowance,
+    User,
     WebhookDeliveryState,
 )
 from apps.api.tests.support.any709_step1 import step1_settings
-from apps.api.tests.test_billing_bound_subscription_postgres import (
+from apps.api.tests.support.billing_activation import (
     PERIOD_TEST_PREPARED_AT,
     ActivationPolling,
-    activation_polling as activation_polling,
-    anyio_backend as anyio_backend,
     assert_package_progress,
-    cabinet as cabinet,
-    historical_link,
-    portal as portal,
+    cabinet_status,
     prove_month,
     reconciliation_schedule,
     scenario as scenario,
-    widget_app as widget_app,
 )
+from apps.api.tests.support.billing_purchase import historical_link
 
 pytestmark = [pytest.mark.anyio, pytest.mark.postgres]
 PATH = "/api/billing/lbx/webhook"
 SECRET = "isolated-webhook-test-credential"
 EVENT = {"event": "create_subscription", "parameters": {"agreement_id": 456, "subscription_id": 567}}
+
+
+@pytest.fixture
+def anyio_backend() -> str:
+    return "asyncio"
 
 
 @pytest.fixture
@@ -72,6 +88,72 @@ def activate(polling: ActivationPolling) -> None:
     point = polling.transport.subscriptions[0]
     point["state"] = 2
     prove_month(point, polling.window.prepared_at)
+
+
+@pytest.mark.parametrize("scenario", [True], indirect=True)
+@pytest.mark.parametrize("activation_polling", [{"prepared_at": PERIOD_TEST_PREPARED_AT}], indirect=True)
+async def test_coalesced_widget_status_follows_pickup_and_live_claim(
+    receiver: ActivationPolling, cabinet: httpx.AsyncClient, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    polling = receiver
+    monkeypatch.setattr(paid_read, "database_now", lambda db: polling.now)
+    activate(polling)
+    assert await polling.tick(20)
+    assert await cabinet_status(cabinet) == ("checking", 0)
+
+    claim = work.claim_work(polling.factory, polling.worker.configuration, WorkLane.URGENT)
+    assert claim is not None and claim.kind == work.RECONCILIATION
+    assert await cabinet_status(cabinet) == ("checking", 0)
+    polling.now = claim.expires_at
+    assert await cabinet_status(cabinet) == ("unconfirmed", 0)
+    assert work.claim_work(polling.factory, polling.worker.configuration, WorkLane.URGENT) is not None
+    assert await cabinet_status(cabinet) == ("unconfirmed", 0)
+
+
+@pytest.mark.parametrize("scenario", [True], indirect=True)
+@pytest.mark.parametrize("activation_polling", [{"prepared_at": PERIOD_TEST_PREPARED_AT}], indirect=True)
+@pytest.mark.parametrize("contention", ["source-lease", "user-lock"])
+async def test_coalesced_widget_retry_preserves_ordinary_due(
+    receiver: ActivationPolling, cabinet: httpx.AsyncClient, monkeypatch: pytest.MonkeyPatch, contention: str
+) -> None:
+    polling = receiver
+    monkeypatch.setattr(paid_read, "database_now", lambda db: polling.now)
+    work_id, _, _ = reconciliation_schedule(polling.factory)
+    ordinary_due = polling.window.prepared_at + timedelta(seconds=60)
+    with polling.factory() as db, db.begin():
+        row = db.get(BillingWorkItem, work_id)
+        row.next_attempt_at = ordinary_due
+        row.priority = 1
+        subscription_id = UUID(row.scope_reference)
+        user_id = db.get(ExternalSubscription, subscription_id).user_id
+
+    activate(polling)
+    assert await polling.tick(20)
+    reads = len(polling.transport.requests)
+    if contention == "source-lease":
+        # Leave a real source claim in place until it expires before the regular slot.
+        orchestration.claim_reconciliation(
+            polling.factory, polling.worker.configuration, subscription_id, io_timeout_seconds=1
+        )
+        assert await polling.tick(21, WorkLane.URGENT)
+        error = "subscription_reconciliation_busy"
+    else:
+        with polling.factory() as locker, locker.begin():
+            assert locker.get(User, user_id, with_for_update=True) is not None
+            assert await polling.tick(21, WorkLane.URGENT)
+        error = "billing_busy"
+    assert len(polling.transport.requests) == reads
+    with polling.factory() as db:
+        row = db.get(BillingWorkItem, work_id)
+        assert row.last_error_classification == error
+        assert row.next_attempt_at == ordinary_due
+        signal = ReconciliationQueuePayload.from_job(row).activation_wakeup
+        assert signal is not None and signal.ordinary_due_at == ordinary_due
+    assert await polling.tick(60, WorkLane.URGENT)
+    assert len(polling.transport.requests) > reads
+    assert await cabinet_status(cabinet) == ("unconfirmed", 0)
+    assert await polling.tick(61, WorkLane.URGENT)
+    assert await cabinet_status(cabinet) == (None, 1)
 
 
 @pytest.mark.parametrize("scenario", [True], indirect=True)
@@ -146,8 +228,29 @@ async def test_both_orders_join_existing_work(
     entered, release = asyncio.Event(), asyncio.Event()
     read = orchestration.read_subscription_proof
 
-    async def pause_apply(*args, **kwargs):
-        proof = await read(*args, **kwargs)
+    async def pause_apply(
+        client: LbxServerClient,
+        subject: ReconciliationSubject | SubscriptionCandidateSubject,
+        configuration: Settings,
+        *,
+        factory: SessionFactory,
+        budget: PreflightBudget,
+        delegate: Callable[..., Awaitable[Any]] = run_in_threadpool,
+        check_agreement_inventory: bool = False,
+        retain_point: Callable[[datetime, FinancialPoint], Awaitable[None]] | None = None,
+        read_point: SubscriptionPointRead | None = None,
+    ) -> SubscriptionProof:
+        proof = await read(
+            client,
+            subject,
+            configuration,
+            factory=factory,
+            budget=budget,
+            delegate=delegate,
+            check_agreement_inventory=check_agreement_inventory,
+            retain_point=retain_point,
+            read_point=read_point,
+        )
         entered.set()
         await release.wait()
         return proof
@@ -239,7 +342,10 @@ async def test_fresh_waiting_read_covers_hint_and_distinct_delivery_can_advance(
 @pytest.mark.parametrize("scenario", [True], indirect=True)
 @pytest.mark.parametrize("activation_polling", [{"prepared_at": PERIOD_TEST_PREPARED_AT}], indirect=True)
 async def test_receipt_is_atomic_and_exact_replay_is_durable(
-    receiver: ActivationPolling, cabinet: httpx.AsyncClient, monkeypatch: pytest.MonkeyPatch
+    receiver: ActivationPolling,
+    cabinet: httpx.AsyncClient,
+    monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
 ) -> None:
     polling = receiver
     scheduled = reconciliation_schedule(polling.factory)
@@ -247,6 +353,8 @@ async def test_receipt_is_atomic_and_exact_replay_is_durable(
     historical = uuid4()
     with polling.factory() as db, db.begin():
         sub = db.scalars(select(ExternalSubscription)).one()
+        user_id = sub.user_id
+        subscription_id = sub.subscription_id
         db.add(
             ExternalBillingWebhookDelivery(
                 delivery_id=historical,
@@ -261,6 +369,13 @@ async def test_receipt_is_atomic_and_exact_replay_is_durable(
             )
         )
 
+    with polling.factory() as locker, locker.begin():
+        assert locker.get(User, user_id, with_for_update=True) is not None
+        refused = await send(cabinet)
+    assert refused.status_code == 503
+    assert refused.json() == {"detail": {"code": "webhook_temporarily_unavailable"}}
+    assert refused.headers["cache-control"] == "no-store"
+
     def fail_commit(db: Session) -> None:
         db.flush()
         raise RuntimeError("simulated receipt commit failure")
@@ -274,11 +389,14 @@ async def test_receipt_is_atomic_and_exact_replay_is_durable(
 
     mismatched = {"event": "create_subscription", "parameters": {"agreement_id": 999, "subscription_id": 567}}
     assert (await send(cabinet, mismatched)).status_code == 204
-    assert (await send(cabinet, {"event": "update_subscription"})).status_code == 204
+    unknown = await send(cabinet, {"event": "update_subscription"})
+    assert unknown.status_code == 204 and unknown.content == b""
+    assert unknown.headers["cache-control"] == "no-store"
     assert reconciliation_schedule(polling.factory) == scheduled
     event = {**EVENT, "payment": {"number": "unretained-test-field"}}
     responses = await asyncio.gather(*(send(cabinet, event) for _ in range(3)))
     assert [response.status_code for response in responses] == [204, 204, 204]
+    assert all(response.content == b"" and response.headers["cache-control"] == "no-store" for response in responses)
     advanced = reconciliation_schedule(polling.factory)
     assert advanced[2] == scheduled[2] + 1
     restarted = create_app()
@@ -286,7 +404,7 @@ async def test_receipt_is_atomic_and_exact_replay_is_durable(
     async with httpx.AsyncClient(transport=httpx.ASGITransport(app=restarted), base_url="http://portal.test") as replay:
         assert (await send(replay, event)).status_code == 204
     assert reconciliation_schedule(polling.factory) == advanced
-    with polling.factory() as db:
+    with polling.factory() as db, db.begin():
         assert db.get(ExternalBillingWebhookDelivery, historical).processing_state == WebhookDeliveryState.PENDING
         receipts = db.scalars(
             select(ExternalBillingWebhookDelivery).where(
@@ -298,10 +416,26 @@ async def test_receipt_is_atomic_and_exact_replay_is_durable(
             WebhookDeliveryState.PROCESSED,
         }
         assert len(receipts) == 2
+        processed = next(receipt for receipt in receipts if receipt.processing_state == WebhookDeliveryState.PROCESSED)
+        assert processed.evidence_document == {"event": "create_subscription", "decision": "advanced"}
+        assert processed.correlation_document == {
+            "agreement_id": 456,
+            "subscription_id": 567,
+            "local_subscription_id": str(subscription_id),
+        }
         assert all(
             "payment" not in str(row.evidence_document) and "payment" not in str(row.correlation_document)
             for row in receipts
         )
+        processed.correlation_document = {
+            **processed.correlation_document,
+            "local_subscription_id": {"invalid": "retained value"},
+        }
+    with caplog.at_level("INFO", logger="payment_portal.billing"):
+        assert (await send(cabinet, event)).status_code == 204
+    logged = [record.structured for record in caplog.records if record.msg == "lbx_activation_webhook"]
+    assert logged[-1]["decision"] == "duplicate" and logged[-1]["subscription_id"] is None
+    assert reconciliation_schedule(polling.factory) == advanced
     assert not polling.transport.requests
 
 
@@ -372,17 +506,29 @@ async def test_receipt_keeps_the_sibling_agreement_and_schedule_unchanged(
 async def test_opt_in_authentication_rejects_before_body_parsing(
     portal: httpx.AsyncClient, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    assert (await portal.post(PATH, params={"api_key": SECRET}, json=EVENT)).status_code == 404
+    def assert_refused(response: httpx.Response, status: int, code: str) -> None:
+        assert response.status_code == status
+        assert response.json() == {"detail": {"code": code}}
+        assert response.headers["cache-control"] == "no-store"
+
+    assert_refused(await portal.post(PATH, params={"api_key": SECRET}, json=EVENT), 404, "webhook_unavailable")
     monkeypatch.setattr(billing_routes, "settings", step1_settings(lbx_webhook_enabled=True, lbx_webhook_secret=SECRET))
     for values in ({}, {"api_key": "wrong"}, {"api_key": [SECRET, SECRET]}):
         response = await portal.post(PATH, params=values, content=b"not json")
-        assert response.status_code == 401
-    assert (await portal.post(PATH, params={"api_key": SECRET}, content=b"not json")).status_code == 400
-    assert (await portal.post(PATH, params={"api_key": SECRET}, content=b" " * 65537)).status_code == 413
+        assert_refused(response, 401, "webhook_authentication_failed")
+    assert_refused(
+        await portal.post(PATH, params={"api_key": SECRET}, content=b"not json"), 400, "webhook_event_invalid"
+    )
+    assert_refused(
+        await portal.post(PATH, params={"api_key": SECRET}, content=b" " * 65537), 413, "webhook_event_too_large"
+    )
     trailing_slash = await portal.post(PATH + "/", params={"api_key": SECRET}, json=EVENT, follow_redirects=False)
-    assert trailing_slash.status_code == 404 and "location" not in trailing_slash.headers
-    assert (
+    assert_refused(trailing_slash, 404, "webhook_unavailable")
+    assert "location" not in trailing_slash.headers
+    assert_refused(
         await send(
             portal, {"event": "create_subscription", "parameters": {"agreement_id": "456", "subscription_id": 567}}
-        )
-    ).status_code == 400
+        ),
+        400,
+        "webhook_event_invalid",
+    )

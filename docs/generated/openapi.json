@@ -2575,6 +2575,31 @@
         "title": "ValidationError",
         "type": "object"
       },
+      "WebhookErrorDetail": {
+        "properties": {
+          "code": {
+            "title": "Code",
+            "type": "string"
+          }
+        },
+        "required": [
+          "code"
+        ],
+        "title": "WebhookErrorDetail",
+        "type": "object"
+      },
+      "WebhookErrorResponse": {
+        "properties": {
+          "detail": {
+            "$ref": "#/components/schemas/WebhookErrorDetail"
+          }
+        },
+        "required": [
+          "detail"
+        ],
+        "title": "WebhookErrorResponse",
+        "type": "object"
+      },
       "WidgetBootstrapRequest": {
         "additionalProperties": false,
         "properties": {
@@ -3206,18 +3231,53 @@
             "description": "Successful Response"
           },
           "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/WebhookErrorResponse"
+                }
+              }
+            },
             "description": "Malformed event"
           },
           "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/WebhookErrorResponse"
+                }
+              }
+            },
             "description": "Missing or invalid webhook credential"
           },
           "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/WebhookErrorResponse"
+                }
+              }
+            },
             "description": "Webhook ingress disabled"
           },
           "413": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/WebhookErrorResponse"
+                }
+              }
+            },
             "description": "Event body exceeds the size limit"
           },
           "503": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/WebhookErrorResponse"
+                }
+              }
+            },
             "description": "Billing ingress temporarily unavailable"
           }
         },

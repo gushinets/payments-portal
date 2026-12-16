@@ -386,15 +386,10 @@ def retry_work(
         # Source lease may still be occupied after cancellation: wait until its
         # finite expiry; never promote an old result or extend source trust.
         due = max(now + timedelta(seconds=30), claim.expires_at + timedelta(seconds=1))
-        if before_source_claim and claim.kind == RECONCILIATION:
-            wakeup = ReconciliationQueuePayload.from_job(row).widget_wakeup
-            if (
-                wakeup is not None
-                and wakeup.generation == row.enqueue_generation == claim.generation
-                and wakeup.original_due_at is not None
-                and wakeup.original_due_at > claim.started_at
-            ):
-                due = min(due, wakeup.original_due_at)
+        if before_source_claim and claim.kind == RECONCILIATION and row.enqueue_generation == claim.generation:
+            _, ordinary_due = ReconciliationQueuePayload.from_job(row).activation_schedule(claim.generation)
+            if ordinary_due is not None and ordinary_due > claim.started_at:
+                due = min(due, ordinary_due)
         finish(db, row, claim, due=due, error=error)
         if claim.kind == "customer_inventory":
             row.priority = 1

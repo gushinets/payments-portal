@@ -158,7 +158,7 @@ async def reconcile_subscription(
             work_claim=work_claim,
         )
     except BillingRefused as error:
-        if work_claim is not None and error.code == "billing_busy":
+        if work_claim is not None and error.code in ("billing_busy", "subscription_reconciliation_busy"):
             raise ReconciliationClaimBusy(error.code, error.status) from error
         raise
     if expected is not None:

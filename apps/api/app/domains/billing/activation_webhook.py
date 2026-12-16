@@ -1,15 +1,16 @@
 """Durable first-activation hints for the LBX 043 create_subscription contract."""
 
 import logging
-from uuid import uuid4
+from uuid import UUID, uuid4
 
+from pydantic import ValidationError
 from sqlalchemy.orm import Session
 
 from app.core.settings import Settings
 from app.domains.billing.customer_scope import connection_account
 from app.domains.billing.customers import lock_customer, lock_user
 from app.domains.billing.first_activation import hint_reconciliation
-from app.domains.billing.first_activation_contracts import ACTIVATION_EVENT, ActivationPair
+from app.domains.billing.first_activation_contracts import ActivationDecision, ActivationPair
 from app.domains.catalog.publication import SessionFactory
 from app.domains.identity.services.auth import as_utc
 from app.domains.purchases.widget_activation import awaiting_first_activation
@@ -26,6 +27,20 @@ from app.models import (
 
 RECEIPT_SCHEMA = "lbx-first-activation-receipt:v1"
 logger = logging.getLogger("payment_portal.billing")
+
+
+class _ReceiptCorrelation(ActivationPair):
+    local_subscription_id: UUID | None
+
+    @classmethod
+    def retained_subscription_id(cls, receipt: ExternalBillingWebhookDelivery) -> UUID | None:
+        if receipt.correlation_schema_version != RECEIPT_SCHEMA:
+            return None
+        try:
+            return cls.model_validate(receipt.correlation_document).local_subscription_id
+        except ValidationError:
+            # A damaged correlation cannot supply a log value. The receipt still deduplicates.
+            return None
 
 
 def _eligible_subscription(
@@ -87,7 +102,13 @@ def _eligible_subscription(
 
 
 def receive(
-    factory: SessionFactory, configuration: Settings, pair: ActivationPair, payload_hash: str, request_id: str
+    factory: SessionFactory,
+    configuration: Settings,
+    pair: ActivationPair,
+    payload_hash: str,
+    request_id: str,
+    *,
+    source_event: str,
 ) -> None:
     with factory() as db:
         billing_customers.bound_transaction(db)
@@ -97,8 +118,8 @@ def receive(
         )
         if previous is not None:
             delivery_id = previous.delivery_id
-            decision = "duplicate"
-            local_subscription_id = previous.correlation_document.get("local_subscription_id")
+            decision = ActivationDecision.DUPLICATE
+            local_subscription_id = _ReceiptCorrelation.retained_subscription_id(previous)
         else:
             delivery_id = uuid4()
             received = as_utc(billing_reconciliation.database_now(db))
@@ -106,20 +127,25 @@ def receive(
             decision = (
                 hint_reconciliation(db, sub, receipt_id=delivery_id, received_at=received)
                 if sub is not None
-                else "ignored"
+                else ActivationDecision.IGNORED
             )
-            local_subscription_id = str(sub.subscription_id) if sub is not None else None
+            local_subscription_id = sub.subscription_id if sub is not None else None
+            correlation = _ReceiptCorrelation(
+                agreement_id=pair.agreement_id,
+                subscription_id=pair.subscription_id,
+                local_subscription_id=local_subscription_id,
+            )
             db.add(
                 ExternalBillingWebhookDelivery(
                     delivery_id=delivery_id,
                     external_billing_account_id=account_id,
                     payload_hash=payload_hash,
                     correlation_schema_version=RECEIPT_SCHEMA,
-                    correlation_document={**pair.model_dump(), "local_subscription_id": local_subscription_id},
+                    correlation_document=correlation.model_dump(mode="json"),
                     evidence_schema_version=RECEIPT_SCHEMA,
-                    evidence_document={"event": ACTIVATION_EVENT, "decision": decision},
+                    evidence_document={"event": source_event, "decision": decision},
                     processing_state=WebhookDeliveryState.IGNORED
-                    if decision == "ignored"
+                    if decision == ActivationDecision.IGNORED
                     else WebhookDeliveryState.PROCESSED,
                     received_at=received,
                     processed_at=as_utc(billing_reconciliation.database_now(db)),
@@ -132,7 +158,7 @@ def receive(
             "structured": {
                 "request_id": request_id,
                 "delivery_id": str(delivery_id),
-                "subscription_id": local_subscription_id,
+                "subscription_id": str(local_subscription_id) if local_subscription_id is not None else None,
                 "decision": decision,
             }
         },

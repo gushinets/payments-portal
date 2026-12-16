@@ -2,6 +2,7 @@
 
 from dataclasses import dataclass
 from datetime import datetime
+from enum import StrEnum
 from uuid import UUID
 
 from pydantic import AwareDatetime, BaseModel, ConfigDict, Field, ValidationError
@@ -10,7 +11,13 @@ from app.domains.billing.work_contracts import WorkClaim
 from app.domains.identity.services.auth import as_utc
 from app.models import BillingWorkItem, BillingWorkState, ExternalSubscription
 
-ACTIVATION_EVENT = "create_subscription"
+
+class ActivationDecision(StrEnum):
+    IGNORED = "ignored"
+    INVENTORY = "inventory"
+    JOINED = "joined"
+    ADVANCED = "advanced"
+    DUPLICATE = "duplicate"
 
 
 class ActivationPair(BaseModel):
@@ -160,12 +167,24 @@ class ReconciliationQueuePayload(BaseModel):
         wakeup = self.widget_wakeup
         return wakeup if wakeup is not None and wakeup.generation == generation else None
 
-    def window_for_attempt(self, generation: int, attempt: ReconciliationAttempt) -> ActivationWindowKey | None:
+    def activation_schedule(self, generation: int) -> tuple[ActivationWindowKey | None, datetime | None]:
+        signal = self.activation_wakeup
+        if signal is not None and signal.generation == generation:
+            return signal.widget_window, signal.ordinary_due_at
+        wakeup = self.wakeup_for_generation(generation)
+        return (wakeup.window, wakeup.original_due_at) if wakeup is not None else (None, None)
+
+    def window_for_attempt(
+        self, generation: int, attempt: ReconciliationAttempt, *, source_claimed_at: datetime
+    ) -> ActivationWindowKey | None:
         # Capture the Widget link before applying the read consumes the trigger.
         wakeup = self.wakeup_for_generation(generation)
         if wakeup and (wakeup.generation == attempt.generation or wakeup.running_attempt == attempt):
             return wakeup.window
-        return self.activation_wakeup.widget_window if self.activation_wakeup is not None else None
+        signal = self.activation_wakeup
+        if signal is not None and (signal.ordinary_due_at is None or source_claimed_at < signal.ordinary_due_at):
+            return signal.widget_window
+        return None
 
     def wakeup_supersedes_attempt(self, job: BillingWorkItem) -> bool:
         wakeup = self.wakeup_for_generation(job.enqueue_generation)

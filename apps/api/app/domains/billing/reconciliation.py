@@ -221,7 +221,9 @@ def apply_reconciliation(
                     generation=subscription_claim.generation, number=queue_row.attempt_count
                 )
                 payload = ReconciliationQueuePayload.from_job(queue_row)
-                reconciliation_window = payload.window_for_attempt(queue_row.enqueue_generation, attempt)
+                reconciliation_window = payload.window_for_attempt(
+                    queue_row.enqueue_generation, attempt, source_claimed_at=subject.claimed_at
+                )
             else:
                 inventory_attempt = InventoryAttempt.from_claim(queue_row, work_claim, subject.fence)
         if purchase.accepted.offer.one_time_amount is not None:
