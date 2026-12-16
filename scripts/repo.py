@@ -145,9 +145,25 @@ def run(
     capture: bool = False,
     env: dict[str, str] | None = None,
     echo: bool = True,
+    while_running: Callable[[], bool] | None = None,
 ) -> subprocess.CompletedProcess[str]:
     if echo:
         print(f"+ {subprocess.list2cmdline(command)}")
+    if while_running is not None:
+        if capture:
+            raise HarnessError("An attached command requires inherited output")
+        with subprocess.Popen(command, cwd=cwd, text=True, env=env) as process:
+            while True:
+                try:
+                    status = process.wait(timeout=2 if while_running else None)
+                    break
+                except subprocess.TimeoutExpired:
+                    if while_running():
+                        while_running = None
+        result = subprocess.CompletedProcess(command, status)
+        if check:
+            result.check_returncode()
+        return result
     return subprocess.run(
         command,
         cwd=cwd,
@@ -1030,6 +1046,7 @@ class _ComposeWebAction:
     preview: bool = False
     targets_web: bool = False
     project: str | None = None
+    attached: bool = False
 
 
 # Consume separate values both before and after the subcommand. Inline values
@@ -1054,7 +1071,7 @@ def _compose_web_action(arguments: tuple[str, ...]) -> _ComposeWebAction:
     project = None
     options = iter(arguments)
     services: set[str] = set()
-    flags = {"--no-deps": False, "--no-recreate": False, "--dry-run": False, "--help": False}
+    flags = {"--no-deps": False, "--no-recreate": False, "--dry-run": False, "--help": False, "--detach": False}
     for item in options:
         if item == "--":
             if command == "run":
@@ -1080,6 +1097,8 @@ def _compose_web_action(arguments: tuple[str, ...]) -> _ComposeWebAction:
         name, separator, value = item.partition("=")
         if name == "-h":
             name = "--help"
+        elif name == "-d":
+            name = "--detach"
         if name in flags:
             # A bare flag enables it. For repeated flags the last assignment wins.
             flags[name] = not separator or _compose_boolean(name, value)
@@ -1101,16 +1120,47 @@ def _compose_web_action(arguments: tuple[str, ...]) -> _ComposeWebAction:
         preview=flags["--dry-run"] or flags["--help"],
         targets_web=targets_web,
         project=project,
+        attached=command in {"up", "run"} and not flags["--detach"],
     )
 
 
 def run_development_compose(
     config: RuntimeConfig, *arguments: str, initialize_runtime: bool = False,
 ) -> None:
-    """Run Compose first. Only a verified web configuration can replace the saved origin."""
+    """Keep Playwright aligned with the regular web container, even on partial failure."""
     action = _compose_web_action(arguments)
-    environment = development_compose_environment(config, command=action.command)
     local_project = action.project is None or action.project == config.compose_project
+    saved = config
+    if local_project and initialize_runtime and RUNTIME_ENV.exists():
+        # Verify ownership and scrub legacy fields with the active offsets, not proposed ones.
+        saved = load_worktree_runtime(initialize=False)
+        _sync_saved_web_metadata(saved)
+    environment = development_compose_environment(config, command=action.command)
+    affects_web = local_project and not action.preview and action.targets_web
+    observe_web = affects_web and action.command != "down"
+
+    def reconcile() -> bool:
+        # Old and replacement containers can coexist briefly. Retry while attached.
+        # A failed launch does not establish a new worktree port offset.
+        try:
+            observed = _web_container_origin(saved)
+            public = {"APP_PUBLIC_BASE_URL": observed}
+            if initialize_runtime and not RUNTIME_JSON.exists():
+                _write_runtime_metadata(saved, environ=public)
+            else:
+                ensure_runtime_metadata(saved, environ=public)
+            return observed == environment["APP_PUBLIC_BASE_URL"]
+        except (HarnessError, OSError, UnicodeError):
+            return False
+
+    def execute(command: list[str]) -> None:
+        monitor = reconcile if observe_web and action.attached else None
+        try:
+            run(command, env=environment, echo=False, while_running=monitor)
+        except (subprocess.CalledProcessError, KeyboardInterrupt):
+            if observe_web:
+                reconcile()
+            raise
 
     if initialize_runtime or not local_project:
         # A new offset or another project must not overwrite the active stack's files.
@@ -1119,18 +1169,16 @@ def run_development_compose(
             staged = Path(temporary) / "compose.env"
             defaults = runtime_metadata(config, use_launch_origin=False)
             write_protected_runtime_env_file(staged, metadata_contents(defaults))
-            command = [*compose_command(config, env_file=staged), *arguments]
-            run(command, env=environment, echo=False)
+            execute([*compose_command(config, env_file=staged), *arguments])
     else:
         _sync_saved_web_metadata(config)
-        run([*compose_command(config), *arguments], env=environment, echo=False)
+        execute([*compose_command(config), *arguments])
 
-    if not local_project or action.preview or not action.targets_web:
+    if not affects_web:
         return
     if action.command == "down":
         ensure_runtime_metadata(config, use_launch_origin=False)
         return
-    # Compose may retain an existing container, including with --no-recreate.
     public = {"APP_PUBLIC_BASE_URL": _web_container_origin(config)}
     if initialize_runtime:
         _write_runtime_metadata(config, environ=public)
@@ -4158,6 +4206,9 @@ def direct_api_environment(*, environ: dict[str, str] | None = None) -> dict[str
     if base_environment.get("DATABASE_URL", "").strip():
         if not defaults.get("POSTGRES_PASSWORD", "").strip():
             defaults.pop("POSTGRES_PASSWORD", None)
+            # This child already has the merged dotenv and shell values. A second
+            # dotenv pass would restore an explicitly cleared password.
+            defaults["PYTHON_DOTENV_DISABLED"] = "1"
     else:
         login = development_database_login(base_environment)
         defaults.update(login)
@@ -4698,6 +4749,8 @@ def main() -> int:
         args = build_parser().parse_args()
         args.func(args)
     except (argparse.ArgumentTypeError, HarnessError, subprocess.CalledProcessError, OSError) as exc:
+        if isinstance(exc, subprocess.CalledProcessError) and sys.argv[1:2] == ["up"]:
+            return exc.returncode
         print(f"ERROR: {exc}", file=sys.stderr)
         return 2 if isinstance(exc, argparse.ArgumentTypeError) else 1
     return 0

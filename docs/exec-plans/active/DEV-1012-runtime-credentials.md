@@ -148,6 +148,17 @@ container after Compose succeeds. Keep proposed offsets out of the active
 runtime files during builds. Check project flag precedence, run payloads,
 failed dispatch and filtered Docker inspection with synthetic data.
 
+## Partial Compose outcomes and dotenv precedence
+
+Seven of thirteen regressions failed on `8273ba2d`. Check attached launches
+before exit, web replacement followed by a failing service or one-off
+command, and failure with an unchanged container. Check that a failed
+lookup preserves the original exit status and the existing port offset.
+Scrub legacy credentials before staging even if the build fails.
+Use a fresh interpreter to import settings alongside temporary dotenv
+files for all nine combinations of absent, empty and populated password
+inputs. The explicit connection URL remains authoritative.
+
 ## Follow-up after merge
 
 Confirm CodeQL alert #7 against the updated default branch. Review any

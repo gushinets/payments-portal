@@ -28,6 +28,8 @@ Compose, direct API launches and Playwright use the saved worktree database
 name and port even when the shell has unrelated `POSTGRES_DB` or `POSTGRES_PORT`
 values. Compose keeps the API and migrations on that database. Direct API
 commands accept a complete shell `DATABASE_URL` without a separate role password.
+When the effective password is empty, the child uses the already merged
+settings and skips reloading dotenv so a cleared password stays absent.
 Playwright accepts an explicit `PLAYWRIGHT_DATABASE_URL`. Teardown does not need
 the startup credentials. If `APP_PUBLIC_BASE_URL` is empty or invalid, teardown
 uses the saved worktree's local origin. Correct the value before starting again.
@@ -40,13 +42,19 @@ saved web origin used by Playwright. Recreate web to change its launch URL.
 `dc up -d caddy` includes web as a dependency and refreshes its saved URL.
 `dc up -d --no-deps caddy` leaves web and its saved URL unchanged.
 
-After a successful web launch or creation, the harness reads only
+Before staging a launch, the harness removes private fields from an owned
+legacy runtime file using the saved port offset. During an attached web
+launch it checks for the configured public URL while Compose is running.
+It checks again when Compose exits, including after a partial failure.
+For this check, the harness reads only
 `APP_PUBLIC_BASE_URL` from the regular web container of this worktree.
 This includes stopped containers created with `dc create web` or
 `dc up --no-start web` and the web dependency of `dc run --rm caddy …`.
 A one-off web container is never the source. With `--no-recreate`, the
-existing container's URL wins. A failed build, an ambiguous lookup or
-a different project selected with `-p` leaves the saved URL unchanged.
+existing container's URL wins. A failed build that leaves web unchanged,
+an ambiguous lookup or a different project selected with `-p` preserves
+the previous URL. If web was replaced before another service failed, the
+observed URL is recorded and Compose's failure status is preserved.
 Redefine `dc` and `portal_compose` in any open shells using the current
 examples. The functions need to return control to the harness after Docker
 exits to update Playwright's metadata.

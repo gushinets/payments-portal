@@ -946,7 +946,11 @@ def test_failed_web_build_keeps_active_metadata(
     saved = repo.RUNTIME_ENV.read_bytes(), repo.RUNTIME_JSON.read_bytes()
     monkeypatch.setenv("APP_PUBLIC_BASE_URL", "https://attempted.example")
     failure = repo.subprocess.CalledProcessError(17, ["docker", "compose"])
-    with patch.object(repo, "run", side_effect=failure), pytest.raises(repo.subprocess.CalledProcessError) as exc:
+    with (
+        patch.object(repo, "run", side_effect=failure),
+        patch.object(repo, "_web_container_origin", return_value="https://active.example"),
+        pytest.raises(repo.subprocess.CalledProcessError) as exc,
+    ):
         if entrypoint == "dc":
             repo.run_development_compose(isolated_runtime, "up", "-d", "--build", "web")
         else:
@@ -1062,6 +1066,20 @@ def test_failed_staged_launch_scrubs_owned_file(
         repo.cmd_up(Namespace(port_offset=41, reuse=True))
     assert error.value.returncode == 23
     assert (repo.RUNTIME_ENV.read_bytes(), repo.RUNTIME_JSON.read_bytes()) == original
+
+
+def test_attached_process_retries_observation_until_ready() -> None:
+    process = Mock()
+    timeout = repo.subprocess.TimeoutExpired(["docker"], 2)
+    process.wait.side_effect = [timeout, timeout, 19]
+    observer = Mock(side_effect=[False, True])
+    with patch.object(repo.subprocess, "Popen") as popen:
+        popen.return_value.__enter__.return_value = process
+        with pytest.raises(repo.subprocess.CalledProcessError) as error:
+            repo.run(["docker"], echo=False, while_running=observer)
+    assert error.value.returncode == 19
+    assert observer.call_count == 2
+    assert [call.kwargs["timeout"] for call in process.wait.call_args_list] == [2, 2, None]
 
 
 def test_attached_up_publishes_before_exit(isolated_runtime: repo.RuntimeConfig) -> None:
