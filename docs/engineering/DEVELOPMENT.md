@@ -58,7 +58,13 @@ observed URL is recorded and Compose's failure status is preserved.
 After a failed offset change, the harness adopts the new ports only if
 Docker confirms both web and PostgreSQL bindings. If the bindings disagree,
 check the running services and rerun the launch with the intended offset.
-An older command rechecks the saved coordinates before writing its results.
+The harness locks metadata during inspection and publication, leaving Compose
+itself unlocked. Concurrent launches use the observed bindings to select the
+active offset. A pending JSON file allows the next command to finish an
+interrupted metadata update. Leave the lock and pending files in place.
+Scaling web to zero resets its saved URL after Docker confirms removal.
+Diagnostics can preserve a saved public URL without Node. Launches still
+require Node for browser validation of custom URLs.
 Redefine `dc` and `portal_compose` in any open shells using the current
 examples. The functions need to return control to the harness after Docker
 exits to update Playwright's metadata.

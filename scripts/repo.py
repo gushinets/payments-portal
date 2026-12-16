@@ -16,14 +16,16 @@ import socket
 import subprocess
 import sys
 import tempfile
+import threading
 import tomllib
 import urllib.parse
 import urllib.request
 import uuid
+from contextlib import contextmanager
 from dataclasses import dataclass, asdict
 from functools import lru_cache
 from pathlib import Path
-from typing import Any, Callable, Iterable, Mapping, get_type_hints
+from typing import Any, Callable, Iterable, Iterator, Mapping, get_type_hints
 
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -547,6 +549,10 @@ try {
 """
 
 
+class _ParserUnavailable(HarnessError):
+    pass
+
+
 @lru_cache(maxsize=32)
 def browser_origin(value: str) -> str:
     """Match the web app's WHATWG host parsing, including IDNs and numeric IPv4."""
@@ -559,8 +565,8 @@ def browser_origin(value: str) -> str:
             input=value, encoding="utf-8", capture_output=True, timeout=10, check=False,
             env={key: os.environ[key] for key in ("PATH", "SYSTEMROOT") if key in os.environ},
         )
-    except (OSError, subprocess.SubprocessError, UnicodeError):
-        raise HarnessError("Could not parse APP_PUBLIC_BASE_URL with Node.js") from None
+    except (HarnessError, OSError, subprocess.SubprocessError, UnicodeError):
+        raise _ParserUnavailable("Could not parse APP_PUBLIC_BASE_URL with Node.js") from None
     if result.returncode or not result.stdout:
         raise HarnessError("APP_PUBLIC_BASE_URL must be a valid HTTP(S) origin for the CORS list")
     return result.stdout
@@ -677,14 +683,49 @@ def _prepare_runtime_directories() -> None:
     protect_private_directory(lock_directory)
 
 
+_metadata_state = threading.local()
+
+
+@contextmanager
+def _metadata_lock() -> Iterator[None]:
+    """Serialize short worktree transactions across shells, never the Compose process."""
+    if getattr(_metadata_state, "active", False):
+        yield
+        return
+    HARNESS_DIR.mkdir(parents=True, exist_ok=True, mode=0o700)
+    with (HARNESS_DIR / "runtime.lock").open("a+b") as handle:
+        if os.name == "nt":
+            import msvcrt
+
+            handle.seek(0)
+            msvcrt.locking(handle.fileno(), msvcrt.LK_LOCK, 1)
+        else:
+            import fcntl
+
+            fcntl.flock(handle, fcntl.LOCK_EX)
+        _metadata_state.active = True
+        try:
+            yield
+        finally:
+            _metadata_state.active = False
+            # Closing the descriptor releases the OS lock, including on process exit.
+
+
+@_metadata_lock()
 def _write_runtime_metadata(
     config: RuntimeConfig, *, use_launch_origin: bool = True, environ: Mapping[str, str] | None = None,
 ) -> None:
     metadata = runtime_metadata(config, use_launch_origin=use_launch_origin, environ=environ)
     _prepare_runtime_directories()
-    write_protected_runtime_env_file(RUNTIME_ENV, metadata_contents(metadata))
-    # Publish authoritative offsets only after the protected replacement succeeds.
-    _write_runtime_file(RUNTIME_JSON, json.dumps(asdict(config), indent=2) + "\n")
+    # Leave only public coordinates pending if the second replacement is interrupted.
+    pending = RUNTIME_JSON.with_suffix(".pending.json")
+    _write_runtime_file(pending, json.dumps(asdict(config), indent=2) + "\n")
+    try:
+        write_protected_runtime_env_file(RUNTIME_ENV, metadata_contents(metadata))
+    except OSError:
+        pending.unlink(missing_ok=True)
+        raise
+    os.replace(pending, RUNTIME_JSON)
 
 
 def validate_runtime_value(value: str) -> None:
@@ -908,13 +949,34 @@ def cmd_up(args: argparse.Namespace) -> None:
     print(json.dumps(asdict(config), indent=2))
 
 
+@_metadata_lock()
 def load_runtime(*, initialize: bool = True) -> RuntimeConfig:
+    pending = RUNTIME_JSON.with_suffix(".pending.json")
+    if pending.exists() and RUNTIME_ENV.exists():
+        # Never adopt an orphan env file or overwrite another worktree's JSON.
+        if RUNTIME_JSON.exists():
+            _validate_owner(_read_coordinates(RUNTIME_JSON))
+        proposed = _read_coordinates(pending)
+        _validate_owner(proposed)
+        expected = runtime_metadata(proposed, use_launch_origin=False)
+        lines = set(RUNTIME_ENV.read_text(encoding="utf-8").splitlines())
+        if all(
+            f"{key}={quote_runtime_value(value)}" in lines
+            for key, value in expected.items() if key not in {"APP_PUBLIC_BASE_URL", "CORS_ALLOW_ORIGINS"}
+        ):
+            os.replace(pending, RUNTIME_JSON)
+        else:
+            pending.unlink()  # Interrupted before the env replacement.
     if initialize and not RUNTIME_JSON.exists():
         config = runtime_config(root=ROOT)
         write_runtime(config)
         return config
+    return _read_coordinates(RUNTIME_JSON)
+
+
+def _read_coordinates(path: Path) -> RuntimeConfig:
     try:
-        config = RuntimeConfig(**json.loads(RUNTIME_JSON.read_text(encoding="utf-8")))
+        config = RuntimeConfig(**json.loads(path.read_text(encoding="utf-8")))
     except json.JSONDecodeError as exc:
         reason = f"{exc.msg} at line {exc.lineno}, column {exc.colno}"
     except UnicodeDecodeError:
@@ -930,11 +992,12 @@ def load_runtime(*, initialize: bool = True) -> RuntimeConfig:
         else:
             return config
     raise HarnessError(
-        f"Invalid worktree runtime file {RUNTIME_JSON}: {reason}. "
+        f"Invalid worktree runtime file {path}: {reason}. "
         "See docs/engineering/TESTING.md#recovering-worktree-runtime-metadata."
     )
 
 
+@_metadata_lock()
 def load_worktree_runtime(*, initialize: bool = True) -> RuntimeConfig:
     expected = runtime_config(root=ROOT)
     try:
@@ -949,6 +1012,12 @@ def load_worktree_runtime(*, initialize: bool = True) -> RuntimeConfig:
             # Bootstrap only worktree defaults. Launchers apply live settings before use.
             _write_runtime_metadata(expected, use_launch_origin=False)
         return expected
+    _validate_owner(config)
+    return config
+
+
+def _validate_owner(config: RuntimeConfig) -> None:
+    expected = runtime_config(root=ROOT)
     if (
         config.worktree_id != expected.worktree_id
         or config.compose_project != expected.compose_project
@@ -958,7 +1027,6 @@ def load_worktree_runtime(*, initialize: bool = True) -> RuntimeConfig:
             f"Saved runtime file {RUNTIME_JSON} does not belong to this worktree. "
             "See docs/engineering/TESTING.md#recovering-worktree-runtime-metadata."
         )
-    return config
 
 
 # These commands use existing containers. Never apply interpolation-only
@@ -999,6 +1067,10 @@ def development_compose_environment(config: RuntimeConfig, *, command: str) -> d
     return environment
 
 
+class _NoContainer(HarnessError):
+    pass
+
+
 def _regular_container(config: RuntimeConfig, service: str) -> str:
     docker = tool("docker")
     try:
@@ -1012,6 +1084,8 @@ def _regular_container(config: RuntimeConfig, service: str) -> str:
             check=True, capture_output=True, timeout=15,
         )
         container = result.stdout.decode("ascii").strip()
+        if not container:
+            raise _NoContainer(f"Expected exactly one regular {service} container for this worktree")
         if not re.fullmatch(r"[0-9a-f]{64}", container):
             raise HarnessError(f"Expected exactly one regular {service} container for this worktree")
         return container
@@ -1078,6 +1152,7 @@ class _ComposeWebAction:
     targets_web: bool = False
     project: str | None = None
     attached: bool = False
+    remove_web: bool = False
 
 
 # Consume separate values both before and after the subcommand. Inline values
@@ -1100,6 +1175,7 @@ def _compose_web_action(arguments: tuple[str, ...]) -> _ComposeWebAction:
     """Read only the command and options needed to select the saved origin."""
     command = ""
     project = None
+    remove_web = False
     options = iter(arguments)
     services: set[str] = set()
     flags = {"--no-deps": False, "--no-recreate": False, "--dry-run": False, "--help": False, "--detach": False}
@@ -1120,6 +1196,13 @@ def _compose_web_action(arguments: tuple[str, ...]) -> _ComposeWebAction:
             project = item.partition("=")[2] if item.startswith("--") else item[2:].removeprefix("=")
             if not project:
                 raise HarnessError("Missing Compose project name")
+            continue
+        if command == "up" and (item == "--scale" or item.startswith("--scale=")):
+            scale = next(options, "") if item == "--scale" else item.partition("=")[2]
+            if not scale:
+                raise HarnessError("Missing value for Compose option --scale")
+            if scale.startswith("web="):
+                remove_web = scale == "web=0"
             continue
         if item in _COMPOSE_VALUE_OPTIONS or (command == "run" and item in _RUN_VALUE_OPTIONS):
             if next(options, None) is None:
@@ -1152,9 +1235,11 @@ def _compose_web_action(arguments: tuple[str, ...]) -> _ComposeWebAction:
         targets_web=targets_web,
         project=project,
         attached=command in {"up", "run"} and not flags["--detach"],
+        remove_web=remove_web,
     )
 
 
+@_metadata_lock()
 def _scrub_owned_runtime() -> RuntimeConfig | None:
     if not RUNTIME_JSON.exists() and not RUNTIME_ENV.exists():
         return None
@@ -1169,41 +1254,54 @@ def run_development_compose(
     """Keep Playwright aligned with the regular web container, even on partial failure."""
     action = _compose_web_action(arguments)
     local_project = action.project is None or action.project == config.compose_project
-    saved = _scrub_owned_runtime() if local_project else None
-    if local_project and not initialize_runtime and saved is None:
-        _sync_saved_web_metadata(config)
+    with _metadata_lock():
+        saved = _scrub_owned_runtime() if local_project else None
+        if local_project and not initialize_runtime:
+            if saved is None:
+                _write_runtime_metadata(config, use_launch_origin=False)
+                saved = config
+            else:
+                config = saved
     environment = development_compose_environment(config, command=action.command)
     affects_web = local_project and not action.preview and action.targets_web
     observe_web = affects_web and action.command != "down"
 
-    def snapshot_current() -> bool:
-        # Another shell may have replaced the stack during Compose or Docker inspection.
-        if saved is None:
-            return not RUNTIME_JSON.exists()
-        return load_worktree_runtime(initialize=False) == saved
+    @_metadata_lock()
+    def publish(*, completed: bool) -> bool:
+        # Observe under the same lock as the eventual write, including same-port replacements.
+        current = load_worktree_runtime(initialize=False) if RUNTIME_JSON.exists() or RUNTIME_ENV.exists() else None
+        if not initialize_runtime and current != saved:
+            return False
+        if action.command == "down":
+            ensure_runtime_metadata(config, use_launch_origin=False)
+            return True
+        if action.remove_web and completed:
+            try:
+                _regular_container(config, "web")
+            except _NoContainer:
+                ensure_runtime_metadata(config, use_launch_origin=False)
+                return True
 
-    def publish(active: RuntimeConfig, observed: str) -> None:
-        if not snapshot_current():
-            return
+        active = config
+        if initialize_runtime and (current != saved or (not completed and current and current != config)):
+            # A diagnostic command can bootstrap defaults while a launch is running.
+            # Resolve competing launches by the actual bindings, never by start order.
+            ports = _project_ports(config)
+            if ports != (config.web_port, config.postgres_port):
+                if current is None or ports != (current.web_port, current.postgres_port):
+                    return False
+                active = current
+        observed = _web_container_origin(active)
         public = {"APP_PUBLIC_BASE_URL": observed}
-        if initialize_runtime and active != saved:
+        if initialize_runtime and active != current:
             _write_runtime_metadata(active, environ=public)
         else:
             ensure_runtime_metadata(active, environ=public)
+        return observed == environment["APP_PUBLIC_BASE_URL"]
 
     def reconcile() -> bool:
-        # Old and replacement containers can coexist briefly. Retry while attached.
         try:
-            observed = _web_container_origin(config)
-            active = saved or config
-            if initialize_runtime and saved is not None and saved != config:
-                ports = _project_ports(config)
-                if ports == (config.web_port, config.postgres_port):
-                    active = config
-                elif ports != (saved.web_port, saved.postgres_port):
-                    return False
-            publish(active, observed)
-            return observed == environment["APP_PUBLIC_BASE_URL"]
+            return publish(completed=False)
         except (HarnessError, OSError, UnicodeError):
             return False
 
@@ -1227,12 +1325,8 @@ def run_development_compose(
     else:
         execute([*compose_command(config), *arguments])
 
-    if not affects_web or not snapshot_current():
-        return
-    if action.command == "down":
-        ensure_runtime_metadata(config, use_launch_origin=False)
-        return
-    publish(config, _web_container_origin(config))
+    if affects_web:
+        publish(completed=True)
 
 
 def development_compose_cli(arguments: list[str]) -> int:
@@ -4549,6 +4643,7 @@ def cmd_lint(args: argparse.Namespace) -> None:
         )
 
 
+@_metadata_lock()
 def ensure_runtime_metadata(
     config: RuntimeConfig, *, use_launch_origin: bool = True, environ: Mapping[str, str] | None = None,
 ) -> dict[str, str]:
@@ -4563,6 +4658,7 @@ def _sync_runtime_metadata(metadata: Mapping[str, str]) -> None:
         write_protected_runtime_env_file(RUNTIME_ENV, expected)
 
 
+@_metadata_lock()
 def read_runtime_env(*, environ: Mapping[str, str] | None = None) -> dict[str, str]:
     existing = RUNTIME_ENV.exists()
     config = load_worktree_runtime()
@@ -4573,6 +4669,7 @@ def read_runtime_env(*, environ: Mapping[str, str] | None = None) -> dict[str, s
     return runtime_metadata(config, environ=environ)
 
 
+@_metadata_lock()
 def _sync_saved_web_metadata(config: RuntimeConfig) -> None:
     """Scrub legacy fields without letting a temporary override replace the web launch origin."""
     stored = runtime_metadata(config, use_launch_origin=False)
@@ -4585,6 +4682,16 @@ def _sync_saved_web_metadata(config: RuntimeConfig) -> None:
                 if raw.startswith('"'):
                     saved = saved.replace("$$", "$")
                 stored.update(development_origins(stored["NEXT_PUBLIC_API_BASE_URL"], {}, {"APP_PUBLIC_BASE_URL": saved}))
+            except _ParserUnavailable:
+                # The URL passed structural checks. Preserve its spelling for Playwright
+                # without copying arbitrary legacy CORS entries or bypassing launch validation.
+                if "," not in saved and not any(ord(char) < 32 or ord(char) == 127 for char in saved):
+                    stored["APP_PUBLIC_BASE_URL"] = saved
+                    canonical = saved.rstrip("/")
+                    caddy = stored["NEXT_PUBLIC_API_BASE_URL"]
+                    cors = f"{caddy},{canonical}"
+                    if f"CORS_ALLOW_ORIGINS={quote_runtime_value(cors)}" in lines:
+                        stored["CORS_ALLOW_ORIGINS"] = cors
             except HarnessError:
                 pass  # Invalid legacy origin. Retain only safe worktree defaults.
             break

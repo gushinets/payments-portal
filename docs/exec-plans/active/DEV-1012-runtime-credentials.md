@@ -168,6 +168,15 @@ repeated origin scrubs and fresh API dotenv discovery. Docker inspection
 tests simulate project labels and published ports. Preserve the original
 Compose exit status even if bindings cannot be confirmed.
 
+## Publication and diagnostic recovery
+
+Nine cases failed on `4c60cba1`. Exercise fresh startup alongside inspection,
+competing offset changes, same-offset updates and concurrent scrubs with
+controlled interleavings. Interrupt the JSON replacement on both fresh and
+existing worktrees. Verify both spellings of zero web replicas and removal
+of private fields when Node is unavailable. The tests use simulated Docker
+responses and real temporary files.
+
 ## Follow-up after merge
 
 Confirm CodeQL alert #7 against the updated default branch. Review any
