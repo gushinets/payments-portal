@@ -1703,3 +1703,65 @@ def test_failed_scale_checks_removal(isolated_runtime: repo.RuntimeConfig, missi
     ):
         assert repo.development_compose_cli(["up", "-d", "--scale", "web=0", "web", "independent"]) == 17
     assert (origin in repo.RUNTIME_ENV.read_text()) is not missing
+
+
+@pytest.mark.parametrize("arguments", [("up", "-d", "web", "postgres"), ("ps",)])
+def test_compose_reads_one_snapshot(isolated_runtime: repo.RuntimeConfig, arguments: tuple[str, ...]) -> None:
+    repo.write_runtime(isolated_runtime)
+    original = repo.RUNTIME_ENV.read_bytes()
+    newer = repo.runtime_config(41, root=repo.ROOT)
+
+    def delayed_read(command: list[str], *, env: dict[str, str], **kwargs: object) -> None:
+        repo.write_runtime(newer)
+        source = Path(command[command.index("--env-file") + 1])
+        assert env["POSTGRES_PORT"] == str(isolated_runtime.postgres_port)
+        assert source.read_bytes() == original
+        assert_private_path(source)
+
+    with (
+        patch.object(repo, "run", side_effect=delayed_read),
+        patch.object(repo, "_project_ports", return_value=(newer.web_port, newer.postgres_port)),
+    ):
+        repo.run_development_compose(isolated_runtime, *arguments)
+    assert repo.load_runtime() == newer
+
+
+@pytest.mark.parametrize("restored", [True, False])
+def test_successful_offset_switch_checks_bindings(isolated_runtime: repo.RuntimeConfig, restored: bool) -> None:
+    repo.write_runtime(isolated_runtime)
+    requested = repo.runtime_config(41, root=repo.ROOT)
+    actual = isolated_runtime if restored else requested
+
+    def complete(*args: object, **kwargs: object) -> None:
+        if restored:
+            repo.write_runtime(isolated_runtime)
+
+    with (
+        patch.object(repo, "run", side_effect=complete),
+        patch.object(repo, "_project_ports", return_value=(actual.web_port, actual.postgres_port)),
+    ):
+        repo.cmd_up(Namespace(port_offset=41, reuse=True))
+    assert repo.load_runtime() == actual
+    assert repo.RUNTIME_ENV.read_text() == repo.metadata_contents(repo.runtime_metadata(actual))
+
+
+@pytest.mark.parametrize(
+    "arguments",
+    [
+        ("create", "--scale", "web=0", "web"),
+        ("create", "--scale=web=0", "web"),
+        ("scale", "web=0"),
+        ("scale", "--", "web=0"),
+    ],
+)
+def test_create_and_scale_confirm_web_removal(isolated_runtime: repo.RuntimeConfig, arguments: tuple[str, ...]) -> None:
+    repo._write_runtime_metadata(isolated_runtime, environ={"APP_PUBLIC_BASE_URL": "https://old.example"})
+    with (
+        patch.object(repo, "run"),
+        patch.object(repo, "_regular_container", side_effect=repo._NoContainer("removed")),
+        patch.object(repo, "_web_container_origin", side_effect=repo.HarnessError("missing web")),
+    ):
+        assert repo.development_compose_cli(list(arguments)) == 0
+    assert repo.RUNTIME_ENV.read_text() == repo.metadata_contents(
+        repo.runtime_metadata(isolated_runtime, use_launch_origin=False)
+    )
