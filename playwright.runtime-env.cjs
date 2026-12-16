@@ -22,7 +22,10 @@ function readRuntimeEnv(repositoryRoot) {
     }
     const [key, ...valueParts] = line.split("=");
     if (!runtimeKeys.has(key.trim())) continue;
-    values[key.trim()] = valueParts.join("=").trim().replace(/^['"]|['"]$/g, "");
+    const raw = valueParts.join("=").trim();
+    const value = raw.replace(/^['"]|['"]$/g, "");
+    // Only double-quoted Compose output escapes literal dollar signs.
+    values[key.trim()] = raw.startsWith('"') ? value.replaceAll("$$", "$") : value;
   }
   return values;
 }
