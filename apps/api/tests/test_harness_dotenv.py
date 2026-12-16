@@ -1507,5 +1507,7 @@ def test_direct_url_keeps_dotenv_discovery(
     child = repo.direct_api_environment()
     child["PYTHONPATH"] = str(repo.API_DIR)
     check = "import isolated_settings as module\nassert module.settings.kernel_max_retries == 0"
-    result = repo.subprocess.run([repo.sys.executable, "-c", check], cwd=api, env=child, capture_output=True, timeout=30)
+    result = repo.subprocess.run(
+        [repo.sys.executable, "-c", check], cwd=api, env=child, capture_output=True, timeout=30
+    )
     assert result.returncode == 0
