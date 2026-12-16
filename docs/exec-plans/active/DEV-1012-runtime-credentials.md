@@ -186,6 +186,15 @@ both offset replacement orders, a same-offset recreation following down,
 and failed scale-to-zero with either confirmed or ambiguous removal.
 Preserve explicit Playwright URLs and the original failed Compose status.
 
+## Compose interpolation and successful offset changes
+
+Seven cases failed on `f1485bae`. Replace shared metadata before the simulated
+Compose process reads its input for both launch and inspection. Check that
+the staged file is private and removed afterwards. Simulate both possible
+binding outcomes after a successful offset switch. Verify confirmed web
+removal with create and standalone scale, including inline and separated
+option forms and the end-of-options marker.
+
 ## Follow-up after merge
 
 Confirm CodeQL alert #7 against the updated default branch. Review any

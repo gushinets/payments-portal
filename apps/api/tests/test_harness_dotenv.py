@@ -323,8 +323,10 @@ def test_reuse_preserves_ports_and_public_origin_for_playwright(
     repo.cmd_up(repo.build_parser().parse_args(["up", "--reuse"]))
     assert repo.load_runtime() == isolated_runtime
     assert f"APP_PUBLIC_BASE_URL={origin}" in repo.RUNTIME_ENV.read_text().splitlines()
-    repo.cmd_up(repo.build_parser().parse_args(["up", "--reuse", "--port-offset", "0"]))
-    assert repo.load_runtime() == repo.runtime_config(0, root=repo.ROOT)
+    switched = repo.runtime_config(0, root=repo.ROOT)
+    with patch.object(repo, "_project_ports", return_value=(switched.web_port, switched.postgres_port)):
+        repo.cmd_up(repo.build_parser().parse_args(["up", "--reuse", "--port-offset", "0"]))
+    assert repo.load_runtime() == switched
 
 
 @pytest.mark.parametrize("reset", [False, True])
@@ -821,7 +823,8 @@ def test_inspect_existing_stack(
 
     command, child = invoke_compose(repo.load_worktree_runtime(), *arguments)
     assert command[-len(arguments) :] == list(arguments)
-    assert command[command.index("--env-file") + 1] == str(repo.RUNTIME_ENV)
+    staged = Path(command[command.index("--env-file") + 1])
+    assert staged != repo.RUNTIME_ENV and not staged.exists()
     assert child["POSTGRES_DB"] == isolated_runtime.database_name
     assert child["POSTGRES_PORT"] == str(isolated_runtime.postgres_port)
     assert child.get("APP_PUBLIC_BASE_URL", "https://active.example") == "https://active.example"

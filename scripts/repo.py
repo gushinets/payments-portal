@@ -1181,14 +1181,14 @@ def _compose_web_action(arguments: tuple[str, ...]) -> _ComposeWebAction:
     project = None
     remove_web = False
     options = iter(arguments)
-    services: set[str] = set()
+    services: list[str] = []
     flags = {"--no-deps": False, "--no-recreate": False, "--dry-run": False, "--help": False, "--detach": False}
     for item in options:
         if item == "--":
             if command == "run":
-                services.add(next(options, ""))
+                services.append(next(options, ""))
             else:
-                services.update(options)
+                services.extend(options)
             break
         # After 'run', -p publishes a port. All words after its service are opaque.
         if item == "--project-name" or (command != "run" and item == "-p"):
@@ -1201,7 +1201,7 @@ def _compose_web_action(arguments: tuple[str, ...]) -> _ComposeWebAction:
             if not project:
                 raise HarnessError("Missing Compose project name")
             continue
-        if command == "up" and (item == "--scale" or item.startswith("--scale=")):
+        if command in {"up", "create"} and (item == "--scale" or item.startswith("--scale=")):
             scale = next(options, "") if item == "--scale" else item.partition("=")[2]
             if not scale:
                 raise HarnessError("Missing value for Compose option --scale")
@@ -1222,15 +1222,21 @@ def _compose_web_action(arguments: tuple[str, ...]) -> _ComposeWebAction:
             flags[name] = not separator or _compose_boolean(name, value)
         elif not command and not item.startswith("-"):
             command = item
-            if command not in {"up", "create", "down", "run"}:
+            if command not in {"up", "create", "down", "run", "scale"}:
                 return _ComposeWebAction(command, project=project)
         elif not item.startswith("-"):
-            services.add(item)
+            services.append(item)
             if command == "run":
                 break
 
     # Caddy brings up its web dependency. Scoped down removes only named services.
     targets_web = command in {"up", "create", "down"} and (not services or "web" in services)
+    if command == "scale":
+        # Positional assignments also follow an optional end-of-options marker.
+        for assignment in services:
+            if assignment.startswith("web="):
+                targets_web = True
+                remove_web = assignment == "web=0"
     if command in {"up", "create", "run"} and "caddy" in services and not flags["--no-deps"]:
         targets_web = True
     return _ComposeWebAction(
@@ -1266,12 +1272,17 @@ def run_development_compose(
                 saved = config
             else:
                 config = saved
+            # The owned file has just been rebuilt from the public allowlist.
+            # Capture it before another launch can change the offset or origin.
+            interpolation = RUNTIME_ENV.read_text(encoding="utf-8")
+        else:
+            interpolation = metadata_contents(runtime_metadata(config, use_launch_origin=False))
     environment = development_compose_environment(config, command=action.command)
     affects_web = local_project and not action.preview and action.targets_web
     observe_web = affects_web and action.command != "down"
 
     @_metadata_lock()
-    def publish(*, completed: bool) -> bool:
+    def publish() -> bool:
         # Observe under the same lock as the eventual write, including same-port replacements.
         current = load_worktree_runtime(initialize=False) if RUNTIME_JSON.exists() or RUNTIME_ENV.exists() else None
         if action.command == "down" or action.remove_web:
@@ -1284,7 +1295,7 @@ def run_development_compose(
                 return True
 
         active = config
-        if current != saved or (initialize_runtime and not completed and current is not None and current != config):
+        if current != saved or (initialize_runtime and current is not None and current != config):
             # A diagnostic command can bootstrap defaults while a launch is running.
             # Resolve competing launches by the actual bindings, never by start order.
             ports = _project_ports(config)
@@ -1302,7 +1313,7 @@ def run_development_compose(
 
     def reconcile() -> bool:
         try:
-            return publish(completed=False)
+            return publish()
         except (HarnessError, OSError, UnicodeError):
             return False
 
@@ -1315,19 +1326,16 @@ def run_development_compose(
                 reconcile()
             raise
 
-    if initialize_runtime or not local_project:
-        # A new offset or another project must not overwrite the active stack's files.
-        _prepare_runtime_directories()
-        with tempfile.TemporaryDirectory(dir=HARNESS_DIR) as temporary:
-            staged = Path(temporary) / "compose.env"
-            defaults = runtime_metadata(config, use_launch_origin=False)
-            write_protected_runtime_env_file(staged, metadata_contents(defaults))
-            execute([*compose_command(config, env_file=staged), *arguments])
-    else:
-        execute([*compose_command(config), *arguments])
+    # Compose opens --env-file after the lock is released. Never hand it a
+    # path another invocation can replace while this command is running.
+    _prepare_runtime_directories()
+    with tempfile.TemporaryDirectory(dir=HARNESS_DIR) as temporary:
+        staged = Path(temporary) / "compose.env"
+        write_protected_runtime_env_file(staged, interpolation)
+        execute([*compose_command(config, env_file=staged), *arguments])
 
     if affects_web:
-        publish(completed=True)
+        publish()
 
 
 def development_compose_cli(arguments: list[str]) -> int:

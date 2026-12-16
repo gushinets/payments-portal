@@ -59,13 +59,16 @@ After a failed offset change, the harness adopts the new ports only if
 Docker confirms both web and PostgreSQL bindings. If the bindings disagree,
 check the running services and rerun the launch with the intended offset.
 The harness locks metadata during inspection and publication, leaving Compose
-itself unlocked. Concurrent launches use the observed bindings to select the
-active offset. A pending JSON file allows the next command to finish an
+itself unlocked. Each invocation gets its own temporary file containing
+only public interpolation settings for the selected worktree. Offset changes
+check the published web and PostgreSQL ports even after Compose succeeds.
+A pending JSON file allows the next command to finish an
 interrupted metadata update. Leave the lock and pending files in place.
 Playwright takes the Caddy, API and database ports from the same runtime.env
 snapshot, even if the JSON update is pending. Explicit Playwright URLs win.
 Teardown and scaling web to zero reset the saved URL only after Docker
-confirms removal, including when another service fails.
+confirms removal, including when another service fails. This applies to
+`up --scale web=0`, `create --scale web=0` and `scale web=0`.
 Diagnostics can preserve a saved public URL without Node. Launches still
 require Node for browser validation of custom URLs.
 Redefine `dc` and `portal_compose` in any open shells using the current
