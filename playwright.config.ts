@@ -12,7 +12,7 @@ type RuntimeConfig = {
 };
 
 const repositoryRoot = process.cwd();
-loadRuntimeEnv(repositoryRoot);
+const snapshot = loadRuntimeEnv(repositoryRoot);
 
 function runtimeConfig(): RuntimeConfig | null {
   const runtimePath = path.join(repositoryRoot, ".harness/runtime.json");
@@ -22,7 +22,8 @@ function runtimeConfig(): RuntimeConfig | null {
   return JSON.parse(fs.readFileSync(runtimePath, "utf8")) as RuntimeConfig;
 }
 
-const runtime = runtimeConfig();
+// Only legacy JSON-only worktrees need endpoint discovery outside the env snapshot.
+const runtime = snapshot.POSTGRES_PORT === undefined ? runtimeConfig() : null;
 const runtimeCaddyPort =
   runtime?.otlp_http_port === undefined ? null : runtime.otlp_http_port + 1000;
 const baseURL =

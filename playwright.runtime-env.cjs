@@ -5,7 +5,7 @@ const path = require("node:path");
 // public endpoints and worktree database coordinates are valid inputs.
 const runtimeKeys = new Set([
   "PLAYWRIGHT_BASE_URL", "PLAYWRIGHT_API_BASE_URL", "APP_PUBLIC_BASE_URL",
-  "POSTGRES_DB", "POSTGRES_USER", "POSTGRES_PORT"
+  "POSTGRES_DB", "POSTGRES_USER", "POSTGRES_PORT", "CADDY_PORT", "API_PORT"
 ]);
 
 function readRuntimeEnv(repositoryRoot) {
@@ -26,6 +26,20 @@ function readRuntimeEnv(repositoryRoot) {
     const value = raw.replace(/^['"]|['"]$/g, "");
     // Only double-quoted Compose output escapes literal dollar signs.
     values[key.trim()] = raw.startsWith('"') ? value.replaceAll("$$", "$") : value;
+  }
+  // The protected env file is replaced atomically before runtime.json. Derive
+  // both public endpoints from the same read as the database coordinates.
+  for (const [key, endpoint, host] of [
+    ["CADDY_PORT", "PLAYWRIGHT_BASE_URL", "localhost"],
+    ["API_PORT", "PLAYWRIGHT_API_BASE_URL", "127.0.0.1"]
+  ]) {
+    const port = values[key];
+    delete values[key];
+    if (port === undefined) continue;
+    if (!/^[1-9][0-9]{0,4}$/.test(port) || Number(port) > 65535) {
+      throw new Error(`Invalid worktree port for ${key}`);
+    }
+    if (!values[endpoint]) values[endpoint] = `http://${host}:${port}`;
   }
   return values;
 }
