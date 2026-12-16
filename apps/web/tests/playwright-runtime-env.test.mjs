@@ -107,3 +107,16 @@ test("Playwright runtime env loader preserves explicit database URL override", a
 
   assert.equal(targetEnv.PLAYWRIGHT_DATABASE_URL, "sqlite+pysqlite:///:memory:");
 });
+
+test("Playwright decodes literal dollars in generated public origins", async () => {
+  const repositoryRoot = await mkdtemp(`${tmpdir()}/payments-playwright-env-`);
+  await mkdir(`${repositoryRoot}/.harness`);
+  await writeFile(
+    `${repositoryRoot}/.harness/runtime.env`,
+    'APP_PUBLIC_BASE_URL="http://portal$$preview.localhost:4100"\n',
+    "utf8"
+  );
+  const targetEnv = {};
+  loadRuntimeEnv(repositoryRoot, targetEnv);
+  assert.equal(targetEnv.APP_PUBLIC_BASE_URL, "http://portal$preview.localhost:4100");
+});

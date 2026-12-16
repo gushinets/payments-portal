@@ -1395,3 +1395,117 @@ def test_local_runtime_forwards_catalog_deadlines_with_environment_precedence(
     assert forwarded["CATALOG_SOURCE_TIMEOUT_SECONDS"] == "1.2"
     assert forwarded["CATALOG_TOTAL_TIMEOUT_SECONDS"] == "0.8"
     assert "CATALOG_SOURCE_TIMEOUT_SECONDS" not in repo.RUNTIME_JSON.read_text(encoding="utf-8")
+
+
+@pytest.mark.parametrize("foreign", [True, False])
+def test_json_only_staged_launch(isolated_runtime: repo.RuntimeConfig, foreign: bool) -> None:
+    repo.write_runtime(isolated_runtime)
+    repo.RUNTIME_ENV.unlink()
+    if foreign:
+        repo.RUNTIME_JSON.write_text(json.dumps(repo.asdict(repo.runtime_config(root=repo.ROOT / "peer"))))
+    saved = repo.RUNTIME_JSON.read_bytes()
+    failure = repo.subprocess.CalledProcessError(17, ["docker"])
+    with patch.object(repo, "run", side_effect=failure) as run:
+        if foreign:
+            with pytest.raises(repo.HarnessError):
+                repo.cmd_up(Namespace(port_offset=41, reuse=True))
+            run.assert_not_called()
+            assert not repo.RUNTIME_ENV.exists()
+        else:
+            with (
+                patch.object(repo, "_web_container_origin", return_value="https://active.example"),
+                pytest.raises(repo.subprocess.CalledProcessError),
+            ):
+                repo.cmd_up(Namespace(port_offset=41, reuse=True))
+            assert f"POSTGRES_PORT={isolated_runtime.postgres_port}" in repo.RUNTIME_ENV.read_text().splitlines()
+    assert saved == repo.RUNTIME_JSON.read_bytes()
+
+
+@pytest.mark.parametrize("failed", [True, False])
+@pytest.mark.parametrize("command", [("up", "web"), ("run", "--rm", "-T", "caddy", "true")])
+def test_newer_launch_wins(isolated_runtime: repo.RuntimeConfig, failed: bool, command: tuple[str, ...]) -> None:
+    repo.write_runtime(isolated_runtime)
+    newer = repo.runtime_config(41, root=repo.ROOT)
+
+    def overlap(*args: object, **kwargs: object) -> None:
+        repo.write_runtime(newer)
+        if failed:
+            raise repo.subprocess.CalledProcessError(17, ["docker"])
+
+    with patch.object(repo, "run", side_effect=overlap):
+        assert repo.development_compose_cli(list(command)) == (17 if failed else 0)
+    assert repo.load_runtime() == newer
+    assert repo.RUNTIME_ENV.read_text() == repo.metadata_contents(repo.runtime_metadata(newer))
+
+
+@pytest.mark.parametrize("replaced", [True, False])
+def test_failed_launch_uses_observed_ports(isolated_runtime: repo.RuntimeConfig, replaced: bool) -> None:
+    repo.write_runtime(isolated_runtime)
+    actual = repo.runtime_config(41, root=repo.ROOT) if replaced else isolated_runtime
+    failure = repo.subprocess.CalledProcessError(17, ["docker"])
+    with (
+        patch.object(repo, "run", side_effect=failure),
+        patch.object(repo, "_web_container_origin", return_value="https://active.example"),
+        patch.object(repo, "_project_ports", create=True, return_value=(actual.web_port, actual.postgres_port)),
+        pytest.raises(repo.subprocess.CalledProcessError) as error,
+    ):
+        repo.cmd_up(Namespace(port_offset=41, reuse=True))
+    assert error.value.returncode == 17
+    assert repo.load_runtime() == actual
+    assert f"POSTGRES_PORT={actual.postgres_port}" in repo.RUNTIME_ENV.read_text().splitlines()
+
+
+@pytest.mark.parametrize("entry", ["up", "create", "direct", "reuse"])
+def test_rejection_scrubs_owned_metadata(
+    isolated_runtime: repo.RuntimeConfig, monkeypatch: pytest.MonkeyPatch, entry: str
+) -> None:
+    monkeypatch.setenv("APP_PUBLIC_BASE_URL", "https://active.example")
+    repo.write_runtime(isolated_runtime)
+    original = repo.RUNTIME_ENV.read_bytes(), repo.RUNTIME_JSON.read_bytes()
+    with repo.RUNTIME_ENV.open("a", encoding="utf-8") as legacy:
+        legacy.write("SMTP_PASSWORD=synthetic-stale\n")
+    if entry == "reuse":
+        monkeypatch.setenv("KERNEL_MOCK_ENABLED", "true")
+    elif entry == "create":
+        monkeypatch.setenv("KERNEL_MOCK_ENABLED", "1")
+        monkeypatch.setenv("KERNEL_MOCK_TOKEN", "")
+    else:
+        monkeypatch.setenv("APP_PUBLIC_BASE_URL", "invalid")
+    with patch.object(repo, "run") as run, pytest.raises(repo.HarnessError):
+        if entry == "reuse":
+            repo.cmd_up(Namespace(port_offset=None, reuse=True))
+        elif entry == "direct":
+            repo.direct_api_environment()
+        else:
+            repo.run_development_compose(isolated_runtime, entry, "web")
+    run.assert_not_called()
+    assert (repo.RUNTIME_ENV.read_bytes(), repo.RUNTIME_JSON.read_bytes()) == original
+
+
+def test_origin_scrub_is_stable(isolated_runtime: repo.RuntimeConfig, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("APP_PUBLIC_BASE_URL", "http://portal$preview.localhost:4100")
+    repo.write_runtime(isolated_runtime)
+    original = repo.RUNTIME_ENV.read_bytes()
+    for _ in range(2):
+        invoke_compose(isolated_runtime, "ps")
+        assert repo.RUNTIME_ENV.read_bytes() == original
+
+
+@pytest.mark.parametrize("nested", [True, False])
+def test_direct_url_keeps_dotenv_discovery(
+    isolated_runtime: repo.RuntimeConfig, monkeypatch: pytest.MonkeyPatch, nested: bool
+) -> None:
+    monkeypatch.delenv("PYTHON_DOTENV_DISABLED", raising=False)
+    monkeypatch.delenv("KERNEL_MAX_RETRIES", raising=False)
+    monkeypatch.setenv("DATABASE_URL", "postgresql+psycopg://localhost/synthetic")
+    monkeypatch.delenv("POSTGRES_PASSWORD", raising=False)
+    api = repo.ROOT / "apps" / "api"
+    api.mkdir(parents=True)
+    dotenv = api / ".env" if nested else repo.ROOT / ".env"
+    dotenv.write_text(("" if nested else "export ") + "KERNEL_MAX_RETRIES=0\n", encoding="utf-8")
+    (api / "isolated_settings.py").write_bytes((repo.API_DIR / "app/core/settings.py").read_bytes())
+    child = repo.direct_api_environment()
+    child["PYTHONPATH"] = str(repo.API_DIR)
+    check = "import isolated_settings as module\nassert module.settings.kernel_max_retries == 0"
+    result = repo.subprocess.run([repo.sys.executable, "-c", check], cwd=api, env=child, capture_output=True, timeout=30)
+    assert result.returncode == 0
