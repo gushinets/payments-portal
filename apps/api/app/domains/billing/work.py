@@ -320,8 +320,9 @@ def schedule_reconciliation(
         elif wakeup is not None:
             if wakeup.generation <= claim.generation:
                 wakeup = None
-            elif wakeup.generation == row.enqueue_generation and wakeup.running_attempt == ReconciliationAttempt(
-                generation=claim.generation, number=row.attempt_count
+            elif (
+                wakeup.generation == row.enqueue_generation
+                and wakeup.running_attempt == ReconciliationAttempt.from_claim(row, claim)
             ):
                 # The old claim has now established the ordinary schedule behind the Widget signal.
                 regular_due, regular_priority = wakeup.ordinary_schedule(due, int(urgent))

@@ -217,9 +217,7 @@ def apply_reconciliation(
         if work_claim is not None and queue_row is not None:
             if work_claim.kind == RECONCILIATION:
                 subscription_claim = work_claim
-                attempt = ReconciliationAttempt(
-                    generation=subscription_claim.generation, number=queue_row.attempt_count
-                )
+                attempt = ReconciliationAttempt.from_claim(queue_row, subscription_claim)
                 payload = ReconciliationQueuePayload.from_job(queue_row)
                 reconciliation_window = payload.window_for_attempt(
                     queue_row.enqueue_generation, attempt, source_claimed_at=subject.claimed_at

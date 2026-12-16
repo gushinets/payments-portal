@@ -71,6 +71,10 @@ class ReconciliationAttempt(BaseModel):
     generation: int
     number: int
 
+    @classmethod
+    def from_claim(cls, row: BillingWorkItem, claim: WorkClaim) -> "ReconciliationAttempt":
+        return cls(generation=claim.generation, number=row.attempt_count)
+
 
 class FirstPrimaryAttempt(BaseModel):
     model_config = ConfigDict(extra="forbid", frozen=True)
