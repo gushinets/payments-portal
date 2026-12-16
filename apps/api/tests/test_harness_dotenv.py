@@ -1768,3 +1768,82 @@ def test_create_and_scale_confirm_web_removal(isolated_runtime: repo.RuntimeConf
     assert repo.RUNTIME_ENV.read_text() == repo.metadata_contents(
         repo.runtime_metadata(isolated_runtime, use_launch_origin=False)
     )
+
+
+def test_compose_pins_public_ports(isolated_runtime: repo.RuntimeConfig, monkeypatch: pytest.MonkeyPatch) -> None:
+    repo.write_runtime(isolated_runtime)
+    requested = repo.runtime_config(41, root=repo.ROOT)
+    metadata = repo.runtime_metadata(requested)
+    ports = {key: value for key, value in metadata.items() if key.endswith("_PORT") or key == "POSTGRES_PORT_TEST"}
+    for key in ports:
+        monkeypatch.setenv(key, "9999")
+    with (
+        patch.object(repo, "run") as run,
+        patch.object(repo, "_project_ports", return_value=(requested.web_port, requested.postgres_port)),
+    ):
+        repo.cmd_up(Namespace(port_offset=41, reuse=True))
+    child = run.call_args.kwargs["env"]
+    assert {key: child.get(key) for key in ports} == ports
+
+
+def test_mixed_bindings_do_not_report_success(
+    isolated_runtime: repo.RuntimeConfig, capsys: pytest.CaptureFixture[str]
+) -> None:
+    repo.write_runtime(isolated_runtime)
+    requested = repo.runtime_config(41, root=repo.ROOT)
+    with (
+        patch.object(repo, "run"),
+        patch.object(repo, "_project_ports", return_value=(isolated_runtime.web_port, requested.postgres_port)),
+        pytest.raises(repo.HarnessError, match="bindings"),
+    ):
+        repo.cmd_up(Namespace(port_offset=41, reuse=True))
+    assert not capsys.readouterr().out
+    assert repo.load_runtime() == isolated_runtime
+
+
+@pytest.mark.parametrize("service", ["postgres", "web", "api"])
+def test_scoped_mutation_excludes_offset_change(isolated_runtime: repo.RuntimeConfig, service: str) -> None:
+    repo.write_runtime(isolated_runtime)
+    started = Event()
+    release = Event()
+
+    def compose(command: list[str], **kwargs: object) -> None:
+        if command[-1] == service:
+            started.set()
+            assert release.wait(10)
+
+    with patch.object(repo, "run", side_effect=compose), ThreadPoolExecutor(max_workers=1) as pool:
+        scoped = pool.submit(repo.development_compose_cli, ["up", "-d", service])
+        try:
+            assert started.wait(5)
+            assert repo.development_compose_cli(["ps"]) == 0
+            with pytest.raises(repo.HarnessError, match="Compose"):
+                repo.cmd_up(Namespace(port_offset=41, reuse=True))
+        finally:
+            release.set()
+        assert scoped.result() == 0
+    assert repo.load_runtime() == isolated_runtime
+
+
+@pytest.mark.parametrize("no_deps", [False, True])
+def test_scale_caddy_dependency(isolated_runtime: repo.RuntimeConfig, no_deps: bool) -> None:
+    repo.write_runtime(isolated_runtime)
+    origin = "https://replacement.example"
+    with patch.object(repo, "_web_container_origin", return_value=origin) as inspect:
+        invoke_compose(isolated_runtime, "scale", *(["--no-deps"] if no_deps else []), "caddy=1")
+    assert inspect.called is not no_deps
+    assert (origin in repo.RUNTIME_ENV.read_text()) is not no_deps
+
+
+@pytest.mark.parametrize(
+    "args",
+    [("scale", "web=00"), ("up", "-d", "--scale", "web=00", "web"), ("create", "--scale=web=00", "web")],
+)
+def test_numeric_zero_removes_web(isolated_runtime: repo.RuntimeConfig, args: tuple[str, ...]) -> None:
+    repo._write_runtime_metadata(isolated_runtime, environ={"APP_PUBLIC_BASE_URL": "https://old.example"})
+    with (
+        patch.object(repo, "run"),
+        patch.object(repo, "_web_container_origin", side_effect=repo._NoContainer("removed")),
+    ):
+        assert repo.development_compose_cli(list(args)) == 0
+    assert "https://old.example" not in repo.RUNTIME_ENV.read_text()
