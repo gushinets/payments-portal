@@ -1274,20 +1274,17 @@ def run_development_compose(
     def publish(*, completed: bool) -> bool:
         # Observe under the same lock as the eventual write, including same-port replacements.
         current = load_worktree_runtime(initialize=False) if RUNTIME_JSON.exists() or RUNTIME_ENV.exists() else None
-        if not initialize_runtime and current != saved:
-            return False
-        if action.command == "down":
-            ensure_runtime_metadata(config, use_launch_origin=False)
-            return True
-        if action.remove_web and completed:
+        if action.command == "down" or action.remove_web:
+            # A removal can succeed before a sibling fails. Conversely a concurrent
+            # launch can already have recreated web even after a successful down.
             try:
                 _regular_container(config, "web")
             except _NoContainer:
-                ensure_runtime_metadata(config, use_launch_origin=False)
+                ensure_runtime_metadata(current or config, use_launch_origin=False)
                 return True
 
         active = config
-        if initialize_runtime and (current != saved or (not completed and current and current != config)):
+        if current != saved or (initialize_runtime and not completed and current is not None and current != config):
             # A diagnostic command can bootstrap defaults while a launch is running.
             # Resolve competing launches by the actual bindings, never by start order.
             ports = _project_ports(config)
@@ -1297,11 +1294,11 @@ def run_development_compose(
                 active = current
         observed = _web_container_origin(active)
         public = {"APP_PUBLIC_BASE_URL": observed}
-        if initialize_runtime and active != current:
+        if active != current:
             _write_runtime_metadata(active, environ=public)
         else:
             ensure_runtime_metadata(active, environ=public)
-        return observed == environment["APP_PUBLIC_BASE_URL"]
+        return observed == environment.get("APP_PUBLIC_BASE_URL")
 
     def reconcile() -> bool:
         try:
@@ -1314,7 +1311,7 @@ def run_development_compose(
         try:
             run(command, env=environment, echo=False, while_running=monitor)
         except (subprocess.CalledProcessError, KeyboardInterrupt):
-            if observe_web:
+            if affects_web:
                 reconcile()
             raise
 

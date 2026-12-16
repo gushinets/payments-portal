@@ -62,7 +62,10 @@ The harness locks metadata during inspection and publication, leaving Compose
 itself unlocked. Concurrent launches use the observed bindings to select the
 active offset. A pending JSON file allows the next command to finish an
 interrupted metadata update. Leave the lock and pending files in place.
-Scaling web to zero resets its saved URL after Docker confirms removal.
+Playwright takes the Caddy, API and database ports from the same runtime.env
+snapshot, even if the JSON update is pending. Explicit Playwright URLs win.
+Teardown and scaling web to zero reset the saved URL only after Docker
+confirms removal, including when another service fails.
 Diagnostics can preserve a saved public URL without Node. Launches still
 require Node for browser validation of custom URLs.
 Redefine `dc` and `portal_compose` in any open shells using the current

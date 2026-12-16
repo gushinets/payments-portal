@@ -177,6 +177,15 @@ existing worktrees. Verify both spellings of zero web replicas and removal
 of private fields when Node is unavailable. The tests use simulated Docker
 responses and real temporary files.
 
+## Reconcile observed Compose state and Playwright endpoints
+
+The mixed-port Playwright regression failed on `c089a118`. The loader now
+uses the same env snapshot for all three endpoints. On `efb52ac8`, three
+Python regressions failed with simulated Docker observations. Exercise
+both offset replacement orders, a same-offset recreation following down,
+and failed scale-to-zero with either confirmed or ambiguous removal.
+Preserve explicit Playwright URLs and the original failed Compose status.
+
 ## Follow-up after merge
 
 Confirm CodeQL alert #7 against the updated default branch. Review any

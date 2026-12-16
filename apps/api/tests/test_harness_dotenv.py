@@ -49,6 +49,8 @@ def isolated_runtime(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> repo.Ru
     monkeypatch.setattr(
         repo, "_web_container_origin", lambda config: repo.runtime_metadata(config)["APP_PUBLIC_BASE_URL"]
     )
+    # Teardown normally leaves no regular web instance. Recreation tests supply their own lookup.
+    monkeypatch.setattr(repo, "_regular_container", Mock(side_effect=repo._NoContainer("removed")))
     # Failed builds leave the original bindings unless the test models a partial replacement.
     initial = repo.runtime_config(37, root=tmp_path)
     monkeypatch.setattr(repo, "_project_ports", lambda config: (initial.web_port, initial.postgres_port))
