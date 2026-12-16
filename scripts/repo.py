@@ -951,22 +951,6 @@ def cmd_up(args: argparse.Namespace) -> None:
 
 @_metadata_lock()
 def load_runtime(*, initialize: bool = True) -> RuntimeConfig:
-    pending = RUNTIME_JSON.with_suffix(".pending.json")
-    if pending.exists() and RUNTIME_ENV.exists():
-        # Never adopt an orphan env file or overwrite another worktree's JSON.
-        if RUNTIME_JSON.exists():
-            _validate_owner(_read_coordinates(RUNTIME_JSON))
-        proposed = _read_coordinates(pending)
-        _validate_owner(proposed)
-        expected = runtime_metadata(proposed, use_launch_origin=False)
-        lines = set(RUNTIME_ENV.read_text(encoding="utf-8").splitlines())
-        if all(
-            f"{key}={quote_runtime_value(value)}" in lines
-            for key, value in expected.items() if key not in {"APP_PUBLIC_BASE_URL", "CORS_ALLOW_ORIGINS"}
-        ):
-            os.replace(pending, RUNTIME_JSON)
-        else:
-            pending.unlink()  # Interrupted before the env replacement.
     if initialize and not RUNTIME_JSON.exists():
         config = runtime_config(root=ROOT)
         write_runtime(config)
@@ -997,8 +981,28 @@ def _read_coordinates(path: Path) -> RuntimeConfig:
     )
 
 
+def _recover_pending_coordinates() -> None:
+    pending = RUNTIME_JSON.with_suffix(".pending.json")
+    if pending.exists() and RUNTIME_ENV.exists():
+        # Never adopt an orphan env file or overwrite another worktree's JSON.
+        if RUNTIME_JSON.exists():
+            _validate_owner(_read_coordinates(RUNTIME_JSON))
+        proposed = _read_coordinates(pending)
+        _validate_owner(proposed)
+        expected = runtime_metadata(proposed, use_launch_origin=False)
+        lines = set(RUNTIME_ENV.read_text(encoding="utf-8").splitlines())
+        if all(
+            f"{key}={quote_runtime_value(value)}" in lines
+            for key, value in expected.items() if key not in {"APP_PUBLIC_BASE_URL", "CORS_ALLOW_ORIGINS"}
+        ):
+            os.replace(pending, RUNTIME_JSON)
+        else:
+            pending.unlink()  # Interrupted before the env replacement.
+
+
 @_metadata_lock()
 def load_worktree_runtime(*, initialize: bool = True) -> RuntimeConfig:
+    _recover_pending_coordinates()
     expected = runtime_config(root=ROOT)
     try:
         config = load_runtime(initialize=False)

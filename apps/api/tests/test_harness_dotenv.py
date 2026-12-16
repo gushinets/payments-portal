@@ -1572,7 +1572,7 @@ def test_metadata_publication_is_serialized(isolated_runtime: repo.RuntimeConfig
         repo._write_runtime_metadata(newer, environ={"APP_PUBLIC_BASE_URL": "https://new.example"})
         finished.set()
 
-    def pause() -> str:
+    def pause(*args: object) -> str:
         pool.submit(replace)
         assert started.wait(5)
         finished.wait(0.5)
@@ -1615,7 +1615,7 @@ def test_recover_interrupted_json_publication(isolated_runtime: repo.RuntimeConf
         repo.cmd_up(Namespace(port_offset=37, reuse=True))
     assert repo.load_worktree_runtime() == isolated_runtime
     assert repo.load_runtime() == isolated_runtime
-    assert repo.direct_api_environment()["POSTGRES_PORT"] == str(isolated_runtime.postgres_port)
+    assert repo.direct_api_environment(environ={})["POSTGRES_PORT"] == str(isolated_runtime.postgres_port)
     invoke_compose(isolated_runtime, "down")
 
 
