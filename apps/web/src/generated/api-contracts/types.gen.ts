@@ -828,6 +828,7 @@ export type PaidAccessProductResponse = {
      * Product Id
      */
     product_id: string;
+    purchase_progress?: PurchaseProgress | null;
     status: ProductPaidStatus;
 };
 
@@ -1011,6 +1012,22 @@ export type PurchaseIntentResponse = {
  * PurchaseIntentState
  */
 export type PurchaseIntentState = 'created' | 'preparing' | 'awaiting_external_result' | 'linked' | 'resolved_no_external_effect' | 'failed_before_external_effect' | 'manual_review';
+
+/**
+ * PurchaseProgress
+ */
+export type PurchaseProgress = {
+    /**
+     * Purchase Intent Id
+     */
+    purchase_intent_id: string;
+    status: PurchaseProgressStatus;
+};
+
+/**
+ * PurchaseProgressStatus
+ */
+export type PurchaseProgressStatus = 'waiting_for_first_package' | 'confirmed_package';
 
 /**
  * PurchaseReviewRequest
@@ -1449,6 +1466,23 @@ export type ValidationError = {
 };
 
 /**
+ * WebhookErrorDetail
+ */
+export type WebhookErrorDetail = {
+    /**
+     * Code
+     */
+    code: string;
+};
+
+/**
+ * WebhookErrorResponse
+ */
+export type WebhookErrorResponse = {
+    detail: WebhookErrorDetail;
+};
+
+/**
  * WidgetBootstrapRequest
  */
 export type WidgetBootstrapRequest = {
@@ -1521,6 +1555,10 @@ export type WidgetPaymentTarget = {
      * Agreement Reference
      */
     agreement_reference: string;
+    /**
+     * First Activation Pending
+     */
+    first_activation_pending?: boolean | null;
     /**
      * Purchase Intent Id
      */
@@ -1795,6 +1833,47 @@ export type CreateBackendCodeApiBackendSessionCodesPostResponses = {
 };
 
 export type CreateBackendCodeApiBackendSessionCodesPostResponse = CreateBackendCodeApiBackendSessionCodesPostResponses[keyof CreateBackendCodeApiBackendSessionCodesPostResponses];
+
+export type ReceiveActivationWebhookApiBillingLbxWebhookPostData = {
+    body?: never;
+    path?: never;
+    query?: never;
+    url: '/api/billing/lbx/webhook';
+};
+
+export type ReceiveActivationWebhookApiBillingLbxWebhookPostErrors = {
+    /**
+     * Malformed event
+     */
+    400: WebhookErrorResponse;
+    /**
+     * Missing or invalid webhook credential
+     */
+    401: WebhookErrorResponse;
+    /**
+     * Webhook ingress disabled
+     */
+    404: WebhookErrorResponse;
+    /**
+     * Event body exceeds the size limit
+     */
+    413: WebhookErrorResponse;
+    /**
+     * Billing ingress temporarily unavailable
+     */
+    503: WebhookErrorResponse;
+};
+
+export type ReceiveActivationWebhookApiBillingLbxWebhookPostError = ReceiveActivationWebhookApiBillingLbxWebhookPostErrors[keyof ReceiveActivationWebhookApiBillingLbxWebhookPostErrors];
+
+export type ReceiveActivationWebhookApiBillingLbxWebhookPostResponses = {
+    /**
+     * Successful Response
+     */
+    204: void;
+};
+
+export type ReceiveActivationWebhookApiBillingLbxWebhookPostResponse = ReceiveActivationWebhookApiBillingLbxWebhookPostResponses[keyof ReceiveActivationWebhookApiBillingLbxWebhookPostResponses];
 
 export type WidgetBootstrapApiBillingWidgetBootstrapPostData = {
     body: WidgetBootstrapRequest;

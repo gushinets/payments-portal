@@ -414,8 +414,9 @@ scheduling. The outbox retains revision/attempt/error bookkeeping, never usage.
 
 `external_billing_webhook_deliveries` retains bounded, redacted correlation and
 evidence documents, receipt/processing timestamps and safe classifications from
-older builds. The polling-only ANY-715 MVP retains this table/schema and all
-history but has no receiver or inbox-processing writer. Historical JSON schemas
+older builds. The opt-in ANY-951 receiver writes `lbx-first-activation-receipt:v1`
+with the account-scoped SHA-256 fingerprint, agreement and subscription IDs,
+local subscription reference, and durable queue decision. Historical JSON schemas
 `billing-webhook-receipt:v1` / `billing-webhook-work:v1` and canonical text-backed
 `WebhookDeliveryState` values (`pending`, `processed`, `ignored`) remain readable;
 polling does not change those rows. No raw provider payload or authorization/card

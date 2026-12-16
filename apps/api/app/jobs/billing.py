@@ -18,6 +18,7 @@ from app.composition.billing_background import (
     inventory_customer,
     apply_deadline,
     check_widget_activation,
+    reconciliation_outcome,
 )
 from app.domains.billing import background_recovery
 from app.domains.billing import access_invalidation
@@ -285,7 +286,7 @@ class BillingWorker:
                             delegate=partial(self.db, lane),
                         )
                         outcome, observed_at = await self.db(
-                            lane, work.reconciliation_outcome, self.factory, result.observation_id
+                            lane, reconciliation_outcome, self.factory, result.observation_id
                         )
                         metrics.PROOFS.labels(outcome=outcome).inc()
                         if outcome == "verified":

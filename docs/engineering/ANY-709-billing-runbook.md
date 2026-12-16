@@ -801,17 +801,30 @@ revision. The existing local worker must commit the reduction before reads resum
 
 The cabinet reads this endpoint independently of held-purchase listing and
 billing Widget availability. It refreshes on explicit request, when the buyer
-presses the Widget's Close button, after visibility returns, every 30 seconds
-while visible, and when the visible cabinet regains focus. The same local
-refresh handles returns from a separate payment window and preserves the
-current Widget session. Session changes or unmounts discard late responses and
-stop polling. The displayed result expires conservatively using server
-duration and the browser's monotonic clock.
+presses the Widget's Close button, on return to visibility or focus, and on an
+ordinary 30-second cadence while visible. Session changes or unmounts discard
+late responses and stop polling. The displayed result expires conservatively
+using server duration and the browser's monotonic clock.
+
+ANY-951 starts a purchase-scoped wait when an eligible Widget opens for the
+selected purchase. The payment summary immediately shows “Checking activation
+of your package”. While visible and waiting, the cabinet reads local paid
+access every two seconds. The five-minute window starts at Widget mount and
+includes time spent hidden. The first return after an observed absence triggers
+an immediate read. If fewer than 30 seconds remain, that return sets the
+deadline to 30 seconds after return. Usage and purchase status use their own
+refresh schedules.
+
+The summary switches to the complete package when `purchase_progress` matches
+the selected purchase and confirms its grant and allowances. At expiry the
+summary shows “Activation has not been confirmed yet” and the ordinary
+paid-access cadence resumes. Paying late inside the same Widget keeps the
+ordinary cadence. A new eligible Widget opening can start a new wait.
 
 For a linked purchase eligible for first activation, the product's optional
-`activation_check` field reports `checking` during the saved window, including
-the closing read, and while the accelerated reconciliation or the specific
-first-primary inventory attempt linked to the window holds a live claim. A
+backend `activation_check` field reports `checking` during the saved window,
+including the closing read, and while the accelerated reconciliation or the
+specific first-primary inventory attempt linked to the window holds a live claim. A
 queued stage can keep the status at `checking` for up to 60 seconds from the
 reconciliation handoff or inventory enqueue. When none of these conditions
 applies, the field reports `unconfirmed` while the purchase remains eligible

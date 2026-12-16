@@ -1,10 +1,10 @@
 import AxeBuilder from "@axe-core/playwright";
-import { expect, test, type Page } from "@playwright/test";
+import { expect, test, type Locator, type Page } from "@playwright/test";
 import ru from "../src/messages/ru.json";
 import { paidState } from "../tests/fixtures/paid-access";
 import { purchaseUser, savedPurchase, widgetResponse } from "../tests/fixtures/purchase";
 
-async function syntheticPaidCabinet(page: Page) {
+async function syntheticPaidCabinet(page: Page, firstActivationPending?: true) {
   const state = {
     paid: paidState(), deadlinePending: false, reads: 0, usageReads: 0, sourceRequests: 0,
     bootstraps: [] as unknown[], widgetScripts: 0,
@@ -28,7 +28,7 @@ async function syntheticPaidCabinet(page: Page) {
     }
     if (path === "/api/billing/widget-bootstrap") {
       state.bootstraps.push(route.request().postDataJSON());
-      return route.fulfill({ json: widgetResponse(true) });
+      return route.fulfill({ json: widgetResponse(true, firstActivationPending) });
     }
     state.sourceRequests += 1;
     return route.fulfill({ status: 503, json: { detail: { code: "synthetic_unexpected_source" } } });
@@ -37,6 +37,30 @@ async function syntheticPaidCabinet(page: Page) {
 }
 
 const a = ru.Account.products.paid;
+const brief = { product_id: "brief_decoder", status: "unavailable", observed_at: null, effective_until: null } as const;
+const pendingPackage = () => paidState({
+  access_revision: 0, grants: [], allowances: [], products: [
+    { product_id: "proposal_ai", status: "no_paid_access", observed_at: null, effective_until: null, purchase_progress: {
+      status: "waiting_for_first_package", purchase_intent_id: savedPurchase.purchase_intent_id,
+    } },
+    brief,
+  ], committed_at: null, effective_until: null,
+});
+function confirmedPackage() {
+  const data = paidState();
+  data.products[0].purchase_progress = { status: "confirmed_package", purchase_intent_id: savedPurchase.purchase_intent_id };
+  data.products.push(brief);
+  return data;
+}
+
+async function expectInViewport(locator: Locator) {
+  await expect(locator).toBeInViewport({ ratio: 1 });
+  expect(await locator.evaluate((element) => {
+    const { top, bottom } = element.getBoundingClientRect();
+    return top >= (document.querySelector(".top-nav")?.getBoundingClientRect().bottom ?? 0) && bottom <= innerHeight;
+  })).toBe(true);
+}
+
 test("authenticated cabinet shows committed access independently per product with honest usage and accessible layout", async ({ page }, testInfo) => {
   const pageErrors: string[] = [];
   page.on("pageerror", (error) => pageErrors.push(error.name));
@@ -75,12 +99,7 @@ test("authenticated cabinet shows committed access independently per product wit
   expect(pageErrors).toEqual([]);
 });
 
-test("payment popup return refreshes visible cabinet before the next poll", async ({ page }, testInfo) => {
-  const state = await syntheticPaidCabinet(page);
-  await page.addInitScript(() => localStorage.setItem("anytoolai_cookie_notice_v1", "accepted"));
-  await page.context().route("https://billing.test/checkout", (route) => route.fulfill({
-    contentType: "text/html", body: '<button onclick="window.close()">Return to cabinet</button>',
-  }));
+async function syntheticWidget(page: Page, state: Awaited<ReturnType<typeof syntheticPaidCabinet>>, checkout: string) {
   await page.route("https://billing.test/lbxwidget.js", (route) => {
     state.widgetScripts += 1;
     return route.fulfill({
@@ -93,20 +112,57 @@ test("payment popup return refreshes visible cabinet before the next poll", asyn
     });
   });
   await page.route("https://billing.test/widget/index.html", (route) => route.fulfill({
-    contentType: "text/html", body: `<button onclick="window.open('https://billing.test/checkout', '_blank', 'popup,width=420,height=600')">Pay in separate window</button>
-      <script>parent.postMessage({source:"lbx-widget", type:"READY"}, "*");</script>`,
+    contentType: "text/html", body: `${checkout}<script>parent.postMessage({source:"lbx-widget", type:"READY"}, "*");</script>`,
   }));
+  return page.frameLocator(`iframe[title="${ru.Billing.frameTitle}"]`).frameLocator('iframe[title="Synthetic LBX"]');
+}
+
+test("embedded checkout keeps pending and the exact full package in the viewport", async ({ page }, testInfo) => {
+  const state = await syntheticPaidCabinet(page, true);
+  state.paid = pendingPackage();
+  await page.addInitScript(() => localStorage.setItem("anytoolai_cookie_notice_v1", "accepted"));
+  const frame = await syntheticWidget(page, state, '<button style="margin-top: 220px">Pay in embedded checkout</button>');
+  await page.clock.install();
+  await page.goto("/ru/account");
+  await page.getByRole("article").filter({ hasText: "proposal_ai" }).getByRole("button", { name: ru.Purchase.manage }).click();
+  await expect(frame.getByRole("button", { name: "Pay in embedded checkout" })).toBeVisible();
+  const summary = page.getByRole("region", { name: ru.Billing.title }).getByRole("status").filter({ hasText: a.checkingPackage });
+  await page.evaluate(() => document.fonts.ready.then(() => undefined));
+  await expectInViewport(summary);
+  await frame.getByRole("button", { name: "Pay in embedded checkout" }).click();
+  await expectInViewport(summary);
+  await page.screenshot({ path: testInfo.outputPath("embedded-pending.png") });
+  const { reads, usageReads } = state;
+  state.paid = confirmedPackage();
+  await page.clock.runFor(2_000);
+  const confirmed = page.getByRole("region", { name: ru.Billing.title }).getByRole("status").filter({ hasText: a.confirmed });
+  await expect(confirmed).toContainText("proposal_ai");
+  await expect(confirmed).toContainText("Приобретённый лимит: 100 generation");
+  await expectInViewport(confirmed);
+  await expect(page.getByRole("article").filter({ hasText: "brief_decoder" }).getByText(a.unavailable)).toBeVisible();
+  const accessibility = await new AxeBuilder({ page }).analyze();
+  expect(accessibility.violations.filter(({ impact }) => impact === "critical" || impact === "serious")).toEqual([]);
+  expect(state.reads).toBe(reads + 1);
+  expect(state.usageReads).toBe(usageReads);
+  expect(state.sourceRequests).toBe(0);
+  await page.screenshot({ path: testInfo.outputPath("embedded-confirmed.png") });
+});
+
+test("payment popup return refreshes the exact package before the next poll", async ({ page }, testInfo) => {
+  const state = await syntheticPaidCabinet(page, true);
+  await page.addInitScript(() => localStorage.setItem("anytoolai_cookie_notice_v1", "accepted"));
+  await page.context().route("https://billing.test/checkout", (route) => route.fulfill({
+    contentType: "text/html", body: '<button onclick="window.close()">Return to cabinet</button>',
+  }));
+  const frame = await syntheticWidget(page, state, `<button onclick="window.open('https://billing.test/checkout', '_blank', 'popup,width=420,height=600')">Pay in separate window</button>`);
   const start = new Date("2026-11-23T12:00:00Z");
   await page.clock.install({ time: start });
-  state.paid = paidState({ access_revision: 0, grants: [], allowances: [], products: [
-    { product_id: "proposal_ai", activation_check: "checking", status: "no_paid_access", observed_at: null, effective_until: null },
-    { product_id: "brief_decoder", status: "unavailable", observed_at: null, effective_until: null },
-  ], committed_at: null, effective_until: null });
+  state.paid = pendingPackage();
   await page.goto("/ru/account");
   const cards = page.getByRole("region", { name: ru.Account.products.title }).getByRole("article");
   const proposal = cards.filter({ hasText: "proposal_ai" });
   const brief = cards.filter({ hasText: "brief_decoder" });
-  await expect(proposal.getByRole("status").filter({ hasText: a.checking })).toBeVisible();
+  await expect(proposal.getByRole("status").filter({ hasText: a.no_paid_access })).toBeVisible();
   await expect(brief.getByText(a.unavailable)).toBeVisible();
   await page.evaluate(() => document.fonts.ready.then(() => undefined));
   const accessibility = await new AxeBuilder({ page }).analyze();
@@ -120,9 +176,10 @@ test("payment popup return refreshes visible cabinet before the next poll", asyn
     });
   });
   await proposal.getByRole("button", { name: ru.Purchase.manage }).click();
-  const pay = page.frameLocator(`iframe[title="${ru.Billing.frameTitle}"]`)
-    .frameLocator('iframe[title="Synthetic LBX"]').getByRole("button", { name: "Pay in separate window" });
+  const pay = frame.getByRole("button", { name: "Pay in separate window" });
   await expect(pay).toBeVisible();
+  const status = page.getByRole("region", { name: ru.Billing.title }).getByRole("status");
+  await expectInViewport(status.filter({ hasText: a.checkingPackage }));
   const freezeAt = new Date(await page.evaluate(() => Date.now()) + 1000);
   await page.clock.pauseAt(freezeAt);
   const [popup] = await Promise.all([
@@ -133,28 +190,24 @@ test("payment popup return refreshes visible cabinet before the next poll", asyn
   await page.clock.runFor(250);
   expect(await page.evaluate(() => document.visibilityState)).toBe("visible");
   const { reads, usageReads } = state;
-  state.paid.products[0].activation_check = "unconfirmed";
+  state.paid = confirmedPackage();
   await Promise.all([popup.waitForEvent("close"), popup.getByRole("button", { name: "Return to cabinet" }).click()]);
   await page.evaluate(() => { document.documentElement.dataset.cabinetFocused = "true"; });
   await page.clock.runFor(250);
-  await expect(proposal.getByRole("status").filter({ hasText: a.unconfirmed })).toBeVisible();
+  const confirmed = status.filter({ hasText: a.confirmed });
+  await expect(confirmed).toContainText("proposal_ai");
+  await expect(confirmed).toContainText("Приобретённый лимит: 100 generation");
+  await expectInViewport(confirmed);
   await expect(brief.getByText(a.unavailable)).toBeVisible();
   expect(await page.evaluate(() => document.documentElement.dataset.cabinetHidden)).toBeUndefined();
   expect(await page.evaluate(() => Date.now())).toBe(freezeAt.getTime() + 500);
   expect(state.reads).toBe(reads + 1);
   expect(state.usageReads).toBe(usageReads);
-  await page.screenshot({ path: testInfo.outputPath("paid-cabinet-after-return.png"), fullPage: true });
-
-  const committed = paidState();
-  committed.products.push(state.paid.products[1]);
-  state.paid = committed;
-  await page.clock.fastForward(30_000);
-  await expect(proposal.getByRole("status").filter({ hasText: a.confirmed })).toBeVisible();
-  await expect(brief.getByText(a.unavailable)).toBeVisible();
-  expect(state.reads).toBe(reads + 2);
+  await page.screenshot({ path: testInfo.outputPath("popup-confirmed.png") });
+  await page.clock.runFor(2_000);
+  expect(state.reads).toBe(reads + 1);
   expect(state.bootstraps).toEqual([{ purchase_intent_id: savedPurchase.purchase_intent_id }]);
   expect(state.widgetScripts).toBe(1);
   expect(state.sourceRequests).toBe(0);
   await expect(pay).toBeVisible();
-  await page.screenshot({ path: testInfo.outputPath("paid-cabinet-confirmed.png"), fullPage: true });
 });

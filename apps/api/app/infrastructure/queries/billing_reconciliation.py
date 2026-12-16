@@ -1,6 +1,7 @@
 """Focused reconciliation row locks and database time; no business decisions."""
 
-from datetime import datetime
+from collections.abc import Callable
+from datetime import UTC, datetime
 from uuid import UUID
 
 from sqlalchemy import Select, and_, func, or_, select
@@ -18,6 +19,13 @@ from app.models import (
 def database_now(db: Session) -> datetime:
     clock = func.clock_timestamp() if db.get_bind().dialect.name == "postgresql" else func.current_timestamp()
     return db.scalar(select(clock))
+
+
+def read_source_time(factory: Callable[[], Session]) -> datetime:
+    """Bracket source I/O with database time; close the session before HTTP."""
+    with factory() as db:
+        now = database_now(db)
+        return now.replace(tzinfo=UTC) if now.tzinfo is None else now.astimezone(UTC)
 
 
 def subscription(db: Session, subscription_id: UUID, *, lock: bool = False) -> ExternalSubscription | None:

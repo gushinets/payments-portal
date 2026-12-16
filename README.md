@@ -179,7 +179,7 @@ do not use `alembic stamp`, downgrade, or an upgrade bridge.
   screens, pricing placeholder, direct account/auth entry, product-centric
   cabinet, recovery, verification, and canonical RU legal pages.
 - `apps/api` — FastAPI identity, password-reset, legal, health, metrics and billing
-  API; accepted-purchase preparation, polling-only reconciliation/recovery,
+  API with accepted-purchase preparation, reconciliation/recovery with default polling,
   scoped inventory, privileged operator commands, local paid projection and
   authenticated paid reads, consumer-bound session delegation V2, snapshot V3,
   recipient-specific invalidation delivery and cabinet usage readback.

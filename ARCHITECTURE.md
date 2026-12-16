@@ -98,11 +98,11 @@ provider-free expiry, GET-only uncertain-create recovery and bounded customer
 inventory. Fixed two-hour deadlines pause automatic UNKNOWN recovery while
 retaining explicit GET-only exits. Permanent operation
 keys, original accepted proof and customer send leases remain authoritative;
-no background CREATE or cross-product adoption is permitted. The ANY-715 MVP
-rebuild is polling-only: `/api/billing/lbx/webhook` has no route or enablement
-configuration. Existing inbox tables/history remain, but this build neither
-receives nor processes receipts. Shared scoped inventory uses permanent
-bindings and claimed reconciliation; operator exits reuse that same inventory.
+no background CREATE or cross-product adoption is permitted. Polling remains
+the default. The opt-in LBX `create_subscription` receiver commits a redacted
+receipt and queues an exact first-activation hint in one transaction. Shared
+scoped inventory uses permanent bindings and claimed reconciliation. Operator
+exits reuse that same inventory.
 See [billing operations](docs/engineering/billing-background-operations.md).
 
 The privileged purchase CLI supplies local inspection, GET-only
@@ -551,8 +551,8 @@ commercial behavior:
 - immutable mapping revisions and purchase snapshots preserve accepted
   commercial/legal provenance;
 - external create operations preserve uncertain outcomes for safe recovery;
-- webhook delivery rows preserve retained bounded/redacted history, not authority;
-  polling-only runtime neither receives nor processes them;
+- webhook delivery rows retain redacted receipts and historical evidence.
+  The opt-in LBX receiver writes its own versioned receipts alongside the queue hint.
 - work items are scheduling state, not business truth;
 - subscription and observation rows use shared ANY-715 reconciliation;
   ANY-765 derives immutable allowances from accepted terms and proven cycles;

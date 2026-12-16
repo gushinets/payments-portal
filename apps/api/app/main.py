@@ -27,7 +27,7 @@ from app.domains.billing.exhaustion_router import router as exhaustion_router
 from app.domains.billing.paid_router import router as paid_access_router
 from app.domains.billing.usage_router import router as paid_usage_router
 from app.domains.billing.snapshot_router import router as access_snapshot_router
-from app.domains.billing.router import router as billing_router
+from app.domains.billing.router import LbxWebhookCredentialMiddleware, router as billing_router
 from app.domains.catalog.router import router as catalog_router
 from app.domains.identity.password_reset import router as password_reset_router
 from app.domains.identity.router import router as auth_router
@@ -116,6 +116,7 @@ def create_app() -> FastAPI:
     app.middleware("http")(backend_session_policy)
     # Run deferred tasks after the ASGI server's send, outside the HTTP middleware that streams bodies.
     app.add_middleware(AfterResponseTasksMiddleware)
+    app.add_middleware(LbxWebhookCredentialMiddleware)
     app.add_exception_handler(RequestValidationError, session_validation_error)
     app.include_router(backend_session_router)
     app.include_router(billing_router)

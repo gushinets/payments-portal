@@ -29,7 +29,7 @@ class BillingRowLockBusy(Exception):
     """A bounded user/customer row lock could not be acquired."""
 
 
-def _bound_transaction(db: Session) -> None:
+def bound_transaction(db: Session) -> None:
     if db.get_bind().dialect.name == "postgresql":
         db.execute(
             text(
@@ -43,7 +43,7 @@ def _bound_transaction(db: Session) -> None:
 
 
 def lock_user(db: Session, user_id: UUID) -> User:
-    _bound_transaction(db)
+    bound_transaction(db)
     try:
         return db.scalars(
             select(User).where(User.id == user_id).with_for_update().execution_options(populate_existing=True)
@@ -57,7 +57,7 @@ def lock_user(db: Session, user_id: UUID) -> User:
 def diagnostic_user(db: Session, *, user_id: UUID, tenant_id: str, region: str) -> User | None:
     if db.get_bind().dialect.name == "postgresql":
         db.execute(text("SET TRANSACTION READ ONLY"))
-    _bound_transaction(db)
+    bound_transaction(db)
     return db.scalar(select(User).where(User.id == user_id, User.tenant_id == tenant_id, User.region == region))
 
 
@@ -194,7 +194,7 @@ def overdue_customer_ids(db: Session, now: datetime, limit: int) -> tuple[UUID, 
 
 
 def lock_customer(db: Session, customer_id: UUID) -> ExternalBillingCustomer:
-    _bound_transaction(db)
+    bound_transaction(db)
     try:
         return db.scalars(
             select(ExternalBillingCustomer).where(ExternalBillingCustomer.customer_id == customer_id).with_for_update()

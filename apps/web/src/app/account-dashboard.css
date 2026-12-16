@@ -164,6 +164,27 @@
   scroll-margin-top: 90px;
 }
 
+.billing-package-summary {
+  position: sticky;
+  top: var(--billing-summary-top, 0px);
+  z-index: 2;
+  scroll-margin-top: var(--billing-summary-top, 0px);
+}
+
+.billing-package-content {
+  margin: 12px 0;
+  padding: 10px 14px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-panel);
+  background: var(--surf1);
+  color: var(--txt);
+  overflow-wrap: anywhere;
+}
+
+.billing-package-content p {
+  margin: 0;
+}
+
 .billing-selection {
   display: grid;
   gap: 10px;
