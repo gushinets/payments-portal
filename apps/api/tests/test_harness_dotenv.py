@@ -47,6 +47,7 @@ def isolated_runtime(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> repo.Ru
     monkeypatch.setattr(
         repo, "_web_container_origin", lambda config: repo.runtime_metadata(config)["APP_PUBLIC_BASE_URL"]
     )
+    monkeypatch.setattr(repo, "_project_ports", lambda config: (config.web_port, config.postgres_port))
     for name in ("SMTP_PASSWORD", "SMTP_HOST", "LBX_SERVER_PASSWORD", "KERNEL_MOCK_TOKEN"):
         monkeypatch.delenv(name, raising=False)
     monkeypatch.setenv("APP_ENV", "development")
@@ -1446,7 +1447,7 @@ def test_failed_launch_uses_observed_ports(isolated_runtime: repo.RuntimeConfig,
     with (
         patch.object(repo, "run", side_effect=failure),
         patch.object(repo, "_web_container_origin", return_value="https://active.example"),
-        patch.object(repo, "_project_ports", create=True, return_value=(actual.web_port, actual.postgres_port)),
+        patch.object(repo, "_project_ports", return_value=(actual.web_port, actual.postgres_port)),
         pytest.raises(repo.subprocess.CalledProcessError) as error,
     ):
         repo.cmd_up(Namespace(port_offset=41, reuse=True))
@@ -1511,3 +1512,23 @@ def test_direct_url_keeps_dotenv_discovery(
         [repo.sys.executable, "-c", check], cwd=api, env=child, capture_output=True, timeout=30
     )
     assert result.returncode == 0
+
+
+def test_project_port_lookup(monkeypatch: pytest.MonkeyPatch) -> None:
+    config = repo.runtime_config()
+    monkeypatch.setattr(repo, "tool", lambda name: name)
+    outputs = [
+        Mock(stdout=b"a" * 64),
+        Mock(stdout=b'[{"HostPort":"30101"},{"HostPort":"30101"}]'),
+        Mock(stdout=b"b" * 64),
+        Mock(stdout=b'[{"HostPort":"32101"}]'),
+    ]
+    with patch.object(repo.subprocess, "run", side_effect=outputs) as lookup:
+        assert repo._project_ports(config) == (30101, 32101)
+    for index, service, port in [(0, "web", "3000/tcp"), (2, "postgres", "5432/tcp")]:
+        listing = lookup.call_args_list[index].args[0]
+        assert f"label=com.docker.compose.project={config.compose_project}" in listing
+        assert f"label=com.docker.compose.service={service}" in listing
+        assert "label=com.docker.compose.oneoff=False" in listing
+        template = lookup.call_args_list[index + 1].args[0][4]
+        assert ".NetworkSettings.Ports" in template and port in template

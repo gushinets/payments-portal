@@ -893,8 +893,9 @@ def cmd_check_api_lock(_: argparse.Namespace) -> None:
 
 
 def cmd_up(args: argparse.Namespace) -> None:
+    saved = _scrub_owned_runtime()
     if args.reuse and args.port_offset is None:
-        config = load_worktree_runtime()
+        config = saved or runtime_config(root=ROOT)
     else:
         config = runtime_config(args.port_offset or 0, root=ROOT)
     busy = [port for port in runtime_ports(config) if not port_is_free(port)]
@@ -998,22 +999,52 @@ def development_compose_environment(config: RuntimeConfig, *, command: str) -> d
     return environment
 
 
-def _web_container_origin(config: RuntimeConfig) -> str:
-    """Read only the public URL of this worktree's regular (possibly stopped) web service."""
+def _regular_container(config: RuntimeConfig, service: str) -> str:
     docker = tool("docker")
     try:
         result = subprocess.run(
             [
                 docker, "container", "ls", "--all", "--quiet", "--no-trunc",
                 "--filter", f"label=com.docker.compose.project={config.compose_project}",
-                "--filter", "label=com.docker.compose.service=web",
+                "--filter", f"label=com.docker.compose.service={service}",
                 "--filter", "label=com.docker.compose.oneoff=False",
             ],
             check=True, capture_output=True, timeout=15,
         )
         container = result.stdout.decode("ascii").strip()
         if not re.fullmatch(r"[0-9a-f]{64}", container):
-            raise HarnessError("Expected exactly one regular web container for this worktree")
+            raise HarnessError(f"Expected exactly one regular {service} container for this worktree")
+        return container
+    except (OSError, subprocess.SubprocessError, ValueError):
+        raise HarnessError("Cannot identify the worktree container") from None
+
+
+def _published_port(config: RuntimeConfig, service: str, port: int) -> int:
+    container = _regular_container(config, service)
+    template = '{{json (index .NetworkSettings.Ports "' + str(port) + '/tcp")}}'
+    try:
+        result = subprocess.run(
+            [tool("docker"), "container", "inspect", "--format", template, container],
+            check=True, capture_output=True, timeout=15,
+        )
+        # IPv4 and IPv6 bindings may publish the same host port.
+        ports = {int(binding["HostPort"]) for binding in json.loads(result.stdout)}
+        if len(ports) == 1:
+            return ports.pop()
+    except (OSError, subprocess.SubprocessError, KeyError, TypeError, ValueError):
+        pass
+    raise HarnessError(f"Cannot confirm the published {service} port")
+
+
+def _project_ports(config: RuntimeConfig) -> tuple[int, int]:
+    return _published_port(config, "web", 3000), _published_port(config, "postgres", 5432)
+
+
+def _web_container_origin(config: RuntimeConfig) -> str:
+    """Read only the public URL of this worktree's regular (possibly stopped) web service."""
+    docker = tool("docker")
+    container = _regular_container(config, "web")
+    try:
         # Filter inside Docker's formatter. Never collect the container's full environment.
         template = (
             '{{range .Config.Env}}{{if eq (index (split . "=") 0) "APP_PUBLIC_BASE_URL"}}'
@@ -1124,31 +1155,54 @@ def _compose_web_action(arguments: tuple[str, ...]) -> _ComposeWebAction:
     )
 
 
+def _scrub_owned_runtime() -> RuntimeConfig | None:
+    if not RUNTIME_JSON.exists() and not RUNTIME_ENV.exists():
+        return None
+    saved = load_worktree_runtime(initialize=False)
+    _sync_saved_web_metadata(saved)
+    return saved
+
+
 def run_development_compose(
     config: RuntimeConfig, *arguments: str, initialize_runtime: bool = False,
 ) -> None:
     """Keep Playwright aligned with the regular web container, even on partial failure."""
     action = _compose_web_action(arguments)
     local_project = action.project is None or action.project == config.compose_project
-    saved = config
-    if local_project and initialize_runtime and RUNTIME_ENV.exists():
-        # Verify ownership and scrub legacy fields with the active offsets, not proposed ones.
-        saved = load_worktree_runtime(initialize=False)
-        _sync_saved_web_metadata(saved)
+    saved = _scrub_owned_runtime() if local_project else None
+    if local_project and not initialize_runtime and saved is None:
+        _sync_saved_web_metadata(config)
     environment = development_compose_environment(config, command=action.command)
     affects_web = local_project and not action.preview and action.targets_web
     observe_web = affects_web and action.command != "down"
 
+    def snapshot_current() -> bool:
+        # Another shell may have replaced the stack during Compose or Docker inspection.
+        if saved is None:
+            return not RUNTIME_JSON.exists()
+        return load_worktree_runtime(initialize=False) == saved
+
+    def publish(active: RuntimeConfig, observed: str) -> None:
+        if not snapshot_current():
+            return
+        public = {"APP_PUBLIC_BASE_URL": observed}
+        if initialize_runtime and active != saved:
+            _write_runtime_metadata(active, environ=public)
+        else:
+            ensure_runtime_metadata(active, environ=public)
+
     def reconcile() -> bool:
         # Old and replacement containers can coexist briefly. Retry while attached.
-        # A failed launch does not establish a new worktree port offset.
         try:
-            observed = _web_container_origin(saved)
-            public = {"APP_PUBLIC_BASE_URL": observed}
-            if initialize_runtime and not RUNTIME_JSON.exists():
-                _write_runtime_metadata(saved, environ=public)
-            else:
-                ensure_runtime_metadata(saved, environ=public)
+            observed = _web_container_origin(config)
+            active = saved or config
+            if initialize_runtime and saved is not None and saved != config:
+                ports = _project_ports(config)
+                if ports == (config.web_port, config.postgres_port):
+                    active = config
+                elif ports != (saved.web_port, saved.postgres_port):
+                    return False
+            publish(active, observed)
             return observed == environment["APP_PUBLIC_BASE_URL"]
         except (HarnessError, OSError, UnicodeError):
             return False
@@ -1171,19 +1225,14 @@ def run_development_compose(
             write_protected_runtime_env_file(staged, metadata_contents(defaults))
             execute([*compose_command(config, env_file=staged), *arguments])
     else:
-        _sync_saved_web_metadata(config)
         execute([*compose_command(config), *arguments])
 
-    if not affects_web:
+    if not affects_web or not snapshot_current():
         return
     if action.command == "down":
         ensure_runtime_metadata(config, use_launch_origin=False)
         return
-    public = {"APP_PUBLIC_BASE_URL": _web_container_origin(config)}
-    if initialize_runtime:
-        _write_runtime_metadata(config, environ=public)
-    else:
-        ensure_runtime_metadata(config, environ=public)
+    publish(config, _web_container_origin(config))
 
 
 def development_compose_cli(arguments: list[str]) -> int:
@@ -4195,8 +4244,8 @@ def host_database_url_from_runtime(env: dict[str, str]) -> str:
 
 def direct_api_environment(*, environ: dict[str, str] | None = None) -> dict[str, str]:
     base_environment = dict(os.environ if environ is None else environ)
-    local_env = read_dotenv()
     runtime_env = read_runtime_env(environ=base_environment)
+    local_env = read_dotenv()
     defaults = {
         **runtime_env,
         "MAPPING_OPERATOR_LOCK_FILE": str(HARNESS_DIR / "operator" / "operator.lock"),
@@ -4204,11 +4253,10 @@ def direct_api_environment(*, environ: dict[str, str] | None = None) -> dict[str
         **base_environment,
     }
     if base_environment.get("DATABASE_URL", "").strip():
-        if not defaults.get("POSTGRES_PASSWORD", "").strip():
-            defaults.pop("POSTGRES_PASSWORD", None)
-            # This child already has the merged dotenv and shell values. A second
-            # dotenv pass would restore an explicitly cleared password.
-            defaults["PYTHON_DOTENV_DISABLED"] = "1"
+        # Keep an explicit blank above dotenv in source precedence. The API
+        # treats it as absent only for a complete development connection URL.
+        if "POSTGRES_PASSWORD" in defaults and not defaults["POSTGRES_PASSWORD"].strip():
+            defaults["POSTGRES_PASSWORD"] = ""
     else:
         login = development_database_login(base_environment)
         defaults.update(login)
@@ -4521,9 +4569,8 @@ def read_runtime_env(*, environ: Mapping[str, str] | None = None) -> dict[str, s
     if not existing:
         return ensure_runtime_metadata(config, environ=environ)
 
-    live = runtime_metadata(config, environ=environ)
     _sync_saved_web_metadata(config)
-    return live
+    return runtime_metadata(config, environ=environ)
 
 
 def _sync_saved_web_metadata(config: RuntimeConfig) -> None:
@@ -4533,7 +4580,10 @@ def _sync_saved_web_metadata(config: RuntimeConfig) -> None:
     for number, line in enumerate(lines, 1):
         if line.startswith("APP_PUBLIC_BASE_URL="):
             try:
-                saved = dotenv_value(line.partition("=")[2], number)
+                raw = line.partition("=")[2]
+                saved = dotenv_value(raw, number)
+                if raw.startswith('"'):
+                    saved = saved.replace("$$", "$")
                 stored.update(development_origins(stored["NEXT_PUBLIC_API_BASE_URL"], {}, {"APP_PUBLIC_BASE_URL": saved}))
             except HarnessError:
                 pass  # Invalid legacy origin. Retain only safe worktree defaults.

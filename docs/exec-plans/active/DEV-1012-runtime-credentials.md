@@ -159,6 +159,15 @@ Use a fresh interpreter to import settings alongside temporary dotenv
 files for all nine combinations of absent, empty and populated password
 inputs. The explicit connection URL remains authoritative.
 
+## Concurrent launches and recovery
+
+The Playwright dollar-escape regression failed on `607f2c48`. After the
+loader fix, fourteen Python cases failed on `2aa27488`. Cover JSON-only
+ownership, overlapping commands, rejected launches, partial port changes,
+repeated origin scrubs and fresh API dotenv discovery. Docker inspection
+tests simulate project labels and published ports. Preserve the original
+Compose exit status even if bindings cannot be confirmed.
+
 ## Follow-up after merge
 
 Confirm CodeQL alert #7 against the updated default branch. Review any

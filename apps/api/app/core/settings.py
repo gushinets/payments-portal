@@ -224,6 +224,8 @@ class Settings(BaseSettings):
         if not isinstance(data, dict):
             return data
         if str(data.get("database_url") or "").strip():
+            if data.get("app_env") == AppEnv.DEVELOPMENT and data.get("postgres_password") == "":
+                return {**data, "postgres_password": None}
             return data
 
         postgres_db = str(data.get("postgres_db") or "").strip()

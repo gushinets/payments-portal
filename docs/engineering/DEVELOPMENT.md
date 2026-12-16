@@ -28,8 +28,8 @@ Compose, direct API launches and Playwright use the saved worktree database
 name and port even when the shell has unrelated `POSTGRES_DB` or `POSTGRES_PORT`
 values. Compose keeps the API and migrations on that database. Direct API
 commands accept a complete shell `DATABASE_URL` without a separate role password.
-When the effective password is empty, the child uses the already merged
-settings and skips reloading dotenv so a cleared password stays absent.
+The API still discovers dotenv settings. An explicitly cleared shell password
+takes precedence over dotenv and counts as absent with a direct development URL.
 Playwright accepts an explicit `PLAYWRIGHT_DATABASE_URL`. Teardown does not need
 the startup credentials. If `APP_PUBLIC_BASE_URL` is empty or invalid, teardown
 uses the saved worktree's local origin. Correct the value before starting again.
@@ -55,6 +55,10 @@ existing container's URL wins. A failed build that leaves web unchanged,
 an ambiguous lookup or a different project selected with `-p` preserves
 the previous URL. If web was replaced before another service failed, the
 observed URL is recorded and Compose's failure status is preserved.
+After a failed offset change, the harness adopts the new ports only if
+Docker confirms both web and PostgreSQL bindings. If the bindings disagree,
+check the running services and rerun the launch with the intended offset.
+An older command rechecks the saved coordinates before writing its results.
 Redefine `dc` and `portal_compose` in any open shells using the current
 examples. The functions need to return control to the harness after Docker
 exits to update Playwright's metadata.
