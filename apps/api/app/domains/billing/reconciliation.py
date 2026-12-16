@@ -261,9 +261,7 @@ def apply_reconciliation(
                 raise BillingRefused("billing_work_stale", 409)
             queue_row = verify_claim(db, work_claim)
             if subscription_claim is not None:
-                attempt = ReconciliationAttempt(
-                    generation=subscription_claim.generation, number=queue_row.attempt_count
-                )
+                attempt = ReconciliationAttempt.from_claim(queue_row, subscription_claim)
                 payload = ReconciliationQueuePayload.from_job(queue_row)
                 reconciliation_window = payload.window_for_attempt(
                     queue_row.enqueue_generation, attempt, source_claimed_at=subject.claimed_at
