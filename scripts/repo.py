@@ -21,7 +21,7 @@ import tomllib
 import urllib.parse
 import urllib.request
 import uuid
-from contextlib import contextmanager
+from contextlib import contextmanager, suppress
 from dataclasses import dataclass, asdict
 from functools import lru_cache
 from pathlib import Path
@@ -1284,7 +1284,8 @@ def _compose_web_action(arguments: tuple[str, ...]) -> _ComposeWebAction:
             if assignment.startswith("web="):
                 targets_web = True
                 remove_web = _zero_replicas(assignment)
-            elif assignment.startswith("caddy=") and not flags["--no-deps"] and not _zero_replicas(assignment):
+            # Even zero Caddy replicas can start the regular web dependency.
+            elif assignment.startswith("caddy=") and not flags["--no-deps"]:
                 targets_web = True
     if command in {"up", "create", "run"} and "caddy" in services and not flags["--no-deps"]:
         targets_web = True
@@ -1310,7 +1311,7 @@ def _scrub_owned_runtime() -> RuntimeConfig | None:
 def run_development_compose(config: RuntimeConfig, *arguments: str) -> None:
     action = _compose_web_action(arguments)
     local_project = action.project is None or action.project == config.compose_project
-    mutating = action.command in {"up", "create", "down", "run", "scale", "start", "restart", "rm"}
+    mutating = action.command in {"up", "create", "down", "run", "scale", "start", "restart", "rm", "stop", "kill"}
     if local_project and mutating and not action.preview:
         with _compose_mutation_lock(exclusive=False):
             _run_development_compose(config, arguments, action=action)
@@ -1393,13 +1394,18 @@ def _run_development_compose(
     # Compose opens --env-file after the lock is released. Never hand it a
     # path another invocation can replace while this command is running.
     _prepare_runtime_directories()
-    with tempfile.TemporaryDirectory(dir=HARNESS_DIR) as temporary:
-        staged = Path(temporary) / "compose.env"
+    temporary = tempfile.TemporaryDirectory(dir=HARNESS_DIR)
+    try:
+        staged = Path(temporary.name) / "compose.env"
         write_protected_runtime_env_file(staged, interpolation)
         execute([*compose_command(config, env_file=staged), *arguments])
-
-    if affects_web:
-        publish()
+        if affects_web:
+            publish()
+    finally:
+        # Windows can retain a directory handle briefly. Cleanup of this public-only
+        # snapshot must not mask Compose's exit status or a publication error.
+        with suppress(OSError):
+            temporary.cleanup()
 
 
 def development_compose_cli(arguments: list[str]) -> int:

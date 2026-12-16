@@ -204,6 +204,14 @@ orders with threaded fixtures, real file locks and simulated Compose.
 The CLI status test mocks only the Compose runner so that Windows ACL
 setup remains independent of the injected exit status.
 
+## Lifecycle commands and staging cleanup
+
+Eight cases failed on `dd202261`. Exercise both orderings of stop and kill
+against an offset change. Check Caddy counts 0 and 00 alongside 1 with
+and without dependencies. Inject a directory cleanup error after successful
+and failed Compose calls. Assert observed origin publication and exit status
+in both cases. File protection and publication errors remain visible.
+
 ## Follow-up after merge
 
 Confirm CodeQL alert #7 against the updated default branch. Review any
