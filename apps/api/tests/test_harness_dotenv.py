@@ -1803,19 +1803,28 @@ def test_mixed_bindings_do_not_report_success(
     assert repo.load_runtime() == isolated_runtime
 
 
-@pytest.mark.parametrize("service", ["postgres", "web", "api"])
-def test_scoped_mutation_excludes_offset_change(isolated_runtime: repo.RuntimeConfig, service: str) -> None:
+@pytest.mark.parametrize(
+    "operation",
+    [
+        ("up", "-d", "postgres"),
+        ("up", "-d", "web"),
+        ("up", "-d", "api"),
+        ("stop", "postgres"),
+        ("kill", "postgres"),
+    ],
+)
+def test_scoped_mutation_excludes_offset_change(isolated_runtime: repo.RuntimeConfig, operation: tuple[str, ...]) -> None:
     repo.write_runtime(isolated_runtime)
     started = Event()
     release = Event()
 
     def compose(command: list[str], **kwargs: object) -> None:
-        if command[-1] == service:
+        if command[-1] == operation[-1]:
             started.set()
             assert release.wait(10)
 
     with patch.object(repo, "run", side_effect=compose), ThreadPoolExecutor(max_workers=1) as pool:
-        scoped = pool.submit(repo.development_compose_cli, ["up", "-d", service])
+        scoped = pool.submit(repo.development_compose_cli, list(operation))
         try:
             assert started.wait(5)
             assert repo.development_compose_cli(["ps"]) == 0
@@ -1827,12 +1836,13 @@ def test_scoped_mutation_excludes_offset_change(isolated_runtime: repo.RuntimeCo
     assert repo.load_runtime() == isolated_runtime
 
 
+@pytest.mark.parametrize("replicas", ["1", "0", "00"])
 @pytest.mark.parametrize("no_deps", [False, True])
-def test_scale_caddy_dependency(isolated_runtime: repo.RuntimeConfig, no_deps: bool) -> None:
+def test_scale_caddy_dependency(isolated_runtime: repo.RuntimeConfig, no_deps: bool, replicas: str) -> None:
     repo.write_runtime(isolated_runtime)
     origin = "https://replacement.example"
     with patch.object(repo, "_web_container_origin", return_value=origin) as inspect:
-        invoke_compose(isolated_runtime, "scale", *(["--no-deps"] if no_deps else []), "caddy=1")
+        invoke_compose(isolated_runtime, "scale", *(["--no-deps"] if no_deps else []), f"caddy={replicas}")
     assert inspect.called is not no_deps
     assert (origin in repo.RUNTIME_ENV.read_text()) is not no_deps
 
@@ -1851,7 +1861,10 @@ def test_numeric_zero_removes_web(isolated_runtime: repo.RuntimeConfig, args: tu
     assert "https://old.example" not in repo.RUNTIME_ENV.read_text()
 
 
-def test_offset_switch_allows_inspection_but_blocks_mutation(isolated_runtime: repo.RuntimeConfig) -> None:
+@pytest.mark.parametrize("operation", [("up", "-d"), ("stop",), ("kill",)])
+def test_offset_switch_allows_inspection_but_blocks_mutation(
+    isolated_runtime: repo.RuntimeConfig, operation: tuple[str, ...]
+) -> None:
     repo.write_runtime(isolated_runtime)
     requested = repo.runtime_config(41, root=repo.ROOT)
     started = Event()
@@ -1871,9 +1884,29 @@ def test_offset_switch_allows_inspection_but_blocks_mutation(isolated_runtime: r
         try:
             assert started.wait(5)
             assert repo.development_compose_cli(["ps"]) == 0
-            assert repo.development_compose_cli(["up", "-d", "postgres"]) == 1
+            assert repo.development_compose_cli([*operation, "postgres"]) == 1
         finally:
             release.set()
         launch.result()
     assert repo.load_runtime() == requested
-    invoke_compose(requested, "up", "-d", "postgres")
+    invoke_compose(requested, *operation, "postgres")
+
+
+@pytest.mark.parametrize("status", [0, 17])
+def test_staging_cleanup_preserves_compose_result(isolated_runtime: repo.RuntimeConfig, status: int) -> None:
+    repo.write_runtime(isolated_runtime)
+    origin = "https://recreated.example"
+    failure = repo.subprocess.CalledProcessError(status, ["docker"]) if status else None
+    cleanup = repo.tempfile.TemporaryDirectory.cleanup
+
+    def fail_cleanup(directory: repo.tempfile.TemporaryDirectory[str]) -> None:
+        cleanup(directory)
+        raise OSError("simulated directory still in use")
+
+    with (
+        patch.object(repo.tempfile.TemporaryDirectory, "cleanup", fail_cleanup),
+        patch.object(repo, "run", side_effect=failure),
+        patch.object(repo, "_web_container_origin", return_value=origin),
+    ):
+        assert repo.development_compose_cli(["up", "-d", "web"]) == status
+    assert f"APP_PUBLIC_BASE_URL={origin}" in repo.RUNTIME_ENV.read_text().splitlines()
