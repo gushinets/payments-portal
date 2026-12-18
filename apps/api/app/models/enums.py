@@ -46,8 +46,15 @@ class PurchaseIntentState(StrEnum):
     AWAITING_EXTERNAL_RESULT = "awaiting_external_result"
     LINKED = "linked"
     RESOLVED_NO_EXTERNAL_EFFECT = "resolved_no_external_effect"
+    RESOLVED_EXTERNAL_TERMINAL = "resolved_external_terminal"
     FAILED_BEFORE_EXTERNAL_EFFECT = "failed_before_external_effect"
     MANUAL_REVIEW = "manual_review"
+
+
+RESOLVED_PURCHASE_STATES = (
+    PurchaseIntentState.RESOLVED_NO_EXTERNAL_EFFECT,
+    PurchaseIntentState.RESOLVED_EXTERNAL_TERMINAL,
+)
 
 
 class ExternalCreateOperationState(StrEnum):
@@ -146,3 +153,8 @@ __all__ = [
     "UserStatus",
     "WebhookDeliveryState",
 ]
+
+
+class ManualReviewCaseState(StrEnum):
+    OPEN = "open"
+    RESOLVED = "resolved"

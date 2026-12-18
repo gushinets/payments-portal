@@ -7,11 +7,13 @@ from sqlalchemy import BigInteger, ColumnElement, DateTime, Text, case, exists, 
 from sqlalchemy.orm import Session, aliased
 
 from app.infrastructure.queries import paid_access
+from app.models.enums import RESOLVED_PURCHASE_STATES
 from app.models import (
     BillingProductAccessScope,
     BillingStateObservation,
     BillingWorkItem,
     BillingWorkKind,
+    BillingWorkScope,
     BillingWorkState,
     ExternalSubscription,
     ExternalBillingCustomer,
@@ -20,6 +22,7 @@ from app.models import (
     AccessInvalidationOutbox,
     PurchasedAllowance,
     BackendConsumerPolicy,
+    PurchaseIntent,
 )
 
 
@@ -161,10 +164,36 @@ def claimable(
             ),
         )
     due = BillingWorkItem.next_attempt_at <= now
+    resolved_operation = exists().where(
+        func.cast(ExternalCreateOperation.create_operation_id, Text) == BillingWorkItem.scope_reference,
+        PurchaseIntent.purchase_intent_id == ExternalCreateOperation.purchase_intent_id,
+        PurchaseIntent.state.in_(RESOLVED_PURCHASE_STATES),
+    )
+    resolved_subscription = exists().where(
+        func.cast(ExternalSubscription.subscription_id, Text) == BillingWorkItem.scope_reference,
+        PurchaseIntent.purchase_intent_id == ExternalSubscription.purchase_intent_id,
+        PurchaseIntent.state.in_(RESOLVED_PURCHASE_STATES),
+    )
     query = select(BillingWorkItem).where(
         BillingWorkItem.work_kind.in_(kinds),
         BillingWorkItem.work_state.in_(("pending", "running")),
         account_scope,
+        ~(
+            BillingWorkItem.work_kind.in_(
+                (BillingWorkKind.EXTERNAL_CREATE_RECOVERY, BillingWorkKind.EXTERNAL_CREATE_DEADLINE)
+            )
+            & resolved_operation
+        ),
+        ~(
+            BillingWorkItem.work_kind.in_(
+                (
+                    BillingWorkKind.SUBSCRIPTION_RECONCILIATION,
+                    BillingWorkKind.SUBSCRIPTION_TRUST_EXPIRY,
+                    BillingWorkKind.WIDGET_ACTIVATION_CHECK,
+                )
+            )
+            & resolved_subscription
+        ),
         or_(BillingWorkItem.lease_expires_at.is_(None), BillingWorkItem.lease_expires_at <= now),
     )
     if recipient_id is not None:
@@ -232,6 +261,10 @@ def missing_subscriptions(
                 ExternalSubscription.purchase_intent_id.is_not(None),
                 ExternalSubscription.external_subscription_id.is_not(None),
                 ExternalSubscription.external_agreement_id.is_not(None),
+                ~exists().where(
+                    PurchaseIntent.purchase_intent_id == ExternalSubscription.purchase_intent_id,
+                    PurchaseIntent.state.in_(RESOLVED_PURCHASE_STATES),
+                ),
                 ~enrolled,
             )
             .order_by(ExternalSubscription.subscription_id)
@@ -240,9 +273,57 @@ def missing_subscriptions(
     )
 
 
+def subscription_key(subscription: ExternalSubscription) -> str:
+    return f"{subscription.external_billing_account_id}:{subscription.subscription_id}"
+
+
 def by_key(db: Session, kind: str, key: str, *, lock: bool = False) -> BillingWorkItem | None:
     query = select(BillingWorkItem).where(BillingWorkItem.work_kind == kind, BillingWorkItem.coalescing_key == key)
     return db.scalar(query.with_for_update().execution_options(populate_existing=True) if lock else query)
+
+
+def lock_other_purchase_work(db: Session, purchase: PurchaseIntent, now: datetime) -> list[BillingWorkItem]:
+    operation_refs = select(func.cast(ExternalCreateOperation.create_operation_id, Text)).where(
+        ExternalCreateOperation.customer_id == purchase.customer_id,
+        ExternalCreateOperation.external_billing_account_id == purchase.external_billing_account_id,
+        ExternalCreateOperation.purchase_intent_id != purchase.purchase_intent_id,
+    )
+    subscription_refs = select(func.cast(ExternalSubscription.subscription_id, Text)).where(
+        ExternalSubscription.customer_id == purchase.customer_id,
+        ExternalSubscription.external_billing_account_id == purchase.external_billing_account_id,
+        ExternalSubscription.user_id == purchase.user_id,
+        ExternalSubscription.purchase_intent_id.is_distinct_from(purchase.purchase_intent_id),
+    )
+    statement = (
+        select(BillingWorkItem)
+        .where(
+            or_(
+                (BillingWorkItem.scope_kind == BillingWorkScope.CREATE_OPERATION)
+                & BillingWorkItem.work_kind.in_(
+                    (BillingWorkKind.EXTERNAL_CREATE_RECOVERY, BillingWorkKind.EXTERNAL_CREATE_DEADLINE),
+                )
+                & BillingWorkItem.scope_reference.in_(operation_refs),
+                (BillingWorkItem.scope_kind == BillingWorkScope.SUBSCRIPTION)
+                & BillingWorkItem.work_kind.in_(
+                    (
+                        BillingWorkKind.SUBSCRIPTION_RECONCILIATION,
+                        BillingWorkKind.SUBSCRIPTION_TRUST_EXPIRY,
+                        BillingWorkKind.WIDGET_ACTIVATION_CHECK,
+                    ),
+                )
+                & BillingWorkItem.scope_reference.in_(subscription_refs),
+            ),
+            or_(
+                BillingWorkItem.work_state.in_((BillingWorkState.PENDING, BillingWorkState.RUNNING)),
+                BillingWorkItem.lease_expires_at > now,
+            ),
+        )
+        .order_by(BillingWorkItem.work_item_id)
+        # The queue claims before taking the user lock. Prevent a new claim through commit.
+        .with_for_update(read=True)
+        .execution_options(populate_existing=True)
+    )
+    return list(db.scalars(statement))
 
 
 def missing_invalidations(db: Session, tenant: str, region: str, limit: int) -> list[tuple[str, UUID]]:
@@ -375,6 +456,10 @@ def missing_deadlines(db: Session, tenant: str, region: str, limit: int) -> list
                 ),
                 BillingStateObservation.access_scope_id.is_not(None),
                 ExternalSubscription.projection_valid_until > ExternalSubscription.last_authoritative_read_at,
+                ~exists().where(
+                    PurchaseIntent.purchase_intent_id == ExternalSubscription.purchase_intent_id,
+                    PurchaseIntent.state.in_(RESOLVED_PURCHASE_STATES),
+                ),
                 ~recorded,
             )
             .order_by(ExternalSubscription.subscription_id)

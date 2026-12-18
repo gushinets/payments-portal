@@ -52,6 +52,7 @@ from apps.api.tests.factories.purchase_terms import reviewed_meaning
 from apps.api.tests.support.any709_step1 import step1_settings
 from apps.api.tests.support.any709_step3 import PurchaseTransport
 from apps.api.tests.support.paid_contracts import validate_contract
+from apps.api.tests.support.reconciliation_checkpoint import capture_before_apply
 from apps.api.tests.test_any709_step2_postgres import TOKEN, seed
 from apps.api.tests.test_any766_purchase_terms_postgres import configured_manifest, publish
 from apps.api.tests.test_paid_access_read_postgres import billing_snapshot
@@ -863,6 +864,7 @@ async def test_production_paid_commit_rolls_back_allowance_revision_and_queue(
             last_tariffication_period_end=f"{year}-02-01T12:00:00Z",
         )
     before = persisted(factory)
+    checkpoints = capture_before_apply(monkeypatch, lambda: persisted(factory))
 
     def fail(db: Session, *args: object, **kwargs: object) -> int:
         commit_paid_state(db, *args, **kwargs)
@@ -872,7 +874,10 @@ async def test_production_paid_commit_rolls_back_allowance_revision_and_queue(
     monkeypatch.setattr("app.domains.billing.reconciliation.commit_paid_state", fail)
     with pytest.raises(RuntimeError, match="synthetic paid commit failure"):
         await reconcile(scenario, factory)
-    assert persisted(factory) == before
+    # The exact point commits independently before the paid-state transaction.
+    [after_point] = checkpoints
+    assert after_point[:5] == before[:5] and after_point[5] == before[5] + 1
+    assert persisted(factory) == after_point
 
 
 async def test_snapshot_resamples_time_after_local_query_and_translates_storage_failure(

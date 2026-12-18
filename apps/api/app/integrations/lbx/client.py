@@ -17,6 +17,7 @@ from app.infrastructure.preflight import PreflightBudget
 from app.integrations.lbx._transport import (
     API_PATH as API_PATH,
     _Attempts,
+    SubscriptionSend,
     request_once,
     _Retryable,
 )
@@ -226,6 +227,7 @@ class LbxServerClient:
         # reauthentication is allowed, even for 401/5xx/malformed success.
         source_task: asyncio.Task[Any] | None = None
         dispatched = False
+        subscription = SubscriptionSend() if path == "/subscriptions" else None
 
         def mark_scheduled(task: asyncio.Task[Any]) -> None:
             nonlocal source_task
@@ -241,7 +243,7 @@ class LbxServerClient:
                 if session is None or time.monotonic() >= session.expires_at:
                     raise LbxCreateNotSent()
                 try:
-                    receipt = await self._request_once(
+                    return await self._request_once(
                         path,
                         model,
                         _Attempts(1),
@@ -251,8 +253,8 @@ class LbxServerClient:
                         method="POST",
                         success_statuses=frozenset({200, 201}),
                         on_dispatch=mark_dispatch,
+                        subscription_send=subscription,
                     )
-                    return receipt
                 except _Retryable as error:
                     raise error.failure from None
                 except AppError:
@@ -262,9 +264,11 @@ class LbxServerClient:
 
         try:
             return await budget.run(send, on_schedule=mark_scheduled)
-        except AppError:
+        except AppError as error:
             if not dispatched and (source_task is None or source_task.done()):
                 raise LbxCreateNotSent() from None
+            if subscription is not None and dispatched:
+                return subscription.after_failure(error, source_task)
             raise
 
     async def get_agreement(self, *, agreement_id: int, budget: PreflightBudget) -> Agreement:
@@ -293,13 +297,15 @@ class LbxServerClient:
         return await self._read(f"/subscriptions/{subscription_id}", LbxEnvelope[Subscription], budget=budget)
 
     async def discover_subscriptions(
-        self, *, user_id: int, budget: PreflightBudget, agreement_id: int | None = None
+        self, *, user_id: int, budget: PreflightBudget, agreement_id: int | None = None, outer_id: str | None = None
     ) -> tuple[Subscription, ...]:
         _require_identity(user_id)
-        body = {"user_id": user_id}
+        body: dict[str, int | str] = {"user_id": user_id}
         if agreement_id is not None:
             _require_identity(agreement_id)
             body["agreement_id"] = agreement_id
+        if outer_id is not None:
+            body["outer_id"] = outer_id
         rows = await self._read("/subscriptions", LbxEnvelope[list[Subscription]], budget=budget, body=body)
         ids = tuple(row.subscription_id for row in rows)
         if len(ids) >= MAX_FINANCIAL_INVENTORY_ROWS or len(set(ids)) != len(ids):
@@ -453,6 +459,7 @@ class LbxServerClient:
         method: str = "GET",
         success_statuses: frozenset[int] = frozenset({200}),
         on_dispatch: Callable[[], None] | None = None,
+        subscription_send: SubscriptionSend | None = None,
     ) -> T:
         pool = (
             self._account_http
@@ -472,6 +479,7 @@ class LbxServerClient:
             method=method,
             success_statuses=success_statuses,
             on_dispatch=on_dispatch,
+            subscription_send=subscription_send,
         )
 
     async def aclose(self) -> None:

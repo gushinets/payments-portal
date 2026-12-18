@@ -1,14 +1,14 @@
 # Payment Portal Data Model and Backend Invariants
 
 Status: authoritative current-state schema reference
-Last updated: 2026-11-23 (ANY-897 Widget activation windows)
+Last updated: 2026-12-18 (ANY-821 subscription recovery)
 
 > **CURRENT AS-BUILT SCHEMA REFERENCE**
 
 This document describes the schema produced by the current Alembic chain:
 
 ```text
-20260924_0001 -> 20261001_0002 -> 20261029_0003 -> 20261028_0005 -> 20261031_0006 -> 20261110_0007 -> 20261110_0008 -> 20261111_0009 -> 20261111_0010 -> 20261111_0011 -> 20261113_0012 -> 20261113_0013 -> 20261123_0014 (head)
+20260924_0001 -> 20261001_0002 -> 20261029_0003 -> 20261028_0005 -> 20261031_0006 -> 20261110_0007 -> 20261110_0008 -> 20261111_0009 -> 20261111_0010 -> 20261111_0011 -> 20261113_0012 -> 20261113_0013 -> 20261123_0014 -> 20261130_0015 (head)
 ```
 
 `20260924_0001_clean_first_install` creates the 25-table first-install schema.
@@ -77,6 +77,10 @@ preserving all credentials/parent bindings, and adds the monotonic consumer
 policy guard. `20261111_0010` adds recipient-specific invalidation identity
 and configured snapshot-recipient membership, preserving historical Kernel
 outbox revisions and retiring old running claims during the quiesced cutover.
+Revision `20261130_0015` extends the purchase-state CHECK for ANY-821 while
+preserving existing rows and immutable evidence. Downgrade refuses retained
+`resolved_external_terminal` rows and versioned ANY-821 review history.
+See [coordinated rollout and rollback](deployment.md#audited-purchase-resolution-any-821).
 Migrations are not applied automatically by the API.
 
 There is no Portal-owned product, plan, order, payment, refund, subscription,
@@ -235,14 +239,23 @@ characters; existing users receive no fabricated names.
 mapping revision, exact legal acceptance event, accepted commercial
 fingerprint, immutable accepted snapshot, and client idempotency key. Its
 closed states are `created`, `preparing`, `awaiting_external_result`, `linked`,
-`resolved_no_external_effect`, `failed_before_external_effect`, and
-`manual_review`. PostgreSQL triggers keep the accepted evidence/provenance
+`resolved_no_external_effect`, `resolved_external_terminal`,
+`failed_before_external_effect`, and `manual_review`. PostgreSQL triggers keep the accepted evidence/provenance
 fields immutable. ANY-765 writes `accepted-purchase:v2`, including the optional
 SIMULATED technical terms and selected-meaning confirmation digest, separately
 from full source/audit digests. Historical v2 full-digest acceptances and v1 stay
 readable without invented limits; exact replay uses saved evidence rather than current
 source configuration. The development fixture is disabled by default and
 rejected in production.
+
+ANY-821 stores the two original operation proofs and the result in a scoped
+purchase review audit. Two proven unsent originals yield
+`resolved_no_external_effect`. A supported pair with terminal-object proof
+yields `resolved_external_terminal`. The same transaction releases the exact
+hold, advances original fences, revokes the matching work and retires the
+owned primary before reducing access. Original provider bindings and accepted
+terms remain in history. The owned exact-ID status includes the released row.
+The held account list and current-by-product lookup follow the active hold.
 
 ANY-766 Step 3 writes `accepted-purchase:v3` for v3 links, containing required
 `purchased-technical-terms:v2` with `CONFIGURED_SOURCE` provenance. Terms pin the
@@ -293,10 +306,17 @@ pending. A completed typed no-send result may persist `proven_not_sent`; a later
 explicit advance claims the same immutable request/key/history with a fresh fence
 and reused work item. Its new send has an independent two-hour active recovery
 deadline on that work item; the original operation deadline stays immutable.
-UNKNOWN, empty GET and deadline expiry never authorize this
-transition or a replay. Customer retry semantics remain separate. ANY-715 runs
-GET-only background recovery and local deadlines through its embedded worker;
-background execution never acquires CREATE authority.
+UNKNOWN, an empty search or deadline expiry cannot establish `proven_not_sent`.
+Customer retry rules remain separate.
+
+Under [ANY-821 Part 2](decisions/0005-external-billing-boundary.md#any-821-part-2-subscription-recovery--2026-12-18),
+the recovery work item stores a subscription timeout or connection loss in
+`payload_document.interrupted_send` with the current send fence. Only the
+worker holding the current claim can repeat the same subscription CREATE after
+two fresh, complete empty searches and the required admission checks. The claim
+transaction consumes `interrupted_send` and sets a new fence before dispatch.
+The operation ID, request and active deadline stay unchanged. Recovery
+of an uncertain agreement and explicit buyer or operator recovery remain GET-only.
 
 `billing_purchase_scope_holds` has `(user_id, product_id)` as its primary key,
 a unique intent and a composite FK to its exact purchase scope. A linked unpaid
@@ -468,6 +488,16 @@ fence to distinguish possible-send history from completed no-send. Known cases
 without sufficient preserved proof refuse binding; no retrospective assertion
 or force override supplies it. Audit, permitted shared apply/bind and scheduling
 commit atomically; terminal holds remain. No Step 5 DDL is required.
+
+ANY-821 uses the same table for the purchase-scoped
+`any821-terminal-purchase:v1` audit and exact `any821-late-object:v1` cases.
+The terminal audit records normalized request identity, digest and principal,
+before/after evidence and the saved replay result. A late live point opens
+one review for the exact account, terminal purchase and financial object.
+An open case blocks affected CREATE, first binding and primary selection.
+`any821-late-object-closure:v1` records its terminal proof and closure.
+Retired IDs stay unavailable for reuse. A newer exact live point dispatched
+after the committed closure can open a new case while retaining prior history.
 
 ## Persisted vocabularies
 

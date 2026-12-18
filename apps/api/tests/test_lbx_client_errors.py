@@ -537,3 +537,45 @@ async def test_body_and_cleanup_keep_source_accounted_until_actual_close(complet
                     break
                 await asyncio.sleep(0)
         assert owner.active_count == 0 and close_count == 1
+
+
+@pytest.mark.parametrize(
+    "error,interruption",
+    [
+        (httpx.ReadTimeout, "timeout"),
+        (httpx.WriteError, "connection_lost"),
+        (httpx.NetworkError, None),
+        (httpx.RemoteProtocolError, None),
+        (httpx.ConnectTimeout, None),
+        (None, None),
+    ],
+)
+async def test_subscription_dispatch_is_single_shot_and_classifies_only_send_interruptions(
+    error: type[httpx.TransportError] | None, interruption: str | None
+) -> None:
+    from app.integrations.lbx.financial import NewSubscription
+    from app.integrations.lbx.errors import LbxCreateNotSent
+
+    attempts = 0
+
+    def respond(request: httpx.Request) -> httpx.Response:
+        nonlocal attempts
+        if request.url.path.endswith("/auth"):
+            return respond_with_fixture(request)
+        assert request.method == "POST" and request.url.path.endswith("/subscriptions")
+        attempts += 1
+        if error is not None:
+            raise error("simulated", request=request)
+        return httpx.Response(500)
+
+    command = NewSubscription(
+        agreement_id=456, tariff_id=701, period_id=901, tariff_service_id=1001, quantity=1, outer_id="original"
+    )
+    async with lbx_source(httpx.MockTransport(respond)) as (client, owner):
+        async with owner.operation() as budget:
+            await client.prepare_customer_create(budget=budget)
+            with pytest.raises(LbxError) as caught:
+                await client.create_subscription(command, budget=budget)
+    assert attempts == 1
+    assert isinstance(caught.value, LbxCreateNotSent) == (error == httpx.ConnectTimeout)
+    assert caught.value.interruption == interruption

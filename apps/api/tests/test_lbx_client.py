@@ -385,3 +385,26 @@ async def test_close_owns_transport_and_closed_client_refuses_new_work() -> None
     with pytest.raises(LbxClosed):
         await client.get_tariff(tariff_id=TARIFF, budget=budget)
     assert owner.closed
+
+
+async def test_subscription_search_with_and_without_original_key_omits_calendar() -> None:
+    bodies = []
+
+    def respond(request: httpx.Request) -> httpx.Response:
+        if request.url.path.endswith("/auth"):
+            return respond_with_fixture(request)
+        assert request.method == "GET" and request.url.path.endswith("/subscriptions")
+        bodies.append(json.loads(request.content))
+        return httpx.Response(200, json={"code": 200, "response": []})
+
+    async with lbx_source(httpx.MockTransport(respond)) as (client, owner):
+        async with owner.operation() as budget:
+            for key in ("original", None):
+                assert (
+                    await client.discover_subscriptions(user_id=345, agreement_id=456, outer_id=key, budget=budget)
+                    == ()
+                )
+    assert bodies == [
+        {"user_id": 345, "agreement_id": 456, "outer_id": "original"},
+        {"user_id": 345, "agreement_id": 456},
+    ]

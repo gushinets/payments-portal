@@ -21,6 +21,14 @@ export function purchaseNeedsStatus(purchase: Pick<PurchaseIntentResponse, "stat
   return purchase.state === "created" || purchase.state === "preparing" || purchase.state === "awaiting_external_result";
 }
 
+export function purchaseReleased(purchase: Pick<PurchaseIntentResponse, "state" | "scope_held">): boolean {
+  return !purchase.scope_held && (
+    purchase.state === "resolved_no_external_effect" ||
+    purchase.state === "resolved_external_terminal" ||
+    purchase.state === "failed_before_external_effect"
+  );
+}
+
 export function usePurchaseStatusPoll(
   purchase: Pick<PurchaseIntentResponse, "purchase_intent_id" | "state"> | undefined,
   uncertainProductId: string | undefined,

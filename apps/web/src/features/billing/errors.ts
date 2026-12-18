@@ -12,6 +12,17 @@ export function safeRequestId(error: unknown): string {
   return typeof id === "string" && /^[A-Za-z0-9._-]{1,128}$/.test(id) ? id : "";
 }
 
+export function commandOutcomeUncertain(error: unknown): boolean {
+  if (!(error instanceof ApiError)) return true;
+  const code = apiErrorCode(error);
+  // A gateway or generic server failure can arrive after the transaction committed.
+  return error.status >= 500 && (!code || code === "internal_server_error");
+}
+
+export function advanceOutcomeUncertain(error: unknown): boolean {
+  return commandOutcomeUncertain(error) || apiErrorCode(error) === "preflight_deadline_exceeded";
+}
+
 type BillingSessionRefusal = {
   httpStatus: 401 | 403;
   message: "errors.session" | "errors.verification";
