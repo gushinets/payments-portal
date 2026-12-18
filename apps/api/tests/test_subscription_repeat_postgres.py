@@ -63,14 +63,19 @@ def searches(transport: PurchaseTransport, start: int) -> list[dict[str, int | s
 async def interrupted(
     background_scenario: tuple[PurchaseTransport, SourceResources, Purchase],
     postgres_session_factory: sessionmaker[Session],
+    request: pytest.FixtureRequest,
 ) -> AsyncIterator[tuple[PurchaseTransport, SourceResources, Purchase]]:
     transport, _, purchase = background_scenario
+    created = request.param == "lost_reply"
 
     def respond(request: httpx.Request) -> httpx.Response:
-        response = transport.respond(request)
-        if request.method == "POST" and request.url.path.endswith(PATH) and transport.creates(PATH) == 1:
-            raise httpx.ReadTimeout("simulated lost reply")
-        return response
+        if request.method == "POST" and request.url.path.endswith(PATH) and not transport.creates(PATH):
+            if created:
+                transport.respond(request)
+                raise httpx.ReadError("simulated lost reply")
+            transport.requests.append(request)
+            raise httpx.ReadTimeout("simulated timeout before transmission")
+        return transport.respond(request)
 
     config = step1_settings()
     async with source_resources(
@@ -80,6 +85,7 @@ async def interrupted(
             sources, config, factory=postgres_session_factory, token=TOKEN, purchase_id=purchase.id
         )
         assert saved.operations[1].state == State.UNKNOWN and saved.held
+        assert transport.creates(PATH) == 1 and len(transport.subscriptions) == int(created)
         yield transport, sources, saved
 
 
@@ -108,6 +114,7 @@ async def test_receipt_survives_failed_response_cleanup(
         assert transport.creates(PATH) == 1
 
 
+@pytest.mark.parametrize("interrupted", ["timeout"], indirect=True)
 async def test_repeat_needs_a_new_pair_after_each_interruption(
     interrupted: tuple[PurchaseTransport, SourceResources, Purchase],
     postgres_session_factory: sessionmaker[Session],
@@ -117,7 +124,6 @@ async def test_repeat_needs_a_new_pair_after_each_interruption(
     factory, config = postgres_session_factory, step1_settings()
     operation = purchase.operations[1]
     before = original(factory, operation.id)
-    transport.subscriptions.clear()  # Simulate a timeout without an external effect.
     await recover_financial(sources, config, factory=factory, user_id=purchase.user_id, purchase_id=purchase.id)
     await advance_purchase(sources, config, factory=factory, token=TOKEN, purchase_id=purchase.id)
     assert transport.creates(PATH) == 1
@@ -125,11 +131,10 @@ async def test_repeat_needs_a_new_pair_after_each_interruption(
     respond = transport.respond
 
     def lose_second(request: httpx.Request) -> httpx.Response:
-        response = respond(request)
-        if request.method == "POST" and request.url.path.endswith(PATH) and transport.creates(PATH) == 2:
-            transport.subscriptions.clear()
+        if request.method == "POST" and request.url.path.endswith(PATH) and transport.creates(PATH) == 1:
+            transport.requests.append(request)
             raise httpx.ReadError("simulated connection loss")
-        return response
+        return respond(request)
 
     monkeypatch.setattr(transport, "respond", lose_second)
     for count in (2, 3):
@@ -150,6 +155,7 @@ async def test_repeat_needs_a_new_pair_after_each_interruption(
         assert row.active_recovery_deadline_at == operation.deadline == before[2] + timedelta(hours=2)
         assert row.lease_owner is None
         if count == 2:
+            assert not transport.subscriptions
             assert current.state == State.UNKNOWN and row.work_state == "pending"
             assert row.payload_document["interrupted_send"] == {
                 "fence": str(current.fence),
@@ -158,11 +164,23 @@ async def test_repeat_needs_a_new_pair_after_each_interruption(
             due(factory, recovery.RECOVERY, operation.id)
             operation = current
         else:
+            assert len(transport.subscriptions) == 1
             assert current.bound_id == "567" and row.work_state == "completed"
     assert transport.creates("/agreements") == 1
 
 
-@pytest.mark.parametrize("outcome", ["wide_only", "multiple", "incomplete", "closed", "superseded", "price"])
+@pytest.mark.parametrize(
+    ("outcome", "interrupted"),
+    [
+        ("wide_only", "lost_reply"),
+        ("multiple", "lost_reply"),
+        ("incomplete", "timeout"),
+        ("closed", "timeout"),
+        ("superseded", "timeout"),
+        ("price", "timeout"),
+    ],
+    indirect=["interrupted"],
+)
 async def test_worker_decisions_before_repeat(
     interrupted: tuple[PurchaseTransport, SourceResources, Purchase],
     postgres_session_factory: sessionmaker[Session],
@@ -175,15 +193,13 @@ async def test_worker_decisions_before_repeat(
     respond = transport.respond
     if outcome == "multiple":
         transport.subscriptions.append({**transport.subscriptions[0], "subscription_id": 568})
-    elif outcome != "wide_only":
-        transport.subscriptions.clear()
-    if outcome == "closed":
-        transport.agreements[0]["close_date"] = "2026-11-01"
     if outcome == "price":
         transport.change_price()
 
     def intercept(request: httpx.Request) -> httpx.Response:
         response = respond(request)
+        if outcome == "closed" and request.url.path.endswith("/agreements/456"):
+            return transport.response({**transport.agreements[0], "close_date": "2026-11-01"})
         if request.method == "GET" and request.url.path.endswith(PATH):
             body = json.loads(request.content)
             if "outer_id" in body and outcome in {"wide_only", "multiple"}:
@@ -219,6 +235,7 @@ async def test_worker_decisions_before_repeat(
 
 
 @pytest.mark.parametrize("ended", [False, True])
+@pytest.mark.parametrize("interrupted", ["lost_reply"], indirect=True)
 async def test_known_original_survives_failed_tariff_then_empty_search_after_restart(
     interrupted: tuple[PurchaseTransport, SourceResources, Purchase],
     postgres_session_factory: sessionmaker[Session],
@@ -252,6 +269,7 @@ async def test_known_original_survives_failed_tariff_then_empty_search_after_res
 
 
 @pytest.mark.parametrize("expiry", [False, True])
+@pytest.mark.parametrize("interrupted", ["timeout"], indirect=True)
 async def test_lease_reclaimed_or_deadline_reached_after_empty_pair(
     interrupted: tuple[PurchaseTransport, SourceResources, Purchase],
     postgres_session_factory: sessionmaker[Session],
@@ -260,7 +278,6 @@ async def test_lease_reclaimed_or_deadline_reached_after_empty_pair(
 ) -> None:
     transport, sources, purchase = interrupted
     factory, client = postgres_session_factory, sources.require_lbx()
-    transport.subscriptions.clear()
     operation = purchase.operations[1]
     now = operation.deadline - timedelta(seconds=10) if expiry else datetime.now(UTC)
     monkeypatch.setattr(billing_reconciliation, "database_now", lambda db: now)

@@ -2,9 +2,8 @@
 
 from __future__ import annotations
 
-import copy
 from dataclasses import replace
-from datetime import UTC, datetime, timedelta
+from datetime import UTC, date, datetime, timedelta
 from typing import Any
 
 import httpx
@@ -17,13 +16,15 @@ from starlette.concurrency import run_in_threadpool
 from app.composition.billing import bootstrap_account
 from app.composition.purchases import advance_purchase, recover_financial
 from app.composition import purchase_recovery
-from app.composition.sources import source_resources
+from app.composition.sources import SourceResources, source_resources
 from app.domains.billing.contracts import BillingRefused
+from app.domains.billing.financial_point import FinancialPointFact
 from app.domains.purchases import financial, service
+from app.domains.purchases.contracts import Purchase
 from app.infrastructure.preflight import PreflightBudget
 from app.infrastructure.queries.billing_customers import recovery_work
 from app.integrations.lbx.errors import LbxUnavailable
-from app.integrations.lbx.financial import Agreement, Subscription
+from app.integrations.lbx.financial import Agreement, NewAgreement, Subscription
 from app.models import (
     BillingStateObservation,
     ExternalCreateOperation,
@@ -32,7 +33,12 @@ from app.models import (
     ManualReviewCase,
 )
 from apps.api.tests.support.any709_step1 import step1_settings
-from apps.api.tests.test_billing_background_recovery_postgres import background_scenario as background_scenario
+from apps.api.tests.support.any709_step3 import PurchaseTransport
+from apps.api.tests.test_billing_background_recovery_postgres import (
+    background_scenario as background_scenario,
+    original,
+    synthetic_prepare,
+)
 from apps.api.tests.test_any709_step3_postgres import TOKEN, accept, setup_purchase
 
 pytestmark = [pytest.mark.postgres, pytest.mark.anyio]
@@ -45,66 +51,61 @@ def anyio_backend() -> str:
 
 @pytest.mark.parametrize("negative", ["ended", "closed_subscription", "closed_agreement"])
 async def test_original_terminal_recovery_binds_history_without_another_financial_post(
-    migrated_database: Engine,
+    background_scenario: tuple[PurchaseTransport, SourceResources, Purchase],
     postgres_session_factory: sessionmaker[Session],
     negative: str,
 ) -> None:
-    factory, configuration = postgres_session_factory, step1_settings()
-    transport = setup_purchase(factory)
-    path = "/agreements" if negative == "closed_agreement" else "/subscriptions"
-    transport.fail_create = path
-    transport.hide.add(path)
-    async with source_resources(
-        configuration,
-        kernel_transport=httpx.MockTransport(transport.kernel),
-        lbx_transport=httpx.MockTransport(transport.respond),
-    ) as sources:
-        purchase = await accept(sources, factory)
-        uncertain = await advance_purchase(
-            sources, configuration, factory=factory, token=TOKEN, purchase_id=purchase.id
-        )
-        operation = next(
-            op
-            for op in uncertain.operations
-            if op.kind == ("agreement" if negative == "closed_agreement" else "subscription")
-        )
-        assert operation.state == "unknown"
-        with factory() as db:
-            row = db.get(ExternalCreateOperation, operation.id)
-            history = (row.unknown_since, row.unknown_recovery_deadline_at, copy.deepcopy(row.recovery_hint_document))
-        transport.hide.clear()
+    transport, sources, purchase = background_scenario
+    factory, config = postgres_session_factory, step1_settings()
+    # Recovery starts with an existing terminal object and an uncertain local operation.
+    if negative == "closed_agreement":
+        agreement = purchase.operations[0]
+        request = NewAgreement(
+            user_id=345, organization_id=21, agreement_number=agreement.key, create_date=date(2026, 10, 27)
+        ).request_document()
+        operation = financial.claim_financial(factory, purchase, agreement, request, configuration=config, token=TOKEN)
+        transport.agreements.append({**request, "agreement_id": 456, "close_date": "2026-11-05"})
+    else:
+        purchase = synthetic_prepare(factory, transport, purchase, uncertain=True)
+        operation = purchase.operations[1]
         if negative == "ended":
             transport.subscriptions[0].update(state=3, current_blocking=3)
         else:
             transport.agreements[0]["close_date"] = "2026-11-05"
-        creates = (transport.creates("/agreements"), transport.creates("/subscriptions"))
-        recovered = await recover_financial(
-            sources, configuration, factory=factory, user_id=purchase.user_id, purchase_id=purchase.id
+    financial.financial_pending(factory, purchase, operation)
+    uncertain = service.read_purchase(factory, purchase.user_id, purchase.id)
+    assert next(op for op in uncertain.operations if op.id == operation.id).state == "unknown"
+    history = original(factory, operation.id)
+
+    recovered = await recover_financial(
+        sources, config, factory=factory, user_id=purchase.user_id, purchase_id=purchase.id
+    )
+    bound = next(op for op in recovered.operations if op.id == operation.id)
+    assert bound.state == "bound" and bound.bound_id is not None
+    assert bound.key == operation.key and bound.fence != operation.fence
+    assert recovered.held and recovered.accepted == purchase.accepted
+    if negative == "closed_agreement":
+        assert bound.agreement_closed and recovered.state == uncertain.state
+        # A fresh advance must stop on the saved closure before any new financial lookup.
+        start = len(transport.requests)
+        await advance_purchase(sources, config, factory=factory, token=TOKEN, purchase_id=purchase.id)
+        assert not any(
+            "/agreements" in req.url.path or "/subscriptions" in req.url.path for req in transport.requests[start:]
         )
-        bound = next(op for op in recovered.operations if op.id == operation.id)
-        assert bound.state == "bound" and bound.bound_id is not None
-        assert (bound.id, bound.key) == (operation.id, operation.key) and bound.fence != operation.fence
-        assert recovered.held and recovered.accepted == purchase.accepted
-        if negative == "closed_agreement":
-            assert bound.agreement_closed
-            assert recovered.state == uncertain.state
-            transport.agreements[0]["close_date"] = None
-            await advance_purchase(sources, configuration, factory=factory, token=TOKEN, purchase_id=purchase.id)
-            assert not transport.subscriptions
-        else:
-            with factory() as db:
-                sub = db.scalar(select(ExternalSubscription))
-                assert (sub.lifecycle_status, sub.financial_access_status) == ("ended", "blocked")
-                assert sub.projection_valid_until - sub.last_authoritative_read_at == timedelta(0)
-                evidence = db.get(BillingStateObservation, sub.latest_observation_id)
-                assert evidence.result_classification == "source_negative"
-            with pytest.raises(BillingRefused, match="purchase_not_prepared"):
-                await bootstrap_account(sources, configuration, factory=factory, token=TOKEN, purchase_id=purchase.id)
-        assert (transport.creates("/agreements"), transport.creates("/subscriptions")) == creates
+        assert not transport.subscriptions
+    else:
         with factory() as db:
-            row = db.get(ExternalCreateOperation, operation.id)
-            assert (row.unknown_since, row.unknown_recovery_deadline_at, row.recovery_hint_document) == history
-            assert db.scalar(select(func.count()).select_from(ManualReviewCase)) == 0
+            sub = db.scalar(select(ExternalSubscription))
+            assert (sub.lifecycle_status, sub.financial_access_status) == ("ended", "blocked")
+            assert sub.projection_valid_until - sub.last_authoritative_read_at == timedelta(0)
+            evidence = db.get(BillingStateObservation, sub.latest_observation_id)
+            assert evidence.result_classification == "source_negative"
+        with pytest.raises(BillingRefused, match="purchase_not_prepared"):
+            await bootstrap_account(sources, config, factory=factory, token=TOKEN, purchase_id=purchase.id)
+    assert transport.creates("/agreements") == transport.creates("/subscriptions") == 0
+    assert original(factory, operation.id) == history
+    with factory() as db:
+        assert db.scalar(select(func.count()).select_from(ManualReviewCase)) == 0
 
 
 @pytest.mark.parametrize("failure", ["tariff", "binding"])
@@ -184,31 +185,26 @@ async def test_original_point_survives_failure_after_get(
 
 
 async def test_recovery_retains_conflicting_exact_ids_without_rebinding(
-    background_scenario: tuple, postgres_session_factory: sessionmaker[Session], monkeypatch: pytest.MonkeyPatch
+    background_scenario: tuple[PurchaseTransport, SourceResources, Purchase],
+    postgres_session_factory: sessionmaker[Session],
 ) -> None:
     transport, sources, purchase = background_scenario
     factory, configuration = postgres_session_factory, step1_settings()
-    client = sources.require_lbx()
     transport.fail_create = "/subscriptions"
-    await advance_purchase(sources, configuration, factory=factory, token=TOKEN, purchase_id=purchase.id)
-
-    async def unavailable_tariff(*args: object, **kwargs: object) -> None:
-        raise LbxUnavailable()
-
-    with monkeypatch.context() as scoped:
-        scoped.setattr(client, "get_tariff", unavailable_tariff)
-        await recover_financial(
-            sources, configuration, factory=factory, user_id=purchase.user_id, purchase_id=purchase.id
-        )
-    transport.subscriptions[0]["subscription_id"] = 568
+    uncertain = await advance_purchase(sources, configuration, factory=factory, token=TOKEN, purchase_id=purchase.id)
+    # A retained point and the current candidate refer to two distinct objects.
+    customer = service.customer_for_purchase(factory, configuration, uncertain)
+    await purchase_recovery.retain_financial_point(
+        factory, uncertain, customer, "566", FinancialPointFact.SUBSCRIPTION_NON_ENDED
+    )
     recovered = await recover_financial(
         sources, configuration, factory=factory, user_id=purchase.user_id, purchase_id=purchase.id
     )
     operation = next(op for op in recovered.operations if op.kind == "subscription")
     assert operation.bound_id is None and operation.state == "manual_review" and recovered.held
     history = operation.point_history
-    assert history.latest.provider_object_id == "567"
-    assert history.conflict.provider_object_id == "568"
+    assert history.latest.provider_object_id == "566"
+    assert history.conflict.provider_object_id == "567"
     assert history.latest.point_read_at < history.conflict.point_read_at
     assert transport.creates("/agreements") == transport.creates("/subscriptions") == 1
 
@@ -358,7 +354,6 @@ async def test_operator_collects_original_point_evidence_once_and_keeps_zero_pos
     from app.domains.billing.operator_diagnostics import inspect_evidence
     from app.domains.purchases import financial
     from apps.api.tests.factories.billing_operator import resolution_request
-    from apps.api.tests.test_billing_background_recovery_postgres import synthetic_prepare
 
     transport, sources, purchase = background_scenario
     factory = postgres_session_factory
@@ -395,7 +390,6 @@ async def test_concurrent_first_bind_discards_candidate_and_uses_claimed_known_s
 ) -> None:
     from app.composition.reconciliation import reconcile_subscription
     from app.domains.purchases import financial
-    from apps.api.tests.test_billing_background_recovery_postgres import synthetic_prepare
 
     transport, sources, purchase = background_scenario
     factory = postgres_session_factory
@@ -449,7 +443,6 @@ async def test_automatic_recovery_requires_the_saved_original_command(
     background_scenario: tuple, postgres_session_factory: sessionmaker[Session], monkeypatch: pytest.MonkeyPatch
 ) -> None:
     from app.domains.purchases import financial
-    from apps.api.tests.test_billing_background_recovery_postgres import synthetic_prepare
 
     transport, sources, purchase = background_scenario
     factory = postgres_session_factory
@@ -479,8 +472,6 @@ async def test_automatic_recovery_requires_the_saved_original_command(
 async def test_negative_first_bind_and_observation_roll_back_together(
     background_scenario: tuple, postgres_session_factory: sessionmaker[Session], monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    from apps.api.tests.test_billing_background_recovery_postgres import synthetic_prepare
-
     transport, sources, purchase = background_scenario
     factory = postgres_session_factory
     purchase = synthetic_prepare(factory, transport, purchase, uncertain=True)
@@ -514,7 +505,6 @@ async def test_reviewed_bound_financial_operation_is_completed_recovery_without_
     from app.domains.purchases import financial, service
     from app.domains.billing import background_recovery, work
     from app.domains.billing.work_contracts import WorkLane
-    from apps.api.tests.test_billing_background_recovery_postgres import synthetic_prepare
 
     transport, sources, purchase = background_scenario
     factory = postgres_session_factory
