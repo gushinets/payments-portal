@@ -31,6 +31,7 @@ from app.domains.purchases.admission import lock_purchase_link
 from app.domains.purchases.contracts import (
     AcceptedPurchase,
     FinancialOperation,
+    InterruptedSend,
     MAX_PURCHASE_LEGAL_DOCUMENTS,
     LegalEvidence,
     Purchase,
@@ -186,6 +187,12 @@ def _operation(db: Session, operation: ExternalCreateOperation, *, may_send: boo
             }
             else "unknown",
         )
+    interrupted = None
+    if work is not None and "interrupted_send" in work.payload_document:
+        try:
+            interrupted = InterruptedSend.model_validate(work.payload_document["interrupted_send"])
+        except ValueError:
+            raise PurchaseRefused("purchase_history_unproven", 409) from None
     return FinancialOperation(
         operation.create_operation_id,
         operation.operation_kind,
@@ -203,6 +210,7 @@ def _operation(db: Session, operation: ExternalCreateOperation, *, may_send: boo
         and operation.bound_external_object_id is not None
         and queries.closed_original_agreement(db, operation.purchase_intent_id, operation.bound_external_object_id),
         point_history=read_point_history(work, operation.operation_kind),
+        interrupted_send=interrupted,
     )
 
 

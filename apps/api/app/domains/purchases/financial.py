@@ -1,4 +1,4 @@
-"""Financial claims retain identity; only fenced proven-not-sent attempts may resume."""
+"""Fenced financial claims, subscription recovery and original binding."""
 
 from __future__ import annotations
 
@@ -25,6 +25,7 @@ from app.domains.purchases.contracts import (
     FinancialOperation,
     FinancialRequestDocument,
     FinancialFailureFacts,
+    InterruptedSend,
     PreparedSubscriptionObservation,
     Purchase,
     PurchaseRefused,
@@ -33,6 +34,8 @@ from app.domains.purchases.financial_points import (
     FINANCIAL_HINT_SCHEMA,
     lock_original_customer,
     pending_financial_request,
+    proven_not_sent as proven_not_sent,
+    record_receipt as record_receipt,
 )
 from app.domains.billing.purchase_resolution_audit import require_available_object
 from app.domains.purchases.preparation import record_first_binding, record_preparation_incident
@@ -44,7 +47,7 @@ from app.infrastructure.queries.billing_customers import (
     open_customer_reviews,
 )
 from app.infrastructure.queries.billing_reconciliation import database_now
-from app.domains.billing.work_contracts import WorkClaim
+from app.domains.billing.work_contracts import SendInterruption, WorkClaim
 from app.domains.billing.operator_contracts import OriginalOperationProof, ReviewResolution
 from app.models import (
     BillingWorkItem,
@@ -61,6 +64,15 @@ RECOVERY_WINDOW = timedelta(hours=2)
 
 class _ConflictingReceipt(Exception):
     """A receipt committed during proof names a different object."""
+
+
+def _require_open_agreement(db: Session, row: PurchaseIntent, operations: list[ExternalCreateOperation]) -> None:
+    agreement = next(op for op in operations if op.operation_kind == Kind.AGREEMENT)
+    if agreement.operation_state != State.BOUND or agreement.bound_external_object_id is None:
+        raise PurchaseRefused("purchase_pending", 409)
+    if queries.closed_original_agreement(db, row.purchase_intent_id, agreement.bound_external_object_id):
+        raise PurchaseRefused("purchase_not_prepared", 409)
+    require_available_object(db, row.external_billing_account_id, Kind.AGREEMENT, agreement.bound_external_object_id)
 
 
 def claim_financial(
@@ -113,14 +125,7 @@ def claim_financial(
         ):
             raise PurchaseRefused("purchase_history_unproven", 409)
         if operation.operation_kind == Kind.SUBSCRIPTION:
-            agreement = next(op for op in operations if op.operation_kind == Kind.AGREEMENT)
-            if agreement.operation_state != State.BOUND or agreement.bound_external_object_id is None:
-                raise PurchaseRefused("purchase_pending", 409)
-            if queries.closed_original_agreement(db, purchase.id, agreement.bound_external_object_id):
-                raise PurchaseRefused("purchase_not_prepared", 409)
-            require_available_object(
-                db, row.external_billing_account_id, Kind.AGREEMENT, agreement.bound_external_object_id
-            )
+            _require_open_agreement(db, row, operations)
         now = as_utc(database_now(db))
         operation.send_fence = uuid4()
         operation.operation_state = State.POSSIBLE_SEND
@@ -167,60 +172,55 @@ def claim_financial(
         return result
 
 
-def proven_not_sent(factory: SessionFactory, purchase: Purchase, expected: FinancialOperation) -> None:
-    """Only a completed typed no-send result, never a GET or expiry, permits resume."""
+def claim_subscription_repeat(
+    factory: SessionFactory,
+    purchase: Purchase,
+    expected: FinancialOperation,
+    command: FinancialRequestDocument,
+    inventory: InventoryResult,
+    claim: WorkClaim,
+) -> FinancialOperation:
+    """Consume this send's interruption after the worker's fresh empty pair."""
+    from app.domains.billing.background_recovery import pause_expired_recovery
+    from app.domains.billing.work import verify_operation_claim
+    from app.domains.purchases.inventory import validate_inventory
+
     with factory() as db:
         row = _locked(db, purchase)
-        op = next(op for op in queries.operations(db, purchase.id, lock=True) if op.create_operation_id == expected.id)
-        work = recovery_work(db, op.create_operation_id)
+        inventory.require_clear(purchase)
+        validate_inventory(db, inventory)
+        operations = queries.operations(db, purchase.id, lock=True)
+        op = next(item for item in operations if item.create_operation_id == expected.id)
         if (
-            not expected.may_send
-            or expected.fence is None
+            row.state == IntentState.MANUAL_REVIEW
+            or not expected.repeat_candidate
             or op.send_fence != expected.fence
-            or op.operation_state not in {State.POSSIBLE_SEND, State.UNKNOWN}
-            or op.bound_external_object_id is not None
-            or op.unknown_since is None
-            or op.recovery_hint_schema_version != FINANCIAL_HINT_SCHEMA
-            or work is None
-            or work.payload_document.get("candidate_id") is not None
-            or read_point_history(work, op.operation_kind) is not None
-            or row.state == IntentState.MANUAL_REVIEW
-        ):
-            return
-        op.operation_state = State.PROVEN_NOT_SENT
-        op.send_fence = uuid4()
-        work.work_state = "done"
-        work.payload_document = {
-            **work.payload_document,
-            "last_failure": {"code": "lbx_create_not_sent", "reason": "network"},
-        }
-        row.state = IntentState.PREPARING
-        row.state_updated_at = utc_now()
-        db.commit()
-
-
-def record_receipt(factory: SessionFactory, purchase: Purchase, expected: FinancialOperation, provider_id: int) -> bool:
-    """Store the receipt candidate, or return False if that object is already bound."""
-    if type(provider_id) is not int or not 0 < provider_id < 10**20:
-        raise ValueError("invalid provider receipt")
-    candidate_id = str(provider_id)
-    with factory() as db:
-        _locked(db, purchase)
-        op = next(op for op in queries.operations(db, purchase.id, lock=True) if op.create_operation_id == expected.id)
-        if expected.may_send and op.operation_state == State.BOUND and op.bound_external_object_id == candidate_id:
-            return False
-        if (
-            op.send_fence != expected.fence
-            or not expected.may_send
-            or op.operation_state not in {State.POSSIBLE_SEND, State.UNKNOWN}
+            or pending_financial_request(op, purchase) != command
+            or queries.linked_subscription(db, purchase.id) is not None
+            or any(open_customer_reviews(db, item.create_operation_id) for item in operations)
         ):
             raise PurchaseRefused("purchase_pending", 409)
-        work = recovery_work(db, op.create_operation_id)
-        if work is None or work.payload_document.get("candidate_id") not in {None, candidate_id}:
-            raise PurchaseRefused("purchase_review_required", 409)
-        work.payload_document = {**work.payload_document, "candidate_id": candidate_id}
+        require_clear_late_scope(db, row)
+        _require_open_agreement(db, row, operations)
+        work = verify_operation_claim(db, claim, expected.id)
+        if work.enqueue_generation != claim.generation or work.coalescing_key != str(expected.id):
+            raise PurchaseRefused("billing_work_stale", 409)
+        current = _operation(db, op)
+        if not current.repeat_candidate or current.deadline != expected.deadline:
+            raise PurchaseRefused("purchase_pending", 409)
+        if pause_expired_recovery(db, op, row.external_billing_account_id):
+            db.commit()
+            raise PurchaseRefused("billing_work_stale", 409)
+        # Keep this running lease and the active deadline. A crash after
+        # commit leaves only possible-send evidence, never a reusable search.
+        payload = dict(work.payload_document)
+        del payload["interrupted_send"]
+        work.payload_document = payload
+        op.send_fence = uuid4()
+        op.operation_state = State.POSSIBLE_SEND
+        result = _operation(db, op, may_send=True)
         db.commit()
-        return True
+        return result
 
 
 def _review(db: Session, row: PurchaseIntent, operation: ExternalCreateOperation, reason: str) -> None:
@@ -256,6 +256,7 @@ def financial_pending(
     *,
     conflict: bool = False,
     failure_facts: FinancialFailureFacts | None = None,
+    interruption: SendInterruption | None = None,
     work_claim: WorkClaim | None = None,
 ) -> None:
     with factory() as db:
@@ -288,12 +289,23 @@ def financial_pending(
             work.payload_document = {**work.payload_document, "last_failure": failure_facts}
         elif failure_facts and failure_facts.get("code") == PREPARATION_INCIDENT:
             record_preparation_incident(db, op)
+        if (
+            work is not None
+            and interruption is not None
+            and expected.may_send
+            and op.operation_kind == Kind.SUBSCRIPTION
+            and op.operation_state == State.UNKNOWN
+        ):
+            evidence = InterruptedSend(fence=expected.fence, reason=interruption)
+            work.payload_document = {**work.payload_document, "interrupted_send": evidence.model_dump(mode="json")}
         from app.domains.billing.paid_access import reduce_paid_access
 
         reduce_paid_access(db, row.user_id)
         if work_claim is not None:
             from app.domains.billing.work import verify_operation_claim
 
+            # The final lease check reloads this row with populate_existing.
+            db.flush()
             verify_operation_claim(db, work_claim, expected.id)
         db.commit()
 

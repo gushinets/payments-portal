@@ -23,6 +23,7 @@ type ProviderObjectId = Annotated[str, StringConstraints(pattern=r"^[1-9][0-9]{0
 class FinancialPointFact(StrEnum):
     AGREEMENT_OPEN = "agreement_open"
     SUBSCRIPTION_NON_ENDED = "subscription_non_ended"
+    SUBSCRIPTION_ENDED = "subscription_ended"
 
     @property
     def kind(self) -> Kind:
@@ -72,6 +73,9 @@ class FinancialPointHistory(BaseModel):
         if point.kind != self.latest.kind:
             raise ValueError("point history belongs to another operation kind")
         if point.provider_object_id == self.latest.provider_object_id:
+            # Ended identifies the original, but never erases evidence of life.
+            if point.fact == FinancialPointFact.SUBSCRIPTION_ENDED:
+                return self
             if point.point_read_at > self.latest.point_read_at:
                 return self.model_copy(update={"latest": point})
         elif self.conflict is None or point.point_read_at > self.conflict.point_read_at:

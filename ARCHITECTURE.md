@@ -18,8 +18,8 @@ The current Portal combines public discovery, product detail, account/auth and
 an owned-purchase cabinet. ANY-709 implements direct product links, live current
 offers, accepted-purchase preparation and recovery, and one shared Widget for
 account viewing and verified payment. The Portal remains pre-production.
-ANY-715 supplies embedded lifecycle polling and GET-only
-recovery/inventory. ANY-765 adds local paid grants/allowances, semantic revisions,
+ANY-715 supplies embedded lifecycle polling, recovery and inventory.
+ANY-765 adds local paid grants/allowances, semantic revisions,
 an invalidation outbox, autonomous expiry and authenticated cabinet reads.
 ANY-766 Step 5 adds configured-source allowance derivation. Step 12 now serves
 authenticated consumer-filtered V3 snapshots and enforces independent policy/access
@@ -89,16 +89,18 @@ matching proof establishes finite source trust; incomplete attempts cannot
 renew it, and owned negative/conflict evidence reduces usability immediately.
 Preparation writes initial facts only; bound subscriptions use the claimed
 path. Original-operation recovery is shared by advance, worker and operator,
-including terminal originals, with one transactional binder and no financial
-replay. Initial binding can retain a negative but creates no positive trust.
+including terminal originals, with one transactional binder.
+Initial binding can retain a negative but creates no positive trust.
 ANY-765 selects primaries through complete relevant inventory and atomically
 commits paid state, semantic revision, causal audit and pending invalidation.
 The existing embedded worker owns atomic enrollment, bounded execution,
-provider-free expiry, GET-only uncertain-create recovery and bounded customer
+provider-free expiry, uncertain-create recovery and bounded customer
 inventory. Fixed two-hour deadlines pause automatic UNKNOWN recovery while
 retaining explicit GET-only exits. Permanent operation
-keys, original accepted proof and customer send leases remain authoritative;
-no background CREATE or cross-product adoption is permitted. The ANY-715 MVP
+keys, original accepted proof and customer send leases remain authoritative.
+Only the [ANY-821 worker exception](docs/architecture/decisions/0005-external-billing-boundary.md#any-821-part-2-subscription-recovery--2026-12-18)
+allows a fenced subscription repeat after a timeout or connection loss and two
+complete empty searches. Cross-product adoption remains prohibited. The ANY-715 MVP
 rebuild is polling-only: `/api/billing/lbx/webhook` has no route or enablement
 configuration. Existing inbox tables/history remain, but this build neither
 receives nor processes receipts. Shared scoped inventory uses permanent
@@ -187,7 +189,7 @@ post-I/O session checks precede each no-store JWT response. See the runbook and
 
 ANY-709 Step 3 adds authenticated review/confirm/current/status/advance APIs,
 `billing_purchase_scope_holds`, permanent agreement/subscription operations and
-GET-only recovery. Acceptance atomically rechecks the current link and required
+explicit GET-only recovery. Acceptance atomically rechecks the current link and required
 legal versions after source I/O. The shared customer ensure remains the sole
 customer CREATE path. Financial possible-send claims permanently retain their
 original request and first-send +2h history; neither empty discovery nor elapsed

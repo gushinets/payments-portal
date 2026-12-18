@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+from collections.abc import AsyncIterator
+from contextlib import asynccontextmanager
 from functools import partial
 from uuid import UUID
 
@@ -9,13 +11,14 @@ from starlette.concurrency import run_in_threadpool
 
 from app.composition.billing import ensure_customer
 from app.composition.catalog import catalog_preview
+from app.composition.purchase_discovery import find_financial as _find_financial, subscription_command
 from app.composition.purchase_offer import live_original, require_configured_seller
 from app.composition.purchase_terms import current_technical_terms
 from app.composition.purchase_recovery import (
     recover_financial as recover_financial,
-    find_financial as _find_financial,
     recover_one as _recover_one,
     retain_financial_point,
+    send_claimed,
 )
 from app.composition.sources import SourceResources
 from app.composition.reconciliation import reconcile_bound_purchase
@@ -49,8 +52,6 @@ from app.integrations.lbx._transport import customer_diagnostics
 from app.integrations.lbx.current_offer import current_billing_date
 from app.integrations.lbx.errors import (
     LbxAttemptsExhausted,
-    LbxCreateNotSent,
-    LbxError,
     LbxRateLimited,
     LbxScopeMismatch,
     LbxTimeout,
@@ -58,7 +59,6 @@ from app.integrations.lbx.errors import (
 )
 from app.integrations.lbx.financial import (
     NewAgreement,
-    NewSubscription,
 )
 from app.models import (
     ExternalCreateOperationKind as Kind,
@@ -118,6 +118,21 @@ def _connection(purchase: Purchase, configuration: Settings) -> None:
         raise PurchaseRefused("billing_connection_conflict", 409)
 
 
+@asynccontextmanager
+async def _subscription_preflight(
+    factory: SessionFactory, purchase: Purchase, operation: FinancialOperation
+) -> AsyncIterator[None]:
+    """Record a failed source check between agreement binding and the first subscription claim."""
+    try:
+        yield
+    except AppError:
+        if operation.kind == Kind.SUBSCRIPTION and operation.state == State.PENDING:
+            await run_in_threadpool(
+                financial.financial_pending, factory, purchase, operation, failure_facts={"code": PREPARATION_INCIDENT}
+            )
+        raise
+
+
 async def _prepare(
     sources: SourceResources,
     configuration: Settings,
@@ -161,8 +176,9 @@ async def _prepare(
                 or _operation(purchase, Kind.AGREEMENT).agreement_closed
             ):
                 break
-            if not await live_original(sources, configuration, purchase, factory, budget=budget):
-                break
+            async with _subscription_preflight(factory, purchase, operation):
+                if not await live_original(sources, configuration, purchase, factory, budget=budget):
+                    break
             # Check all local/source inventory evidence before entering the
             # original financial candidate lookup. Failed collection has no
             # complete result whose admission fences can be invalidated.
@@ -228,26 +244,19 @@ async def _prepare(
             if found is not None:
                 await run_in_threadpool(block_admission, factory, inventory, purchase)
                 raise PurchaseInventoryIncomplete()
-            # Authenticate before the permanent possible-send claim; the shared POST
-            # transport cannot reauthenticate/retry a financial command.
-            await client.prepare_customer_create(budget=budget)
-            if kind == Kind.AGREEMENT:
-                command = NewAgreement(
-                    user_id=int(customer.provider_id),
-                    organization_id=purchase.accepted.seller_id,
-                    agreement_number=operation.key,
-                    create_date=operation.agreement_create_date or current_billing_date(),
-                )
-            else:
-                command = NewSubscription(
-                    agreement_id=int(_operation(purchase, Kind.AGREEMENT).bound_id),
-                    tariff_id=purchase.accepted.selection.tariff_id,
-                    period_id=purchase.accepted.selection.period_id,
-                    tariff_service_id=purchase.accepted.selection.tariff_service_id,
-                    quantity=purchase.accepted.selection.quantity,
-                    outer_id=operation.key,
-                )
-            budget.check()
+            # Authenticate before the permanent claim. POST cannot reauthenticate.
+            async with _subscription_preflight(factory, purchase, operation):
+                await client.prepare_customer_create(budget=budget)
+                if kind == Kind.AGREEMENT:
+                    command = NewAgreement(
+                        user_id=int(customer.provider_id),
+                        organization_id=purchase.accepted.seller_id,
+                        agreement_number=operation.key,
+                        create_date=operation.agreement_create_date or current_billing_date(),
+                    )
+                else:
+                    command = subscription_command(purchase, operation)
+                budget.check()
             operation = await run_in_threadpool(
                 financial.claim_financial,
                 factory,
@@ -260,34 +269,8 @@ async def _prepare(
             )
             if not operation.may_send:
                 break
-            try:
-                if kind == Kind.AGREEMENT:
-                    provider_id = await client.create_agreement(command, budget=budget)
-                else:
-                    provider_id = await client.create_subscription(command, budget=budget)
-                receipt_recorded = await run_in_threadpool(
-                    financial.record_receipt, factory, purchase, operation, provider_id
-                )
-            except LbxCreateNotSent:
-                await run_in_threadpool(financial.proven_not_sent, factory, purchase, operation)
-                break  # Resume only on another explicit advance; never retry this attempt.
-            except AppError as error:
-                # HTTP 500, malformed replies and timeouts remain GET-only recovery.
-                facts = error.response_facts if isinstance(error, LbxError) else None
-                await run_in_threadpool(
-                    financial.financial_pending,
-                    factory,
-                    purchase,
-                    operation,
-                    failure_facts={
-                        "code": error.code,
-                        "http_status": facts.http_status if facts else None,
-                        "lbx_code": facts.lbx_code if facts else None,
-                        "reason": facts.reason if facts else "unknown",
-                    },
-                )
-                # The possible-send claim already enrolled GET-only recovery.
-                # Return the saved state so the worker can discover a late reply.
+            receipt_recorded = await send_claimed(client, factory, purchase, operation, command, budget)
+            if receipt_recorded is None:
                 break
             if not receipt_recorded:
                 continue  # Another binder already proved this operation; the next step reloads the purchase.

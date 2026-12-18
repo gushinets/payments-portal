@@ -1,10 +1,12 @@
-"""Retain a positively identified original independently of its first bind."""
+"""Persist original send outcomes and verified point facts independently of first binding."""
 
 from dataclasses import dataclass, replace
 from datetime import datetime
+from uuid import uuid4
 
 from sqlalchemy.orm import Session
 
+from app.core.time import utc_now
 from app.domains.billing.contracts import CustomerOpen
 from app.domains.billing.customers import lock_customer
 from app.domains.billing.financial_point import FinancialPoint, FinancialPointHistory, ProviderObjectId
@@ -33,6 +35,7 @@ from app.models import (
     ExternalCreateOperationKind as Kind,
     ExternalCreateOperationState as State,
     PurchaseIntent,
+    PurchaseIntentState as IntentState,
 )
 
 
@@ -238,3 +241,59 @@ def retain_locked_point(
     if retained != points:
         work.payload_document = {**work.payload_document, "point_facts": retained.model_dump(mode="json")}
     return retained
+
+
+def proven_not_sent(factory: SessionFactory, purchase: Purchase, expected: FinancialOperation) -> None:
+    """Only a completed typed no-send result, never a GET or expiry, permits resume."""
+    with factory() as db:
+        row = service._locked(db, purchase)
+        op = next(op for op in queries.operations(db, purchase.id, lock=True) if op.create_operation_id == expected.id)
+        work = recovery_work(db, op.create_operation_id)
+        if (
+            not expected.may_send
+            or expected.fence is None
+            or op.send_fence != expected.fence
+            or op.operation_state not in {State.POSSIBLE_SEND, State.UNKNOWN}
+            or op.bound_external_object_id is not None
+            or op.unknown_since is None
+            or op.recovery_hint_schema_version != FINANCIAL_HINT_SCHEMA
+            or work is None
+            or work.payload_document.get("candidate_id") is not None
+            or service.read_point_history(work, op.operation_kind) is not None
+            or row.state == IntentState.MANUAL_REVIEW
+        ):
+            return
+        op.operation_state = State.PROVEN_NOT_SENT
+        op.send_fence = uuid4()
+        work.work_state = "done"
+        work.payload_document = {
+            **work.payload_document,
+            "last_failure": {"code": "lbx_create_not_sent", "reason": "network"},
+        }
+        row.state = IntentState.PREPARING
+        row.state_updated_at = utc_now()
+        db.commit()
+
+
+def record_receipt(factory: SessionFactory, purchase: Purchase, expected: FinancialOperation, provider_id: int) -> bool:
+    """Store the receipt candidate, or return False if that object is already bound."""
+    if type(provider_id) is not int or not 0 < provider_id < 10**20:
+        raise ValueError("invalid provider receipt")
+    candidate_id = str(provider_id)
+    with factory() as db:
+        service._locked(db, purchase)
+        op = next(op for op in queries.operations(db, purchase.id, lock=True) if op.create_operation_id == expected.id)
+        if expected.may_send and op.operation_state == State.BOUND and op.bound_external_object_id == candidate_id:
+            return False
+        if (
+            op.send_fence != expected.fence
+            or not expected.may_send
+            or op.operation_state not in {State.POSSIBLE_SEND, State.UNKNOWN}
+        ):
+            raise PurchaseRefused("purchase_pending", 409)
+        work = recovery_work(db, op.create_operation_id)
+        if work is None or work.payload_document.get("candidate_id") not in {None, candidate_id}:
+            raise PurchaseRefused("purchase_review_required", 409)
+        work.payload_document = {**work.payload_document, "candidate_id": candidate_id}
+        db.commit()
+        return True

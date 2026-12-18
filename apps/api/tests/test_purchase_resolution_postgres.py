@@ -959,3 +959,47 @@ async def test_purchase_resolution_migration_preserves_history_and_guards_downgr
             command.downgrade(config, "20261123_0014")
         with factory() as db:
             assert db.scalar(text("SELECT version_num FROM alembic_version")) == "20261130_0015"
+
+
+@pytest.mark.parametrize("incident", ["offer", "authentication", "changed_terms"])
+async def test_resolution_after_interrupted_subscription_preparation(
+    background_scenario: tuple,
+    postgres_session_factory: sessionmaker[Session],
+    monkeypatch: pytest.MonkeyPatch,
+    incident: str,
+) -> None:
+    from app.composition.purchases import recover_financial
+    from app.domains.catalog.commercial_offer import SelectedOfferSourceFailed
+
+    transport, sources, purchase = background_scenario
+    factory, config = postgres_session_factory, step1_settings()
+    transport.fail_create = "/agreements"
+    await advance_purchase(sources, config, factory=factory, token=TOKEN, purchase_id=purchase.id)
+    recovered = await recover_financial(
+        sources, config, factory=factory, user_id=purchase.user_id, purchase_id=purchase.id
+    )
+    assert recovered.operations[0].bound_id == "456"
+    if incident == "changed_terms":
+        transport.change_price()
+        await advance_purchase(sources, config, factory=factory, token=TOKEN, purchase_id=purchase.id)
+    else:
+
+        async def unavailable(**kwargs: object) -> None:
+            raise LbxUnavailable()
+
+        method = "get_tariff" if incident == "offer" else "prepare_customer_create"
+        monkeypatch.setattr(sources.require_lbx(), method, unavailable)
+        with pytest.raises(SelectedOfferSourceFailed if incident == "offer" else LbxUnavailable):
+            await advance_purchase(sources, config, factory=factory, token=TOKEN, purchase_id=purchase.id)
+    saved = service.read_purchase(factory, purchase.user_id, purchase.id)
+    assert saved.accepted == purchase.accepted and saved.held and not transport.creates("/subscriptions")
+    incomplete = request_for(factory, saved, transport, agreement=False, sub=False)
+    with pytest.raises(PurchaseRefused, match="purchase_resolution_not_sent_unproven"):
+        purchase_resolution.resolve_purchase(factory, config, incomplete, PRINCIPAL)
+    assert service.read_purchase(factory, purchase.user_id, purchase.id).held
+    request = request_for(factory, saved, transport, agreement=True, sub=False)
+    assert (
+        purchase_resolution.resolve_purchase(factory, config, request, PRINCIPAL).state
+        == Intent.RESOLVED_EXTERNAL_TERMINAL
+    )
+    assert not service.read_purchase(factory, purchase.user_id, purchase.id).held

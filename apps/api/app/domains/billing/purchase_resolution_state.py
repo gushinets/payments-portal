@@ -10,7 +10,7 @@ from sqlalchemy.orm import Session
 from app.core.settings import AppEnv, Settings
 from app.domains.billing.customer_scope import connection_account
 from app.domains.billing.customers import lock_customer, lock_user
-from app.domains.billing.financial_point import FinancialPoint, financial_point_history
+from app.domains.billing.financial_point import FinancialPoint, FinancialPointFact, financial_point_history
 from app.domains.billing.operator_cases import case_digest, digest
 from app.domains.billing.purchase_resolution_contracts import (
     ResolutionOperation,
@@ -172,6 +172,7 @@ def latest_financial_work_point_at(
         for point in (history.latest, history.conflict):
             if (
                 point is not None
+                and point.fact != FinancialPointFact.SUBSCRIPTION_ENDED
                 and point.provider_object_id == provider_id
                 and (latest is None or latest < point.point_read_at)
             ):

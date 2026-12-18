@@ -439,13 +439,13 @@ reconciliation and the primary selection it queues leave the cabinet at
 Paid access and purchased allowances are written by standard reconciliation and
 primary selection from their own authoritative proof.
 
-`external_create_recovery` is GET-only. Zero candidates remain uncertain; exactly
+`external_create_recovery` starts with GETs. Zero candidates remain uncertain. Exactly
 one original point-proven candidate may bind; ambiguous/foreign candidates or
 an identity bound to another purchase require review or more proof. Recovery preserves the original
 operation, request/key/date, accepted history and hold. Known financial conflicts
 need audited resolution; a deadline-only escalation permits explicit user/CLI
 GET-only recovery after automatic discovery has paused.
-Advance, worker and operator use the same GET-only original-operation collector
+Advance, worker and operator use the same original-operation collector
 and transactional binder. When advance completes after an ambiguous financial
 reply, its response contains the saved state. If the preflight deadline
 expires, advance can return HTTP 503 `preflight_deadline_exceeded` after saving
@@ -474,14 +474,33 @@ Original termination is recoverable history, including a closed agreement.
 First binding atomically retains the binding and normalized negative, with zero
 positive trust. A retained closed agreement blocks a new subscription POST.
 Waiting subscriptions need no invented cycle dates to prove their creation;
-ended objects cannot open payment presentation. No background financial replay
-or uncertain-hold release is introduced.
+ended objects cannot open payment presentation. Recovery never releases the hold.
+
+Under [ANY-821 Part 2](../architecture/decisions/0005-external-billing-boundary.md#any-821-part-2-subscription-recovery--2026-12-18),
+only a subscription send with a recorded timeout or connection loss on its
+current fence can qualify for one worker repeat. Generic network labels,
+protocol and HTTP errors, cancellation and legacy uncertainty stay GET-only.
+Preserve a decoded receipt across HTTP cleanup. Verify that ID or an already
+proven ID even if a later listing omits it.
+
+1. Search the original `user_id` and `agreement_id` with the original `outer_id`,
+   then without it. Omit start dates. Verify a single distinct ID by point GET.
+   Preserve conflicting IDs or proven mismatches for review. On incomplete
+   reads, keep the hold and retry discovery on the existing schedule.
+2. With both searches complete and empty, verify the open dedicated agreement,
+   original seller and accepted billing terms, then collect ordinary inventory.
+   Under the business and work locks recheck admission, consent, hold, reviews,
+   prior send evidence, lease, generation and the active deadline.
+3. Consume the interruption and commit a new send fence before one identical
+   `POST /subscriptions`. Save the receipt and resume normal original proof.
+   A restart cannot reuse a search. Another interruption requires another pair.
+   A failed connection before dispatch of a repeat leaves the original uncertain.
 
 `external_create_deadline` uses the current fixed active financial recovery
 window. Legacy rows without an active deadline use original unknown_since + 2h.
 Only an explicit authenticated continuation after completed typed PROVEN_NOT_SENT
 may start a new two-hour active window for that same command. UNKNOWN, GETs,
-backoff and restart cannot extend the window or permit another financial CREATE.
+backoff and restart cannot extend the window or independently permit a CREATE.
 PENDING and completed PROVEN_NOT_SENT are excluded from overdue UNKNOWN
 escalation and authorize no background send.
 
@@ -495,7 +514,7 @@ successful SDK capture completes it. A crash after capture may repeat the event;
 the fixed failure-class fingerprint groups repeats into the same Sentry issue.
 
 Automatic recovery checks the fixed active window before source I/O and again
-inside the first-binding transaction. A GET finishing after the deadline cannot
+inside the repeat claim and first-binding transactions. A GET finishing after the deadline cannot
 bind even if the independent local deadline job has not run yet; recovery
 commits the pause and leaves escalation/notification to that job. A deadline
 pause between queue claim and source entry is acknowledged as stopped work,

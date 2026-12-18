@@ -12,7 +12,7 @@ from unittest.mock import patch
 from sqlalchemy import select
 from sqlalchemy.orm import Session, sessionmaker
 
-from app.composition.purchase_recovery import original_command
+from app.composition.purchase_discovery import original_command
 from app.core.time import utc_now
 from app.domains.billing import background_recovery, work
 from app.domains.billing.operator_contracts import OriginalOperationProof

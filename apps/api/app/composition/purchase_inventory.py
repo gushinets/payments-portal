@@ -7,6 +7,7 @@ from typing import Any
 
 from starlette.concurrency import run_in_threadpool
 
+from app.composition.purchase_discovery import read_inventory_original
 from app.composition.purchase_late_objects import (
     CanonicalPointObserver,
     InventorySubscriptionRead,
@@ -22,7 +23,6 @@ from app.composition.purchase_late_objects import (
 )
 from app.composition.reconciliation import (
     CanonicalProofReader,
-    read_subscription_proof,
     reconcile_subscription,
     retain_inventory_candidate_point,
 )
@@ -45,12 +45,11 @@ from app.domains.billing.reconciliation_contracts import (
     CommercialProof,
     IdentityProof,
     ReconciliationResult,
-    SubscriptionCandidateSubject,
     SubscriptionProof,
 )
 from app.domains.billing.work_contracts import WorkClaim
 from app.domains.catalog.publication import SessionFactory
-from app.domains.purchases import financial, service
+from app.domains.purchases import service
 from app.domains.purchases.contracts import Purchase, PurchaseInventoryIncomplete
 from app.domains.purchases.financial_points import FinancialPointBoundElsewhere
 from app.domains.purchases.inventory import same_purchase
@@ -294,48 +293,25 @@ async def collect_inventory(
             if candidate is not None and known is None and owner is not None:
                 operation = next(op for op in owner.operations if op.kind == Kind.SUBSCRIPTION)
                 if counts[candidate.agreement_id] == 1 and operation.bound_id is None:
-                    if (
-                        reuse is not None
-                        and owner.id == reuse.purchase.id
-                        and str(candidate.subscription_id) == reuse.provider_id
-                    ):
+                    if reuse is not None and owner.id == reuse.purchase.id and provider_id == reuse.provider_id:
                         proof = reuse.proof
                     elif operation.state in {State.POSSIBLE_SEND, State.UNKNOWN, State.MANUAL_REVIEW}:
-                        from app.composition.purchase_recovery import original_command
-
                         try:
-                            original_pending = await delegate(
-                                financial.original_request,
-                                factory,
+                            proof = await read_inventory_original(
+                                client,
+                                configuration,
                                 owner,
                                 operation,
-                                original_command(owner, operation, current),
-                            )
-                        except AppError:
-                            complete = False
-                            continue
-                        if not original_pending:
-                            complete = False
-                            continue
-                        if operation.candidate_id not in {None, str(candidate.subscription_id)}:
-                            conflicts.add(owner.id)
-                            complete = False
-                            continue
-                        agreement = next(op for op in owner.operations if op.kind == Kind.AGREEMENT)
-                        try:
-                            proof = await read_subscription_proof(
-                                client,
-                                SubscriptionCandidateSubject(
-                                    owner, current, agreement.bound_id, agreement.key, str(candidate.subscription_id)
-                                ),
-                                configuration,
+                                current,
+                                provider_id,
                                 factory=factory,
                                 budget=budget,
                                 delegate=delegate,
-                                retain_point=partial(
-                                    retain_inventory_candidate_point, factory, owner, current, work_claim, delegate
-                                ),
+                                work_claim=work_claim,
                             )
+                            if proof is None:
+                                complete = False
+                                continue
                         except (LbxScopeMismatch, FinancialPointBoundElsewhere):
                             conflicts.add(owner.id)
                             complete = False
@@ -349,18 +325,14 @@ async def collect_inventory(
                     else:
                         proof = None
                     if proof is not None:
-                        if (
-                            "customer_identity_conflict" in proof.reasons
-                            or "customer_original_key_mismatch" in proof.reasons
-                        ):
+                        key_mismatch = "customer_original_key_mismatch" in proof.reasons
+                        if "customer_identity_conflict" in proof.reasons or key_mismatch:
                             await delegate(
                                 record_customer_conflict,
                                 factory,
                                 current,
                                 work_claim,
-                                provider_id=current.provider_id
-                                if "customer_original_key_mismatch" in proof.reasons
-                                else None,
+                                provider_id=current.provider_id if key_mismatch else None,
                             )
                             # The customer writer invalidated every source fence.
                             # Never apply this snapshot as a purchase-only review.

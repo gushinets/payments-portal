@@ -534,7 +534,7 @@ separately through shared authoritative reconciliation and complete inventory.
 `inspect` is local/read-only. `recover` reads LBX with GET requests and writes
 fenced, point-proven bindings and review state in Portal. It preserves the
 purchase hold.
-Financial CREATEs and Widget credentials require their respective explicit
+First financial CREATEs and Widget credentials require their respective explicit
 foreground actions. If another caller binds the subscription during recovery,
 the losing attempt uses ordinary subscription reconciliation. That path records
 observations and can update the paid-access projection under the standard
@@ -542,10 +542,13 @@ source-proof and admission rules. Use request IDs and safe stored HTTP/LBX facts
 Do not publish raw responses or credentials.
 
 Possible-send commits immutable request/key, fence, first `unknown_since + 2h`
-and coalesced work before financial POST. A timeout, 500/error, malformed success,
-crash, lost commit acknowledgement, empty discovery or expiry never permits
-another financial CREATE. UNKNOWN is GET-only and keeps its hold. Overdue work
-enters review; point proof may resolve deadline escalation, not a known conflict.
+and coalesced work before financial POST. UNKNOWN keeps its hold. Only the
+[ANY-821 recovery worker](billing-background-operations.md#enrollment-cadence-and-recovery)
+can repeat a subscription POST after a fenced timeout or connection loss and
+two fresh, complete empty searches. Never issue a manual repeat. HTTP errors,
+malformed replies, crashes, missing receipts, empty lists or expiry alone give
+no send permission. Overdue work enters review. Point proof may resolve a
+deadline escalation. Known conflicts need operator review.
 Advance, worker and operator share `composition/purchase_recovery.py`: saved
 original command/key, possible-send history, original dedicated agreement and
 fresh ownership/applicable effective terms must be proved before first binding.
@@ -578,6 +581,10 @@ price. Linked unpaid purchases hold scope without TTL. Automatic release occurs
 only for changed accepted terms while **all** financial operations are provably
 unsent under send-claim locks. For a financially interrupted held purchase or a
 held linked purchase with two terminal originals, use the audited procedure below.
+After agreement binding, a recorded preparation interruption or a reviewed
+terms change before subscription dispatch can qualify. Prove irreversible
+agreement closure and that the subscription was never sent. A healthy
+preparing purchase or an unproven interruption stays held.
 
 Final payment admission rechecks session, ownership, operation fences and the
 canonical subscription under the same locks. An ENDED fact committed after
@@ -825,14 +832,14 @@ transitions. Reuse these owners when changing either path:
   per customer or financial intent/kind. Scope hold is `(user_id, product_id)`.
   Keep original-key cause evidence, narrow read recovery, strict final/send
   admission, all distinct review causes and immutable accepted history together.
-- `app.composition.billing.recover_customer` and
-  `app.composition.purchases.recover_financial` perform GET-only recovery;
-  customer escalation retains `escalate_overdue_customers`. Financial escalation
+- `app.composition.billing.recover_customer` and explicit calls to
+  `app.composition.purchases.recover_financial` perform GET-only recovery.
+  Customer escalation retains `escalate_overdue_customers`. Financial escalation
   uses durable `external_create_deadline` claim/apply through
   `domains/billing/background_recovery.py`; the unused financial scanner/query
   are removed. Reuse coalesced `external_create_recovery` work and active
-  deadlines, retaining source/recovery capacity separation. The embedded GET-only worker has isolated normal/urgent
-  capacity; see [background operations](billing-background-operations.md).
+  deadlines, retaining source/recovery capacity separation. The embedded worker
+  has isolated normal/urgent capacity. See [background operations](billing-background-operations.md).
 - `prepared-subscription:v1` observations are `preparation_only` /
   `not_paid_verified` or `source_negative`, with `paid_verified=false`; no
   positive trust is extended. They contain redacted original-proof evidence.

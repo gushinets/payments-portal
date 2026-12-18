@@ -39,6 +39,7 @@ from app.domains.identity.services.auth import as_utc
 from app.domains.purchases import service
 from app.domains.purchases.contracts import Purchase, PurchaseRefused
 from app.domains.purchases.contracts import PREPARATION_INCIDENT
+from app.domains.billing.financial_point import FinancialPointFact
 from app.domains.purchases.financial_points import frozen_financial_request
 from app.infrastructure.queries import purchases
 from app.infrastructure.queries.billing_customers import BillingRowLockBusy
@@ -144,6 +145,14 @@ def _require_incident(target: ResolutionState, request: PurchaseResolutionReques
         and (operation.unknown_since is not None or operation.last_failure_code == PREPARATION_INCIDENT)
         for operation in target.snapshot.operations
     )
+    agreement, subscription = target.operations
+    if (
+        agreement.operation_state == State.BOUND
+        and subscription.operation_state == State.MANUAL_REVIEW
+        and any(case.reason_code == "accepted_terms_changed_after_preparation" for case in target.reviews)
+        and _prior_not_sent(target, subscription) == State.PENDING
+    ):
+        incident = True
     if (
         not incident
         or intent not in {Intent.AWAITING_EXTERNAL_RESULT, Intent.MANUAL_REVIEW, Intent.PREPARING}
@@ -285,7 +294,12 @@ def _validate_proofs(
         ):
             raise PurchaseRefused("purchase_resolution_identity_conflict", 409)
         canonical = linked.latest_live_point if linked and proof.kind == Kind.SUBSCRIPTION else None
-        if any(point and point.point_read_at >= proof.confirmation.confirmed_at for point in (latest, canonical)):
+        if any(
+            point
+            and point.fact != FinancialPointFact.SUBSCRIPTION_ENDED
+            and point.point_read_at >= proof.confirmation.confirmed_at
+            for point in (latest, canonical)
+        ):
             raise PurchaseRefused("purchase_resolution_terminal_confirmation_stale", 409)
         try:
             _verify_terminal_terms(purchase, op, proof, evidence.agreement.provider_object_id)
