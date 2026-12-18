@@ -1,7 +1,7 @@
 # AnyToolAI Portal Architecture
 
 Status: authoritative current-state map
-Last updated: 2026-11-23
+Last updated: 2026-12-18
 
 ## System boundary
 
@@ -112,9 +112,15 @@ recovery/reconciliation and audited restore-original, bind-original and
 select-primary resolutions.
 Fresh proof, expected review/evidence/fences and OS principal are rechecked in the
 shared writer; facts/binding, review audit and scheduling commit atomically.
-`select-primary` requires a bound, freshly proven eligible source; operators
-cannot supply arbitrary objects, access flags or quota. No terminal hold
-release or arbitrary rebind is implemented.
+`select-primary` requires a bound, freshly proven eligible source. Operators
+cannot rebind arbitrary objects or set access flags or quota.
+
+After draining writers, operators can use the
+[ANY-821 maintenance procedure](docs/engineering/ANY-709-billing-runbook.md#resolve-a-held-purchase-or-close-a-late-object-case-any-821)
+in nonproduction. For an eligible purchase, `resolve-purchase` verifies both
+original operations, records the outcome and releases only that purchase's hold
+in one transaction. `close-late-case` closes a specific review with fresh
+terminal proof and keeps the original IDs retired.
 
 The canonical target is defined, in precedence order, by
 [ADR 0005](docs/architecture/decisions/0005-external-billing-boundary.md), the

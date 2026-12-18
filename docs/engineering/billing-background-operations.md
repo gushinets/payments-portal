@@ -705,10 +705,19 @@ or already-bound objects, unsupported policy, customer identity conflict,
 unrelated open cases, terminal revival and changed accepted requests. Diagnose
 billing_review_stale, billing_review_unrelated_cases, billing_review_proof_incomplete,
 billing_review_terminal, purchase_history_unproven and ordinary source/busy errors;
-do not bypass them. There is no release-terminal, force-release, arbitrary rebind,
-commercial reacceptance, manual paid or quota command. Terminal revival has no
-override; an inventory review requires fresh proof that competition was corrected. Existing Step 7 proven-unsent automatic
-release keeps its separate rule.
+do not bypass them. `recover`, `reconcile` and `resolve-review` cannot release
+a purchase hold or close a late-object case. An inventory review requires fresh
+proof that competition was corrected. Operators cannot force a release, revive
+a terminal object, rebind an arbitrary ID, accept new terms for the buyer or
+grant paid access or quota manually.
+
+For an eligible held purchase, use `resolve-purchase` with proof for both
+original operations. For a late-object case, use `close-late-case` with newer
+terminal proof for that object. Both commands require drained writers and
+refuse production. Follow the
+[ANY-821 maintenance procedure](ANY-709-billing-runbook.md#resolve-a-held-purchase-or-close-a-late-object-case-any-821).
+Automatic release after a terms change still requires proof that neither
+financial operation was sent.
 
 Source proof intervals are bracketed by short PostgreSQL clock reads before
 and after source I/O; their sessions close before HTTP. Reconciliation claims,

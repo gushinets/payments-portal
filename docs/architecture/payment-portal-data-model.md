@@ -1,7 +1,7 @@
 # Payment Portal Data Model and Backend Invariants
 
 Status: authoritative current-state schema reference
-Last updated: 2026-12-01 (ANY-821 audited purchase resolution)
+Last updated: 2026-12-18 (ANY-821 subscription recovery)
 
 > **CURRENT AS-BUILT SCHEMA REFERENCE**
 
@@ -306,10 +306,17 @@ pending. A completed typed no-send result may persist `proven_not_sent`; a later
 explicit advance claims the same immutable request/key/history with a fresh fence
 and reused work item. Its new send has an independent two-hour active recovery
 deadline on that work item; the original operation deadline stays immutable.
-UNKNOWN, empty GET and deadline expiry never authorize this
-transition or a replay. Customer retry semantics remain separate. ANY-715 runs
-GET-only background recovery and local deadlines through its embedded worker;
-background execution never acquires CREATE authority.
+UNKNOWN, an empty search or deadline expiry cannot establish `proven_not_sent`.
+Customer retry rules remain separate.
+
+Under [ANY-821 Part 2](decisions/0005-external-billing-boundary.md#any-821-part-2-subscription-recovery--2026-12-18),
+the recovery work item stores a subscription timeout or connection loss in
+`payload_document.interrupted_send` with the current send fence. Only the
+worker holding the current claim can repeat the same subscription CREATE after
+two fresh, complete empty searches and the required admission checks. The claim
+transaction consumes `interrupted_send` and sets a new fence before dispatch.
+The operation ID, request and active deadline stay unchanged. Recovery
+of an uncertain agreement and explicit buyer or operator recovery remain GET-only.
 
 `billing_purchase_scope_holds` has `(user_id, product_id)` as its primary key,
 a unique intent and a composite FK to its exact purchase scope. A linked unpaid
