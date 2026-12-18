@@ -1912,3 +1912,45 @@ def test_staging_cleanup_preserves_compose_result(isolated_runtime: repo.Runtime
     ):
         assert repo.development_compose_cli(["up", "-d", "web"]) == status
     assert f"APP_PUBLIC_BASE_URL={origin}" in repo.RUNTIME_ENV.read_text().splitlines()
+
+
+@pytest.mark.parametrize(
+    "options",
+    [
+        ("-T", "-e", "DATABASE_URL"),
+        ("--index", "1", "--env", "DATABASE_URL"),
+        ("-u", "operator", "--env=DATABASE_URL"),
+        ("-w", "/app", "-eDATABASE_URL"),
+    ],
+)
+def test_exec_forwards_requested_shell_variable(
+    isolated_runtime: repo.RuntimeConfig, monkeypatch: pytest.MonkeyPatch, options: tuple[str, ...]
+) -> None:
+    repo.write_runtime(isolated_runtime)
+    original = repo.RUNTIME_ENV.read_bytes()
+    synthetic = "postgresql+psycopg://localhost/synthetic_management"
+    monkeypatch.setenv("DATABASE_URL", synthetic)
+    monkeypatch.setenv("POSTGRES_PASSWORD", "synthetic-unused")
+    arguments = ("--ansi", "never", "exec", *options, "api", "true")
+    command, child = invoke_compose(isolated_runtime, *arguments)
+    assert command[-len(arguments) :] == list(arguments)
+    assert child["DATABASE_URL"] == synthetic
+    assert not child.get("POSTGRES_PASSWORD")
+    assert repo.RUNTIME_ENV.read_bytes() == original
+
+
+def test_exec_keeps_payload_and_assignments_opaque(
+    isolated_runtime: repo.RuntimeConfig, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    repo.write_runtime(isolated_runtime)
+    monkeypatch.setenv("DATABASE_URL", "postgresql+psycopg://localhost/synthetic_unused")
+    monkeypatch.setenv("POSTGRES_PASSWORD", "synthetic-requested")
+    args = ("exec", "-e", "POSTGRES_PASSWORD", "-e", "DATABASE_URL=synthetic", "api", "echo", "-e", "DATABASE_URL")
+    command, child = invoke_compose(isolated_runtime, *args)
+    assert command[-len(args) :] == list(args)
+    assert child["POSTGRES_PASSWORD"] == "synthetic-requested"
+    assert not child.get("DATABASE_URL")
+    for action in ("ps", "down"):
+        _, inspected = invoke_compose(isolated_runtime, action)
+        assert not inspected.get("POSTGRES_PASSWORD")
+        assert not inspected.get("DATABASE_URL")
