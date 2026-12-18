@@ -1220,13 +1220,17 @@ _RUN_VALUE_OPTIONS = frozenset({
 # Both subcommands use -t for TTY, unlike the timeout option on down.
 # -p selects the project on exec and a published port on run. Both take a value.
 _EXEC_SHORT_VALUES = frozenset({"-e", "-f", "-p", "-u", "-w"})
-_RUN_SHORT_VALUES = _EXEC_SHORT_VALUES | {"-l", "-v"}
+_SHORT_VALUES_BY_COMMAND = {
+    "run": _EXEC_SHORT_VALUES | {"-l", "-v"},
+    "up": frozenset({"-f", "-p", "-t"}),
+    "down": frozenset({"-f", "-p", "-t"}),
+}
 
 
 def _compose_short_options(
     item: str, options: Iterator[str], value_flags: frozenset[str],
 ) -> Iterator[tuple[str, str | None]]:
-    """Read one exec/run flag group without rewriting the command passed to Compose."""
+    """Read one short flag group without rewriting the command passed to Compose."""
     group = item[1:]
     while group:
         flag, group = "-" + group[0], group[1:]
@@ -1288,9 +1292,13 @@ def _compose_web_action(arguments: tuple[str, ...]) -> _ComposeWebAction:
             else:
                 services.extend(options)
             break
-        if command == "run" and item.startswith("-") and not item.startswith("--"):
-            for short, argument in _compose_short_options(item, options, _RUN_SHORT_VALUES):
-                if short in {"-d", "-h"}:
+        if command in _SHORT_VALUES_BY_COMMAND and item.startswith("-") and not item.startswith("--"):
+            for short, argument in _compose_short_options(item, options, _SHORT_VALUES_BY_COMMAND[command]):
+                if short == "-p" and command != "run":
+                    if not argument:
+                        raise HarnessError("Missing Compose project name")
+                    project = argument
+                elif short in {"-d", "-h"}:
                     option = "--detach" if short == "-d" else "--help"
                     flags[option] = argument is None or _compose_boolean(option, argument)
             continue

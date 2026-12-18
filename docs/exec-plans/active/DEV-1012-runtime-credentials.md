@@ -235,6 +235,13 @@ before an environment option or service. A command argument named caddy
 after the api service must remain opaque. The existing `down -t 3` case
 continues to exercise the separate timeout interpretation.
 
+## Grouped up and down timeouts
+
+The two grouped timeout cases failed on `de86dd18`. Compare `up -dt 5`
+and `down -vt 5` with separate flags and attached numeric arguments.
+Check project-wide updates and preserve the saved origin for scoped API
+teardown. TTY handling for exec and run remains independent.
+
 ## Follow-up after merge
 
 Confirm CodeQL alert #7 against the updated default branch. Review any
