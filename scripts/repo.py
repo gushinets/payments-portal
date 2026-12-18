@@ -60,8 +60,8 @@ LEGAL_DOCS_ROOT = ROOT / "docs" / "legal" / "ru"
 LOCAL_INSTANCE_TENANT_ID = "anytoolai"
 LOCAL_INSTANCE_REGION = "ru"
 LINEAR_ISSUE_KEY = r"(?:DEV|ANY)-[1-9][0-9]*"
-PR_INLINE_PATTERN = re.compile(r"<!--|(?<!`)(`+)(?!`)[^`]+\1(?!`)")
-FENCE_PATTERN = re.compile(r" {0,3}(`{3,}|~{3,})(.*)")
+PR_INLINE_PATTERN = re.compile(r"<!--|`+")
+FENCE_PATTERN = re.compile(r" {0,3}(`{3,}|~{3,})")
 
 REMOVED_LEGACY_PERSISTED_ENUM_NAMES = frozenset(
     {
@@ -3748,6 +3748,21 @@ def cmd_harness_smoke(_: argparse.Namespace) -> None:
     print("Harness smoke check passed.")
 
 
+def _next_pr_marker(line: str, start: int) -> tuple[int, int, bool]:
+    """Return the next comment opener or code span, or the end of the line."""
+    for marker in PR_INLINE_PATTERN.finditer(line, start):
+        if marker[0] == "<!--":
+            return marker.start(), marker.end(), True
+        # Compare whole backtick runs once. A partial closing run leaves the text visible.
+        close = line.find("`", marker.end())
+        if close == -1:
+            continue
+        end = close + len(marker[0])
+        if line.startswith(marker[0], close) and not line.startswith("`", end):
+            return marker.start(), end, False
+    return len(line), len(line), False
+
+
 def _visible_pr_text(line: str, in_comment: bool) -> tuple[str, bool]:
     """Skip HTML comments and single-line code spans without joining adjacent URLs."""
     visible: list[str] = []
@@ -3760,13 +3775,9 @@ def _visible_pr_text(line: str, in_comment: bool) -> tuple[str, bool]:
             start = end + 3
             in_comment = False
         else:
-            marker = PR_INLINE_PATTERN.search(line, start)
-            if not marker:
-                visible.append(line[start:])
-                break
-            visible.append(line[start : marker.start()])
-            start = marker.end()
-            in_comment = marker[0] == "<!--"
+            before, end, in_comment = _next_pr_marker(line, start)
+            visible.append(line[start:before])
+            start = end
     return " ".join(visible), in_comment
 
 
@@ -3778,12 +3789,13 @@ def _visible_pr_markdown(markdown: str) -> str:
     in_paragraph = False
     for raw in markdown.splitlines(keepends=True):
         line = raw.rstrip("\r\n")
-        marker = FENCE_PATTERN.fullmatch(line)
+        marker = FENCE_PATTERN.match(line)
+        rest = line[marker.end() :] if marker else ""
         visible = ""
         if fence:
-            if marker and marker[1].startswith(fence) and not marker[2].strip():
+            if marker and marker[1].startswith(fence) and not rest.strip():
                 fence = ""
-        elif not in_comment and marker and (marker[1][0] != "`" or "`" not in marker[2]):
+        elif not in_comment and marker and (marker[1][0] != "`" or "`" not in rest):
             fence = marker[1]
         # An indented code block cannot interrupt a paragraph.
         elif in_comment or in_paragraph or not re.match(r" {4}| {0,3}\t", line):
@@ -3804,7 +3816,7 @@ def validate_pr_metadata(title: str, body: str) -> None:
         )
 
     sections = re.findall(
-        r"^ {0,3}## Linear issue[ \t]*(?:\n|\Z)(.*?)(?=^ {0,3}#{1,2}(?:[ \t]|$)|\Z)",
+        r"^ {0,3}## Linear issue[ \t]*(?:\n|\Z)(.*?)(?=(?:^ {0,3}#{1,2}(?:[ \t]|$))|\Z)",
         _visible_pr_markdown(body),
         re.MULTILINE | re.DOTALL,
     )

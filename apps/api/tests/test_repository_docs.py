@@ -139,6 +139,16 @@ def test_pr_metadata_indented_continuation_is_still_visible() -> None:
         repo.validate_pr_metadata("DEV-1043 - Check", body)
 
 
+@pytest.mark.parametrize("width", [1, 2, 8000])
+def test_pr_metadata_only_matching_backtick_runs_hide_links(width: int) -> None:
+    ticks = "`" * width
+    url = "https://linear.app/paveldik/issue/DEV-1043"
+    hidden = f"Example {ticks}https://linear.app/paveldik/issue/ANY-338{ticks}"
+    visible = f"Ticket {ticks} {url} {ticks}`"
+    body = f"## Linear issue\n\n{hidden}\n{visible}\n  ## Follow-up\n{url}"
+    repo.validate_pr_metadata("DEV-1043 - Check", body)
+
+
 def test_pr_metadata_ignores_inline_code() -> None:
     example = "``[Example](https://linear.app/paveldik/issue/DEV-1043/check)``"
     body = "Mention `<!--` in code.\n\n## Linear issue\n\n" + example
