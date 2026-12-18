@@ -42,7 +42,9 @@ Last verified: 2026-11-13
     do not routinely run complete partitions again immediately before `check`.
     Use `--coverage` when coverage is required so API-fast and components run
     once each. Record any skipped or blocked check and its reason.
-13. Open the PR as `ANY-<number> - <summary>` and include the Linear URL.
+13. Use `DEV-<number> - <summary>` or `ANY-<number> - <summary>` as the PR title.
+    Include exactly one full Linear URL with the same prefix and number in the
+    single visible `## Linear issue` section of the [PR template](../../.github/pull_request_template.md).
 14. Leave merge approval to a human.
 
 For each applicable journey, runtime signal and check, record passed, failed,

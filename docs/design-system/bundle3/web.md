@@ -1,13 +1,16 @@
 # Bundle 3 — Public Portal and Application Layouts
 
-Use [SKILL.md](SKILL.md) for visual/component/accessibility rules and
-[tokens.json](tokens.json) for canonical values. The approved ANY-539 RU Portal
-mockup, supplied as the local visual reference during implementation, defines the
-visual target for HOME, TOOLS, PRODUCT and LK RU. Its example business facts and
-runtime controls are not implementation authority. Preserve the current page
-composition, routes, auth and per-product state semantics when applying style.
+For DEV-1041 delivery tickets use the
+[planned screen behavior](../../PRODUCT.md#planned-portal-redesign) and
+[new layout references](../../DESIGN.md#planned-visual-direction).
+They supersede the ANY-539 composition, grouping, measurements and visual
+treatments below on affected screens. Keep the responsive and accessibility
+rules, working links, authentication and state semantics in both scopes.
+Use [SKILL.md](SKILL.md) and [tokens.json](tokens.json) for Bundle 3.
 
-## Shared language
+## Current ANY-539 layouts
+
+### Shared language
 
 Both public and authenticated layouts use a deep navy page background, opaque
 dark-blue surfaces, thin blue borders, amber primary actions, compact radii and
@@ -20,7 +23,7 @@ stylesheet, introduce its short variable names as another palette, or add a
 page-local theme. Existing aliases remain compatible; the historical
 `--acc-grad` and `--headline-grad` slots now resolve to flat amber fills.
 
-## Public shell and navigation
+### Public shell and navigation
 
 - Center ordinary public content within the 1080px `maxWidth` token. Narrower
   reading, hero and product-detail widths may fit their content; do not force
@@ -40,7 +43,7 @@ page-local theme. Existing aliases remain compatible; the historical
 - Keep mobile navigation and account actions reachable; collapsing a navigation
   group must preserve an accessible way to reach its destinations.
 
-## Home and catalog
+### Home and catalog
 
 - The home hero is centered on the page background, with a clear display
   heading, supporting copy and compact grouped actions. A giant glass hero tile
@@ -51,18 +54,17 @@ page-local theme. Existing aliases remain compatible; the historical
 - Product cards are flat `surfaceCard` surfaces with thin `border` outlines,
   14px `card` corners and approximately 24px padding. Supporting cards/panels
   may use 12–16px corners and 18–24px padding according to density.
-- Product grids may use up to three columns where the content fits. Preserve
-  the current product set and grouping; the mockup does not authorize additional
-  products, badges or runtime availability claims.
+- The current catalog uses up to three columns where the content fits.
+  Product availability and badges require authoritative data.
 - Hover uses a restrained surface/border change. Small motion is optional and
   must respect reduced motion. Do not require glass blur, glow or hover lift.
 - Card links and secondary actions remain distinct semantic controls; do not
   copy clickable divs or nested interaction patterns from the mockup.
 
-## Product detail
+### Product detail
 
-- Preserve the existing two-column hero/detail composition where it fits:
-  explanatory content and actions beside a preview on desktop, stacked on mobile.
+- The existing two-column hero places explanatory content and actions beside
+  a preview on desktop and stacks them on mobile.
 - Preview surfaces use opaque dark-blue levels, thin borders and 12–16px corners.
   Supporting feature cards are compact flat panels with restrained spacing.
 - Product headings use 26–32px/700–800; supporting text uses the shared body
@@ -70,7 +72,7 @@ page-local theme. Existing aliases remain compatible; the historical
 - Retain current truthful content, previews and safe destinations. Styling a
   demo control never authorizes an installation, purchase or product runtime.
 
-## Authenticated application and cabinet
+### Authenticated application and cabinet
 
 - Use the 220px `dashboardRailWidth` token for a narrow supporting rail beside
   a wide `minmax(0, 1fr)` workspace. The workspace is flat and may use available
@@ -109,6 +111,5 @@ page-local theme. Existing aliases remain compatible; the historical
 - Font loading belongs to the application integration step and must use the
   repository-approved mechanism. Do not copy or add remote CSS font imports.
 
-Step 10 established this authority and generated tokens; Step 11 applied the
-rules and originally loaded Plus Jakarta Sans. The subsequent ANY-636 correction
-loads Manrope through `next/font/google` for both Cyrillic and Latin text.
+Verify both Cyrillic and Latin rendering across all seven locales. The current
+ANY-636 implementation loads Manrope through `next/font/google`.

@@ -76,7 +76,8 @@ own canonical source and generation path.
   provider, currency, or timezone from it.
 - Use `@/i18n/navigation` for ordinary links, redirects, and route
   construction. Do not hardcode `/ru` ordinary routes. Generated canonical RU
-  legal paths remain the intentional RU-only exception.
+  legal paths remain RU-only. The [planned Blog link](../../docs/PRODUCT.md#planned-portal-redesign)
+  points to another app at `/ru/blog` in every locale.
 - Canonical and alternate metadata uses the required `APP_PUBLIC_BASE_URL`
   server/build origin and is owned by the application.
 - Do not offer locale switching on generated legal pages or reset-password
@@ -127,14 +128,12 @@ own canonical source and generation path.
   localized app, feature, and shared UI presentation. New ordinary copy belongs
   in the locale catalogs; intentional source-owned exceptions must be exact,
   reviewable path/surface/value entries.
-- Use the current [Bundle 3 tokens and rules](../../docs/design-system/bundle3/README.md)
-  as the single design-system authority. The approved ANY-539 RU Portal mockup
-  supplied as the local visual reference during implementation defines the
-  target visual language for affected surfaces: deep navy, opaque dark-blue
-  panels, thin blue borders, amber actions, compact radii/spacing and Manrope
-  (the ANY-636 basic Cyrillic coverage correction). Legacy glass/bento, indigo
-  gradient and radial-glow patterns are no longer
-  mandatory. Do not create replacement tokens or copy demo business facts.
+- For DEV-1041 and its delivery tickets, start with the
+  [planned behavior](../../docs/PRODUCT.md#planned-portal-redesign) and
+  [mockups and UI Kit](../../docs/DESIGN.md#planned-visual-direction).
+  ANY-539, amber actions and Manrope describe the existing UI. Evolve
+  [Bundle 3](../../docs/design-system/bundle3/README.md) in place. Keep a
+  single token source and use real product, offer and account data.
 - Refresh token CSS through `npm run generate`; never hand-edit generated output.
   Apply fonts through the repository-approved loading mechanism, without adding
   the mockup's remote CSS `@import`. Preserve contrast, visible focus, keyboard
