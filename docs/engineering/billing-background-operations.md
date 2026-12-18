@@ -711,6 +711,7 @@ proof that competition was corrected. Operators cannot force a release, revive
 a terminal object, rebind an arbitrary ID, accept new terms for the buyer or
 grant paid access or quota manually.
 
+There is no `release-terminal` command.
 For an eligible held purchase, use `resolve-purchase` with proof for both
 original operations. For a late-object case, use `close-late-case` with newer
 terminal proof for that object. Both commands require drained writers and
