@@ -19,6 +19,8 @@ from app.composition.billing_background import (
     apply_deadline,
     check_widget_activation,
 )
+from app.composition.one_time_purchase import provision_one_time_purchase
+from app.composition.sources import SourceResources, TechnicalSource
 from app.domains.billing import background_recovery
 from app.domains.billing import access_invalidation
 from app.domains.billing import allowance_exhaustion
@@ -39,6 +41,7 @@ from app.infrastructure.preflight import (
 from app.integrations.kernel.client import PlatformKernelClient, KernelInvalidationFailed
 from app.infrastructure.sentry import Operation, report_exception
 from app.integrations.lbx.client import LbxServerClient
+from app.integrations.lbx.errors import LbxError
 from app.models import BillingWorkKind
 
 T = TypeVar("T")
@@ -52,6 +55,8 @@ class BillingWorker:
         factory: SessionFactory,
         client: LbxServerClient | None,
         *,
+        kernel: PlatformKernelClient | None = None,
+        technical_sources: tuple[TechnicalSource, ...] = (),
         delivery_clients: Mapping[str, PlatformKernelClient] | None = None,
     ) -> None:
         self.configuration = configuration
@@ -77,6 +82,10 @@ class BillingWorker:
                 *delivery_slots,
             )
         }
+        normal = self.admissions[WorkLane.NORMAL]
+        self.purchase_sources = SourceResources(
+            normal, kernel, client, billing=normal, technical_sources=technical_sources
+        )
         # Independent bounded DB delegation; no request-scoped Session crosses
         # threads, and local deadlines cannot queue behind source DB work.
         self.db_limiters = {
@@ -264,6 +273,18 @@ class BillingWorker:
                             budget=budget,
                             delegate=partial(self.db, lane),
                         )
+                    elif claim.kind == BillingWorkKind.ONE_TIME_PURCHASE:
+                        try:
+                            attempt_outcome = await provision_one_time_purchase(
+                                self.purchase_sources,
+                                self.configuration,
+                                factory=self.factory,
+                                claim=claim,
+                                budget=budget,
+                                delegate=partial(self.db, lane),
+                            )
+                        except LbxError as error:
+                            raise BillingRefused(error.code, 503) from None
                     elif claim.kind == BillingWorkKind.WIDGET_ACTIVATION_CHECK:
                         attempt_outcome = await check_widget_activation(
                             self.client,

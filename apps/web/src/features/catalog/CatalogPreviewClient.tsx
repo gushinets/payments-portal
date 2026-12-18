@@ -54,6 +54,17 @@ function OfferPreview({ product }: { product: CatalogProductResponse }) {
       <p className="badge badge-demo">{t("unverified")}</p>
       <p className="card-copy">{t("previewNote")}</p>
       <dl className="approved-offer-terms">
+        {offer.one_time ? <>
+          <div>
+            <dt>{t("oneTimePrice")}</dt>
+            <dd>{formatCatalogMoney(offer.one_time.amount, offer.money.currency, intlLocale)}</dd>
+          </div>
+          <div>
+            <dt>{t("quantity")}</dt>
+            <dd>{offer.one_time.quantity.toLocaleString(intlLocale)} {offer.one_time.unit}</dd>
+          </div>
+          <div><dt>{t("terms")}</dt><dd>{t("oneTimeTerms")}</dd></div>
+        </> : <>
         <div>
           <dt>{t("recurring")}</dt>
           <dd>{formatCatalogMoney(offer.money.recurring_amount, offer.money.currency, intlLocale)}</dd>
@@ -78,6 +89,7 @@ function OfferPreview({ product }: { product: CatalogProductResponse }) {
           <dt>{t("terms")}</dt>
           <dd>{t(offer.prepaid ? "prepaid" : "paymentUnspecified")}</dd>
         </div>
+        </>}
       </dl>
     </div>
   );
@@ -163,7 +175,7 @@ export function CatalogPreviewClient({
             <div className={visible.kind === PreviewKind.List ? "tools-grid" : "approved-offer-detail"}>
               {products.map((product) => (
                 <article className="tool-card" key={product.product_id}>
-                  <ProductHeading>{t("productTitle")}</ProductHeading>
+                  <ProductHeading>{product.offer?.one_time?.product_name ?? t("productTitle")}</ProductHeading>
                   <p className="catalog-product-id">{product.product_id}</p>
                   <OfferPreview product={product} />
                   {accountStatuses && (

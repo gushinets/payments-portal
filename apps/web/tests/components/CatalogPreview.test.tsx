@@ -78,6 +78,21 @@ describe("current source catalog", () => {
     expect(screen.getByText(pt.CatalogPreview.quantity).closest("div")).toHaveTextContent("1");
   });
 
+  it("shows the one-time offer amount and technical units on the catalog card", async () => {
+    fetchMock.mockResolvedValueOnce(Response.json({
+      ...simulatedProduct,
+      offer: { ...simulatedProduct.offer, one_time: { product_name: "Proposal Assistant", amount: "10.00", quantity: 7, unit: "generation" } },
+    }));
+    renderWithIntl(<CatalogPreviewClient productId="proposal_ai" />, {
+      locale: "ru", messages: { CatalogPreview: ru.CatalogPreview },
+    });
+    expect(await screen.findByRole("heading", { name: "Proposal Assistant" })).toBeVisible();
+    expect(screen.getByText(ru.CatalogPreview.oneTimeTerms)).toBeVisible();
+    expect(screen.getByText("10,00 RUB")).toBeVisible();
+    expect(screen.getByText("7 generation")).toBeVisible();
+    expect(screen.queryByText(ru.CatalogPreview.recurring)).not.toBeInTheDocument();
+  });
+
   it("shows current LBX values separately from technical mock provenance without a purchase action", async () => {
     const offer = simulatedProduct.offer;
     if (!offer) throw new Error("simulated fixture requires offer");
