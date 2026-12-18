@@ -503,7 +503,8 @@ def test_any709_step1_harness_connection_pass_through_is_private_and_mock_indepe
     monkeypatch.delenv("MAPPING_OPERATOR_LOCK_FILE", raising=False)
     monkeypatch.setenv("MAPPING_OPERATOR_UIDS", "[42]")
     repo.write_runtime(repo.runtime_config(root=tmp_path))
-    written = repo.read_runtime_env()
+    written = repo.development_settings(repo.load_runtime())
+    assert "LBX_SERVER_PASSWORD" not in repo.RUNTIME_ENV.read_text()
     assert written["LBX_SERVER_PASSWORD"] == secret
     assert written["LBX_BASE_URL"] == "https://billing.test"
     assert "MAPPING_OPERATOR_UIDS" not in written

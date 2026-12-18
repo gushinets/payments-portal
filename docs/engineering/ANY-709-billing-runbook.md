@@ -33,9 +33,12 @@ applies only when Portal creates a customer and never updates existing cards.
 Server API, Client API and SDK paths are `/api/rest/v1`, `/api/rest/v1/client`
 and `/lbxwidget.js` on that same validated origin. Do not append them to the
 configured origin. Never put credentials in browser settings or CLI arguments.
-The normal harness forwards `.env`/process settings to Compose through protected
-`.harness/runtime.env`. Matching dotenv quotes/escapes preserve literal secret
-bytes; process environment wins. Invalid quoting/control characters fail safely.
+The normal harness forwards private settings from `.env` to the Compose
+process at launch. Explicit process settings win for billing inputs.
+Compose keeps the database name, host port and connection URL scoped to
+the selected worktree. The generated
+`.harness/runtime.env` holds only worktree metadata. Matching dotenv quotes
+and escapes preserve literal values. Invalid quoting or controls fail safely.
 Do not print `.env`, the runtime file, `docker compose config` or credentials.
 
 Configure `LBX_CURRENCY_ID` for the supported `LBX_CURRENCY=RUB`, major units,
@@ -173,18 +176,18 @@ use pytest's disposable `_tests` database. After a code change rebuild the
 application; a plain restart does not rebuild images or refresh environment.
 Use `repo:up -- --reuse` after changing `.env`.
 
-For an existing harness, this helper resolves its exact Compose project/files
-and protected environment without printing them:
+For an existing harness, this helper uses the same worktree checks and live
+settings as `repo:up`. It forwards the environment without printing it.
+Redefine the function in existing shells so the harness can read the web
+container's public URL after Compose returns.
 
 ```bash
 portal_compose() {
-  .venv/bin/python - "$@" <<'PYCOMPOSE'
-import os
+  .venv/bin/python -c '
 import sys
 from scripts import repo
-command = [*repo.compose_command(repo.load_runtime()), *sys.argv[1:]]
-os.execvpe(command[0], command, os.environ)
-PYCOMPOSE
+raise SystemExit(repo.development_compose_cli(sys.argv[1:]))
+' "$@"
 }
 portal_compose restart api web
 portal_compose up -d --build api web

@@ -14,7 +14,6 @@ import secrets
 import signal
 import socket
 import subprocess
-import sys
 import tempfile
 from contextlib import ExitStack
 from pathlib import Path
@@ -27,10 +26,6 @@ from pydantic import BaseModel, ConfigDict, Field
 from sqlalchemy.engine import URL, make_url
 
 PORTAL = Path(__file__).resolve().parents[2]
-# Keep the documented direct-script invocation able to reuse repository tooling.
-if str(PORTAL) not in sys.path:
-    sys.path.insert(0, str(PORTAL))
-from scripts.repo import write_protected_runtime_env_file  # noqa: E402
 
 KERNEL = Path(
     os.environ.get("ANY766_KERNEL_ROOT", PORTAL.parent / "anytoolai-platform")
@@ -72,6 +67,8 @@ class JointRuntime:
         self.browser = browser
         self.kernel_consumer_id = kernel_consumer_id
         self.stack = ExitStack()
+        self.stack.callback(self._release_connections)
+        self._database_env: dict[str, dict[str, str]] = {}
         self.processes: dict[str, subprocess.Popen[bytes]] = {}
         self.ports = {
             name: free_port()
@@ -89,6 +86,12 @@ class JointRuntime:
         self.origins = {
             name: f"http://127.0.0.1:{port}" for name, port in self.ports.items()
         }
+
+    def _release_connections(self) -> None:
+        # Registered first, so all stop and Compose callbacks have already run.
+        self.portal_url = self.kernel_url = ""
+        self.portal_env = {}
+        self.kernel_env = {}
 
     def command(
         self,
@@ -167,13 +170,13 @@ class JointRuntime:
                 "--project-name",
                 self.project + "-" + owner,
                 "--env-file",
-                str(self.run / (owner + ".env")),
+                os.devnull,
                 "-f",
                 compose,
                 *arguments,
             ],
             cwd=root,
-            env=self.env,
+            env={**self.env, **self._database_env[owner]},
             name=owner + "-compose",
         )
 
@@ -181,12 +184,14 @@ class JointRuntime:
         port = free_port()
         password = secrets.token_urlsafe(32)
         prefix = "POSTGRES" if owner == "portal" else "ANYTOOLAI_POSTGRES"
-        path = self.run / (owner + ".env")
-        write_protected_runtime_env_file(
-            path,
-            f"{prefix}_USER=joint\n{prefix}_PASSWORD={password}\n"
-            f"{prefix}_DB=joint_{owner}_tests\n{prefix}_PORT={port}\n",
-        )
+        self._database_env[owner] = {
+            f"{prefix}_USER": "joint",
+            f"{prefix}_PASSWORD": password,
+            f"{prefix}_DB": f"joint_{owner}_tests",
+            f"{prefix}_PORT": str(port),
+        }
+        # ExitStack runs teardown first, even when startup fails.
+        self.stack.callback(self._database_env.pop, owner)
         # Also clean a partially started, uniquely named project after startup failure.
         self.stack.callback(
             self.compose, owner, "down", "--volumes", "--remove-orphans"
