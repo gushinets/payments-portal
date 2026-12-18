@@ -575,7 +575,16 @@ def test_compose_preserves_web_origin(
     assert_private_path(repo.RUNTIME_ENV)
 
 
-@pytest.mark.parametrize("arguments", [("-d", "--build", "api", "web"), ("-d", "--pull", "never")])
+@pytest.mark.parametrize(
+    "arguments",
+    [
+        ("-d", "--build", "api", "web"),
+        ("-d", "--pull", "never"),
+        ("-d", "-t", "5"),
+        ("-dt", "5"),
+        ("-dt5",),
+    ],
+)
 def test_compose_updates_web_origin(
     isolated_runtime: repo.RuntimeConfig, monkeypatch: pytest.MonkeyPatch, arguments: tuple[str, ...]
 ) -> None:
@@ -847,6 +856,10 @@ def test_inspect_existing_stack(
         (("down", "caddy"), False),
         (("down", "--timeout", "5", "api", "caddy"), False),
         (("down", "web"), True),
+        (("down", "-v", "-t", "5"), True),
+        (("down", "-vt", "5"), True),
+        (("down", "-vt5"), True),
+        (("down", "-vt", "5", "api"), False),
         (("down", "caddy", "web"), True),
         (("down", "--rmi", "local"), True),
         (("--progress", "plain", "down", "-t", "3"), True),
