@@ -537,7 +537,7 @@ separately through shared authoritative reconciliation and complete inventory.
 `inspect` is local/read-only. `recover` reads LBX with GET requests and writes
 fenced, point-proven bindings and review state in Portal. It preserves the
 purchase hold.
-Financial CREATEs and Widget credentials require their respective explicit
+First financial CREATEs and Widget credentials require their respective explicit
 foreground actions. If another caller binds the subscription during recovery,
 the losing attempt uses ordinary subscription reconciliation. That path records
 observations and can update the paid-access projection under the standard
@@ -545,10 +545,13 @@ source-proof and admission rules. Use request IDs and safe stored HTTP/LBX facts
 Do not publish raw responses or credentials.
 
 Possible-send commits immutable request/key, fence, first `unknown_since + 2h`
-and coalesced work before financial POST. A timeout, 500/error, malformed success,
-crash, lost commit acknowledgement, empty discovery or expiry never permits
-another financial CREATE. UNKNOWN is GET-only and keeps its hold. Overdue work
-enters review; point proof may resolve deadline escalation, not a known conflict.
+and coalesced work before financial POST. UNKNOWN keeps its hold. Only the
+[ANY-821 recovery worker](billing-background-operations.md#enrollment-cadence-and-recovery)
+can repeat a subscription POST after a fenced timeout or connection loss and
+two fresh, complete empty searches. Never issue a manual repeat. HTTP errors,
+malformed replies, crashes, missing receipts, empty lists or expiry alone give
+no send permission. Overdue work enters review. Point proof may resolve a
+deadline escalation. Known conflicts need operator review.
 Advance, worker and operator share `composition/purchase_recovery.py`: saved
 original command/key, possible-send history, original dedicated agreement and
 fresh ownership/applicable effective terms must be proved before first binding.
@@ -579,14 +582,104 @@ linked preparation for later fresh proof. Known owner/seller/term conflicts stay
 in review. Manage uses original accepted history, independently of current link/
 price. Linked unpaid purchases hold scope without TTL. Automatic release occurs
 only for changed accepted terms while **all** financial operations are provably
-unsent under send-claim locks. Other release needs trustworthy audited evidence;
-there is no force-release/grant command or absence inference from zero results.
+unsent under send-claim locks. For a financially interrupted held purchase or a
+held linked purchase with two terminal originals, use the audited procedure below.
+After agreement binding, a recorded preparation interruption or a reviewed
+terms change before subscription dispatch can qualify. Prove irreversible
+agreement closure and that the subscription was never sent. A healthy
+preparing purchase or an unproven interruption stays held.
 
 Final payment admission rechecks session, ownership, operation fences and the
 canonical subscription under the same locks. An ENDED fact committed after
 source readback refuses payment opening; a healthy reread or financial block
 alone does not invalidate fresh payment proof. Account-only viewing remains
 independent of purchase lifecycle.
+
+#### Resolve a held purchase or close a late-object case (ANY-821)
+
+1. Use `inspect` above for the owned purchase UUID. When applicable, attempt
+   `recover` first. A uniquely proven payable original can continue on its
+   accepted terms. If a completed purchase later has an exact live old object,
+   bounded GET recovery by its original purchase ID or ordinary inventory can
+   retain a blocking case. `inspect` includes open `late_cases` for the selected
+   product, including cases owned by an earlier purchase. Use the case's own
+   `evidence.scope.purchase_id` for closure.
+2. Close ingress for affected work, disable automatic restarts and schedules,
+   and stop every API/embedded-worker replica and any standalone worker that can
+   write the affected customer's state. Drain in-flight advance, recovery,
+   inventory, reconciliation and Widget activation. Stop one-off recover,
+   reconcile, source and review commands for that customer. Keep PostgreSQL
+   running. Inspect again. Review the exact hold, operation states/fences, work
+   states and lease expiry, the subscription lease, and the case if applicable.
+   Include running work or leases on shared customer work and other purchases
+   of that customer. Wait for a clean drain. The command independently checks
+   the locks, work and leases using DB time and refuses busy or stale state.
+3. Record the maintenance drain cutoff. Collect the exact authoritative point
+   GET and fresh written LBX confirmation outside the CLI, after the drain.
+   For an agreement require irreversible closure. For a subscription require
+   definitive termination with no future reactivation or billing. Capture aware
+   completion and confirmation times, stable references, and the normalized
+   owner, account, seller, dedicated agreement and accepted effective terms
+   required by the proof. Where local binding or receipt history is absent,
+   include bounded unique-original discovery as required by the evidence
+   contract. A scheduled close date, an `ENDED` value alone, a 404, list omission
+   or an expired deadline cannot establish terminal proof.
+4. Build a private JSON file of at most 24 KiB using the
+   [purchase](../../apps/api/app/domains/billing/purchase_resolution_contracts.py)
+   or [late-case](../../apps/api/app/domains/billing/late_object_contracts.py)
+   evidence contract. For `any821-purchase-evidence:v1`, supply the exact
+   account/customer/user/product/purchase scope, `drained_at` and both original
+   operation IDs/kinds. An operation may use `not_sent` only with durable
+   never-dispatched or definitive transport no-send history. Two `not_sent`
+   outcomes also require a recorded preparation incident. Use
+   `any821-late-object-evidence:v1` for the exact case and object. Both closing
+   evidence times must be strictly newer than the newest retained live point.
+   Keep raw provider bodies, correspondence and credentials in their private
+   source systems. Use only sanitized references in the file and CLI flags.
+   Read the fresh `terminal_resolution.expected_digest` or matching
+   `late_cases[].expected_case_digest` from local inspect while still quiesced.
+5. Run the appropriate local command and stay quiesced through commit.
+
+   ```bash
+   .venv/bin/python scripts/repo.py billing-purchase resolve-purchase \
+     --user-id "$USER_ID" --purchase-id "$PURCHASE_ID" \
+     --expected-digest "$EXPECTED_DIGEST" --evidence-file "$EVIDENCE_FILE" \
+     --reason "$REASON" --reference "$REFERENCE"
+
+   .venv/bin/python scripts/repo.py billing-purchase close-late-case \
+     --user-id "$USER_ID" --purchase-id "$ORIGINAL_PURCHASE_ID" --case-id "$CASE_ID" \
+     --expected-case-digest "$EXPECTED_CASE_DIGEST" --evidence-file "$EVIDENCE_FILE" \
+     --reason "$REASON" --reference "$REFERENCE"
+   ```
+
+   Use the compatible API image and the same database, contour, billing-account
+   settings and trusted OS operator as the inspected target. For a stopped
+   nonproduction Compose stack use the same project, Compose files and
+   environment. Run a one-off using
+   `run --rm --no-deps -T -v "$EVIDENCE_FILE:/run/any821-evidence.json:ro" --entrypoint python api -m app.cli.billing_purchases ...`
+   and pass the mounted path as `--evidence-file`. Use the API service's
+   authorized execution UID. This keeps the stopped API and workers stopped.
+   Both maintenance writers use PostgreSQL only. If the CLI exits without a
+   trustworthy outcome, replay the same normalized command and evidence with the
+   same OS principal. A committed command returns the saved result on replay,
+   even after restart. For a busy or stale refusal, check the drain and collect
+   fresh proof and digest before attempting a changed command.
+6. Inspect the saved result and exact hold or case. Purchase resolution retires
+   the purchase's own primary, reduces access and queues any resulting
+   invalidation in the same transaction. Closing a case keeps its audit and
+   keeps the original IDs retired. Restart compatible processes and verify
+   readiness, affected access/revision and invalidation delivery. Reopen the
+   saved buyer URL to check its outcome. A replacement needs current terms, new
+   consent and independent financial IDs. Ordinary inventory selects a primary
+   and grants access only after the replacement independently qualifies.
+
+The current commands require a nonproduction PostgreSQL target using
+`READ COMMITTED` and refuse `APP_ENV=production`. Simulated provider confirmation
+is for isolated local tests. Future production enablement requires accepted
+terminal evidence for both object kinds and separate authorization and acceptance
+under [ANY-767](https://linear.app/paveldik/issue/ANY-767)
+and [ANY-504](https://linear.app/paveldik/issue/ANY-504). Retain the hold or case
+if definitive proof is unavailable.
 
 ## Browser operation and diagnostics
 
@@ -599,7 +692,10 @@ after 30 seconds and is bound to the current session.
 Opening the link in a new tab, visiting the URL directly, reloading or
 returning through browser history requires a fresh click in the cabinet to
 open the Widget. On reload, the cabinet reads
-`purchase` from the URL. A manual selection lasts only for the current visit.
+`purchase` from the URL. A held review offers explicit recovery for that ID.
+A released purchase displays its saved outcome and product link and is absent
+from the held selector. The saved URL continues to show that outcome even
+after a same-product replacement. A manual selection lasts only for the current visit.
 Without a purchase ID, the cabinet preselects the sole purchase in a complete
 list. With several purchases, the buyer chooses one for payment. To open the
 account view, choose **View account without selecting a purchase** in the
@@ -739,14 +835,14 @@ transitions. Reuse these owners when changing either path:
   per customer or financial intent/kind. Scope hold is `(user_id, product_id)`.
   Keep original-key cause evidence, narrow read recovery, strict final/send
   admission, all distinct review causes and immutable accepted history together.
-- `app.composition.billing.recover_customer` and
-  `app.composition.purchases.recover_financial` perform GET-only recovery;
-  customer escalation retains `escalate_overdue_customers`. Financial escalation
+- `app.composition.billing.recover_customer` and explicit calls to
+  `app.composition.purchases.recover_financial` perform GET-only recovery.
+  Customer escalation retains `escalate_overdue_customers`. Financial escalation
   uses durable `external_create_deadline` claim/apply through
   `domains/billing/background_recovery.py`; the unused financial scanner/query
   are removed. Reuse coalesced `external_create_recovery` work and active
-  deadlines, retaining source/recovery capacity separation. The embedded GET-only worker has isolated normal/urgent
-  capacity; see [background operations](billing-background-operations.md).
+  deadlines, retaining source/recovery capacity separation. The embedded worker
+  has isolated normal/urgent capacity. See [background operations](billing-background-operations.md).
 - `prepared-subscription:v1` observations are `preparation_only` /
   `not_paid_verified` or `source_negative`, with `paid_verified=false`; no
   positive trust is extended. They contain redacted original-proof evidence.

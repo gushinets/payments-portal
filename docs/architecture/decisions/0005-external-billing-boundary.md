@@ -165,6 +165,33 @@ stored digests remain unchanged and readable; live continuation recomputes both
 old and current offers under the new comparison. Historical approval/mapping
 formats are not rewritten. The accepted specification bodies stay intact.
 
+### ANY-821 Part 2 subscription recovery — 2026-12-18
+
+[DEV-821](https://linear.app/paveldik/issue/DEV-821) narrows the GET-only
+UNKNOWN rule above and in the September design and live-source amendment for
+one operation. Only the current recovery worker may repeat the original LBX
+subscription CREATE after a possible-send timeout or confirmed connection loss.
+LBX permits a retry after successful empty discovery and ignores the subscription
+`Idempotency-Key`. The recorded LBX 043 waiting subscriptions used the placeholder
+`3000-01-01 00:00:00`. Balance activation therefore omits the start date from
+both CREATE and discovery.
+
+The worker needs durable interruption evidence for the current send fence and
+two fresh, complete, empty searches by original user and dedicated agreement,
+first with the original `outer_id`, then without it. A receipt or verified ID
+requires point verification of that object. One distinct candidate requires
+original ownership, agreement and effective-term proof. Multiple IDs or a
+proven conflict require review. Incomplete evidence stops this attempt.
+
+Recheck ownership, open agreement, accepted terms and consent, clear inventory,
+reviews, hold, work lease, generation, send fence and deadline before dispatch.
+Consume the interruption and commit the new fence atomically. Send the same
+request once outside the transaction. A further repeat needs a new qualifying
+interruption and a new pair. The purchase, original request, hold and fixed
+two-hour window survive. Expiry pauses the worker and preserves notification.
+Agreement and explicit user/operator recovery stay GET-only for uncertain sends.
+No-send proof, initial binding, paid access and audited release rules remain in force.
+
 ### ANY-766 consumer-neutral target — 2026-11-10
 
 The [dated amendments in the owning designs](../../superpowers/specs/2026-09-15-portal-kernel-access-contract-design.md#any-766-consumer-neutral-amendment--2026-11-10)

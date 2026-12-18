@@ -10,7 +10,15 @@ Last verified: 2026-11-13
    For a bug, add and run a regression against unchanged behavior and record
    its expected failure before fixing it. For behavior-preserving changes,
    record a measurable baseline and characterization of the behavior retained.
-4. Create or update the checked-in execution plan for substantial work.
+4. For substantial work, check in a [plan](../exec-plans/README.md) with the
+   agreed scope, decisions, steps, acceptance criteria and verification methods.
+   Revise only the parts of an active plan that an agreed change makes
+   inaccurate or incomplete. Completing a step, fixing an in-scope defect,
+   refactoring within the agreed design or adding a test does not require a
+   plan update. A review finding becomes a new requirement only when the
+   scope change is explicitly approved. The test mapping in step 6 applies
+   only to test consolidation. Keep review notes and run results in the PR
+   or verification report. Preserve completed plans as history.
 5. Implement the smallest coherent change under the
    [internal-contract conventions](CODING_CONVENTIONS.md#internal-contracts).
    Preserve compatibility, existing ownership and intentional use-case

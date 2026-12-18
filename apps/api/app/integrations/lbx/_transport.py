@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import json
 import logging
 import re
@@ -17,10 +18,13 @@ from typing import Any, TypeVar
 
 import httpx
 
+from app.core.errors import AppError
 from app.core.settings import Settings
 from app.core.observability import request_id_context
-from app.infrastructure.preflight import PreflightBudget
+from app.domains.billing.work_contracts import SendInterruption
+from app.infrastructure.preflight import PreflightBudget, PreflightDeadlineExceeded
 from app.integrations.lbx.dto import LbxEnvelope
+from app.integrations.lbx.financial import SubscriptionReceipt
 from app.integrations.lbx.errors import (
     LbxAttemptsExhausted,
     LbxCreateNotSent,
@@ -69,6 +73,28 @@ class _Retryable(Exception):
         self.retry_after_seconds = retry_after_seconds
 
 
+@dataclass
+class SubscriptionSend:
+    """Keep a validated reply independent of the lifetime of HTTP cleanup."""
+
+    awaiting_reply: bool = True
+    receipt: SubscriptionReceipt | None = None
+
+    def after_failure(self, error: AppError, task: asyncio.Task[Any] | None) -> SubscriptionReceipt:
+        if self.receipt is not None:
+            return self.receipt
+        if (
+            self.awaiting_reply
+            and isinstance(error, PreflightDeadlineExceeded)
+            and task is not None
+            and task.cancelled()
+        ):
+            failure = LbxTimeout()
+            failure.interruption = SendInterruption.TIMEOUT
+            raise failure from None
+        raise error
+
+
 class _CleanupProtectedStream(httpx.AsyncByteStream):
     """Use Step 2 accounting even when HTTPX automatically closes at EOF."""
 
@@ -110,7 +136,7 @@ def _decode_json(body: bytes) -> Any:
         raise LbxResponseInvalid() from None
 
 
-async def _payload(response: httpx.Response, budget: PreflightBudget, maximum: int) -> bytes:
+async def _payload(response: httpx.Response, budget: PreflightBudget, maximum: int, *, defer_close: bool) -> bytes:
     """The same finite size/encoding rules apply to success and error bodies."""
     if response.headers.get("content-type", "").split(";", 1)[0].strip().lower() != "application/json":
         raise LbxResponseInvalid()
@@ -125,7 +151,10 @@ async def _payload(response: httpx.Response, budget: PreflightBudget, maximum: i
         if not 0 <= declared_size <= maximum:
             raise LbxResponseInvalid()
     payload = bytearray()
-    async for fragment in response.aiter_bytes():
+    # HTTPX closes at EOF in aiter_bytes. For identity-encoded subscription
+    # replies leave close to the surrounding stream context, after decoding.
+    chunks = response.stream if defer_close and not response.is_stream_consumed else response.aiter_bytes()
+    async for fragment in chunks:
         budget.check()
         if len(payload) + len(fragment) > maximum:
             raise LbxResponseInvalid()
@@ -251,7 +280,11 @@ async def decode_response(
     failure_kind = "invalid_response"
     try:
         try:
-            raw = _decode_json(await _payload(response, budget, maximum_bytes))
+            raw = _decode_json(
+                await _payload(
+                    response, budget, maximum_bytes, defer_close=method == "POST" and path == "/subscriptions"
+                )
+            )
             code, reason, present = _error_facts(raw)
         except LbxResponseInvalid:
             raw = None
@@ -347,6 +380,7 @@ async def request_once(
     method: str = "GET",
     success_statuses: frozenset[int] = frozenset({200}),
     on_dispatch: Callable[[], None] | None = None,
+    subscription_send: SubscriptionSend | None = None,
 ) -> T:
     budget.check()
     attempts.take()
@@ -369,19 +403,30 @@ async def request_once(
                 method, API_PATH + path, headers=headers, json=body, auth=auth, timeout=timeout
             ) as response:
                 status = response.status_code
+                if subscription_send is not None and status not in success_statuses:
+                    subscription_send.awaiting_reply = False
                 assert isinstance(response.stream, httpx.AsyncByteStream)
                 response.stream = _CleanupProtectedStream(response.stream, budget)
                 budget.check()
-                result, facts = await decode_response(
-                    response,
-                    model,
-                    budget=budget,
-                    maximum_bytes=config.lbx_max_response_bytes,
-                    maximum_retry_delay=config.lbx_max_retry_delay_seconds,
-                    method=method,
-                    path=path,
-                    success_statuses=success_statuses,
-                )
+                try:
+                    result, facts = await decode_response(
+                        response,
+                        model,
+                        budget=budget,
+                        maximum_bytes=config.lbx_max_response_bytes,
+                        maximum_retry_delay=config.lbx_max_retry_delay_seconds,
+                        method=method,
+                        path=path,
+                        success_statuses=success_statuses,
+                    )
+                except (LbxError, _Retryable):
+                    if subscription_send is not None:
+                        subscription_send.awaiting_reply = False
+                    raise
+                if subscription_send is not None:
+                    subscription_send.awaiting_reply = False
+                    assert isinstance(result, SubscriptionReceipt)
+                    subscription_send.receipt = result
                 budget.check()
             budget.check()
             return result
@@ -395,8 +440,16 @@ async def request_once(
             retry = not isinstance(failure, LbxCreateNotSent)
         except httpx.TimeoutException:
             failure, kind, retry = LbxTimeout(), "timeout", True
-        except (httpx.NetworkError, httpx.RemoteProtocolError):
+            if subscription_send is not None and subscription_send.awaiting_reply:
+                failure.interruption = SendInterruption.TIMEOUT
+        except (httpx.NetworkError, httpx.RemoteProtocolError) as error:
             failure, kind, retry = LbxUnavailable(), "network", True
+            if (
+                subscription_send is not None
+                and subscription_send.awaiting_reply
+                and isinstance(error, (httpx.ReadError, httpx.WriteError))
+            ):
+                failure.interruption = SendInterruption.CONNECTION_LOST
         except httpx.TransportError:
             failure, kind, retry = LbxUnavailable(), "network", False
         failure.response_facts = (

@@ -236,6 +236,8 @@ def test_browser_evidence_upload_persists_only_playwright_artifacts() -> None:
 
     assert validator["if"] == "always()"
     assert upload["if"] == "always()"
+    assert inputs["name"] == "playwright-evidence"
+    assert inputs["retention-days"] == "${{ job.status == 'success' && 7 || 14 }}"
     assert inputs["include-hidden-files"] is True
     assert inputs["if-no-files-found"] == "error"
     assert set(inputs["path"].splitlines()) == {

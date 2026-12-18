@@ -21,6 +21,7 @@ from app.models import (
     ExternalSubscription,
     BillingProductAccessScope,
     PurchasedAllowance,
+    PurchaseIntent,
 )
 
 import pytest
@@ -126,6 +127,7 @@ def test_billing_worker_maximum_io_budget_keeps_refusal_retry_urgent(
             ExternalSubscription,
             BillingProductAccessScope,
             PurchasedAllowance,
+            PurchaseIntent,
             BillingWorkItem,
         ):
             model.__table__.create(engine)
