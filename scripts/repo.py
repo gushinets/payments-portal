@@ -1199,6 +1199,7 @@ class _ComposeWebAction:
     project: str | None = None
     attached: bool = False
     remove_web: bool = False
+    exec_environment: frozenset[str] = frozenset()
 
 
 # Consume separate values both before and after the subcommand. Inline values
@@ -1215,6 +1216,30 @@ _RUN_VALUE_OPTIONS = frozenset({
     "--cap-add", "--cap-drop", "--entrypoint", "--env", "-e", "--env-from-file", "--label", "-l",
     "--name", "--publish", "-p", "--user", "-u", "--volume", "-v", "-w",
 })
+
+
+def _exec_environment_names(options: Iterator[str]) -> frozenset[str]:
+    """Collect bare Compose exec environment names before the service, never its payload."""
+    names: set[str] = set()
+    for item in options:
+        if item == "--" or not item.startswith("-"):
+            break
+        if item in {"-e", "--env"}:
+            entry = next(options, "")
+        elif item.startswith("--env="):
+            entry = item.partition("=")[2]
+        elif short := re.fullmatch(r"-[dT]*e(.*)", item):
+            entry = short[1].removeprefix("=") if short[1] else next(options, "")
+        else:
+            if item in _COMPOSE_VALUE_OPTIONS or item in {
+                "--index", "--user", "-u", "-w", "--project-name", "-p",
+            }:
+                next(options, None)
+            continue
+        # Explicit NAME=value arguments already reach Compose unchanged.
+        if entry and "=" not in entry:
+            names.add(entry)
+    return frozenset(names)
 
 
 def _zero_replicas(assignment: str) -> bool:
@@ -1269,6 +1294,8 @@ def _compose_web_action(arguments: tuple[str, ...]) -> _ComposeWebAction:
             flags[name] = not separator or _compose_boolean(name, value)
         elif not command and not item.startswith("-"):
             command = item
+            if command == "exec":
+                return _ComposeWebAction(command, project=project, exec_environment=_exec_environment_names(options))
             if command not in {"up", "create", "down", "run", "scale"}:
                 return _ComposeWebAction(command, project=project)
         elif not item.startswith("-"):
@@ -1340,6 +1367,11 @@ def _run_development_compose(
         else:
             interpolation = metadata_contents(runtime_metadata(config, use_launch_origin=False))
     environment = development_compose_environment(config, command=action.command)
+    # Compose resolves exec -e NAME from its process environment. Restore only
+    # explicitly requested shell values after setting inspection defaults.
+    for name in action.exec_environment:
+        if name in os.environ:
+            environment[name] = os.environ[name]
     affects_web = local_project and not action.preview and action.targets_web
     observe_web = affects_web and action.command != "down"
 

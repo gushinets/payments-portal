@@ -212,6 +212,14 @@ and without dependencies. Inject a directory cleanup error after successful
 and failed Compose calls. Assert observed origin publication and exit status
 in both cases. File protection and publication errors remain visible.
 
+## Explicit Compose exec forwarding
+
+Five cases failed on `a81ca907`. Exercise short, attached and long environment
+options with synthetic shell inputs at the Compose process boundary. Check
+that explicit assignments and arguments after the service remain opaque,
+that saved metadata stays unchanged and that inspection and teardown
+still work without forwarding database credentials.
+
 ## Follow-up after merge
 
 Confirm CodeQL alert #7 against the updated default branch. Review any

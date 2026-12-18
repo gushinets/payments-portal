@@ -97,7 +97,10 @@ is no longer available. With the optional Kernel mock enabled, launch
 requires both `KERNEL_MOCK_TOKEN` and `KERNEL_SERVICE_TOKEN` before the
 harness updates the saved URL or ports. Inspection and teardown remain
 available without those inputs. These commands interpolate the Compose model
-using saved worktree settings. Restore valid launch inputs before running
+using saved worktree settings. For `dc exec -T -e DATABASE_URL api …`,
+export the variable in the calling shell. Bare `-e NAME` and `--env NAME`
+forward the requested shell value without saving it in runtime metadata.
+Restore valid launch inputs before running
 `dc config`, creating containers or applying migrations.
 
 On first use by the harness, a legacy generated env file is replaced from
