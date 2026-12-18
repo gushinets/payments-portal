@@ -100,6 +100,10 @@ available without those inputs. These commands interpolate the Compose model
 using saved worktree settings. For `dc exec -T -e DATABASE_URL api …`,
 export the variable in the calling shell. Bare `-e NAME` and `--env NAME`
 forward the requested shell value without saving it in runtime metadata.
+Grouped options work the same way. For example, `dc exec -Tu operator -e NAME`
+uses the same user and environment as `dc exec -T -u operator -e NAME`.
+For `dc run --rm -Te NAME caddy true`, the harness tracks the web dependency
+of Caddy and leaves arguments after the service untouched.
 Restore valid launch inputs before running
 `dc config`, creating containers or applying migrations.
 

@@ -220,6 +220,14 @@ that explicit assignments and arguments after the service remain opaque,
 that saved metadata stays unchanged and that inspection and teardown
 still work without forwarding database credentials.
 
+## Grouped Compose options
+
+Eight new cases failed on `d4a81373`. Compare grouped and separate flags in
+exec and run with a simulated Compose process. Cover user, working directory,
+environment and published port values. Check both directions of the Caddy
+classification, including a variable named caddy, and preserve the original
+argument vector and the no-dependencies override.
+
 ## Follow-up after merge
 
 Confirm CodeQL alert #7 against the updated default branch. Review any

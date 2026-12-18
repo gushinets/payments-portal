@@ -1218,22 +1218,41 @@ _RUN_VALUE_OPTIONS = frozenset({
 })
 
 
+def _compose_short_options(item: str, options: Iterator[str]) -> Iterator[tuple[str, str | None]]:
+    """Read one exec/run flag group without rewriting the command passed to Compose."""
+    group = item[1:]
+    while group:
+        flag, group = "-" + group[0], group[1:]
+        if flag in _RUN_VALUE_OPTIONS or flag in _COMPOSE_VALUE_OPTIONS:
+            # A value-taking flag owns the entire suffix, or the next argument.
+            value = group.removeprefix("=") if group else next(options, None)
+            if value is None:
+                raise HarnessError(f"Missing value for Compose option {flag}")
+            yield flag, value
+            return
+        if group.startswith("="):
+            yield flag, group[1:]
+            return
+        yield flag, None
+
+
 def _exec_environment_names(options: Iterator[str]) -> frozenset[str]:
     """Collect bare Compose exec environment names before the service, never its payload."""
     names: set[str] = set()
     for item in options:
         if item == "--" or not item.startswith("-"):
             break
-        if item in {"-e", "--env"}:
+        if not item.startswith("--"):
+            for flag, value in _compose_short_options(item, options):
+                if flag == "-e" and value and "=" not in value:
+                    names.add(value)
+            continue
+        if item == "--env":
             entry = next(options, "")
         elif item.startswith("--env="):
             entry = item.partition("=")[2]
-        elif short := re.fullmatch(r"-[dT]*e(.*)", item):
-            entry = short[1].removeprefix("=") if short[1] else next(options, "")
         else:
-            if item in _COMPOSE_VALUE_OPTIONS or item in {
-                "--index", "--user", "-u", "-w", "--project-name", "-p",
-            }:
+            if item in _COMPOSE_VALUE_OPTIONS or item in {"--index", "--user", "--project-name"}:
                 next(options, None)
             continue
         # Explicit NAME=value arguments already reach Compose unchanged.
@@ -1262,6 +1281,12 @@ def _compose_web_action(arguments: tuple[str, ...]) -> _ComposeWebAction:
             else:
                 services.extend(options)
             break
+        if command == "run" and item.startswith("-") and not item.startswith("--"):
+            for short, argument in _compose_short_options(item, options):
+                if short in {"-d", "-h"}:
+                    option = "--detach" if short == "-d" else "--help"
+                    flags[option] = argument is None or _compose_boolean(option, argument)
+            continue
         # After 'run', -p publishes a port. All words after its service are opaque.
         if item == "--project-name" or (command != "run" and item == "-p"):
             project = next(options, "")
