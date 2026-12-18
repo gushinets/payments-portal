@@ -56,6 +56,9 @@ API_TEST_PATH = "apps/api/tests"
 LEGAL_DOCS_ROOT = ROOT / "docs" / "legal" / "ru"
 LOCAL_INSTANCE_TENANT_ID = "anytoolai"
 LOCAL_INSTANCE_REGION = "ru"
+LINEAR_ISSUE_KEY = r"(?:DEV|ANY)-[1-9][0-9]*"
+PR_INLINE_PATTERN = re.compile(r"<!--|(?<!`)(`+)(?!`)[^`]+\1(?!`)")
+FENCE_PATTERN = re.compile(r" {0,3}(`{3,}|~{3,})(.*)")
 
 REMOVED_LEGACY_PERSISTED_ENUM_NAMES = frozenset(
     {
@@ -3069,38 +3072,64 @@ def cmd_harness_smoke(_: argparse.Namespace) -> None:
     print("Harness smoke check passed.")
 
 
-def without_fenced_code_blocks(markdown: str) -> str:
+def _visible_pr_text(line: str, in_comment: bool) -> tuple[str, bool]:
+    """Skip HTML comments and single-line code spans without joining adjacent URLs."""
+    visible: list[str] = []
+    start = 0
+    while start < len(line):
+        if in_comment:
+            end = line.find("-->", start)
+            if end == -1:
+                break
+            start = end + 3
+            in_comment = False
+        else:
+            marker = PR_INLINE_PATTERN.search(line, start)
+            if not marker:
+                visible.append(line[start:])
+                break
+            visible.append(line[start : marker.start()])
+            start = marker.end()
+            in_comment = marker[0] == "<!--"
+    return " ".join(visible), in_comment
+
+
+def _visible_pr_markdown(markdown: str) -> str:
+    """Ignore code and comments in one pass so neither can open a block inside the other."""
     rendered_lines: list[str] = []
     fence = ""
-    for line in markdown.splitlines():
-        marker = re.fullmatch(r" {0,3}(`{3,}|~{3,})(.*)", line)
+    in_comment = False
+    in_paragraph = False
+    for raw in markdown.splitlines(keepends=True):
+        line = raw.rstrip("\r\n")
+        marker = FENCE_PATTERN.fullmatch(line)
+        visible = ""
         if fence:
-            if (
-                marker
-                and marker[1][0] == fence[0]
-                and len(marker[1]) >= len(fence)
-                and not marker[2].strip()
-            ):
+            if marker and marker[1].startswith(fence) and not marker[2].strip():
                 fence = ""
-            rendered_lines.append("")
-        elif marker and (marker[1][0] != "`" or "`" not in marker[2]):
+        elif not in_comment and marker and (marker[1][0] != "`" or "`" not in marker[2]):
             fence = marker[1]
-            rendered_lines.append("")
-        else:
-            rendered_lines.append(line)
-    return "\n".join(rendered_lines)
+        # An indented code block cannot interrupt a paragraph.
+        elif in_comment or in_paragraph or not re.match(r" {4}| {0,3}\t", line):
+            visible, in_comment = _visible_pr_text(line, in_comment)
+        in_paragraph = bool(visible.strip()) and not re.match(r" {0,3}#{1,6}(?:[ \t]|$)", visible)
+        rendered_lines.append(visible)
+        if raw.endswith("\n"):
+            rendered_lines.append("\n")
+    return "".join(rendered_lines)
 
 
 def validate_pr_metadata(title: str, body: str) -> None:
-    title_match = re.fullmatch(r"(ANY-[1-9][0-9]*) - \S.*", title)
+    title_match = re.fullmatch(rf"({LINEAR_ISSUE_KEY}) - \S.*", title)
     if title_match is None:
         raise HarnessError(
-            'Invalid PR title. Required format: "ANY-<number> - <summary>"'
+            'Invalid PR title. Required format: "DEV-<number> - <summary>" '
+            'or "ANY-<number> - <summary>".'
         )
 
     sections = re.findall(
-        r"^## Linear issue[ \t]*(?:\n|$)(.*?)(?=^#{1,2}(?:[ \t]|$)|\Z)",
-        without_fenced_code_blocks(body),
+        r"^ {0,3}## Linear issue[ \t]*(?:\n|\Z)(.*?)(?=^ {0,3}#{1,2}(?:[ \t]|$)|\Z)",
+        _visible_pr_markdown(body),
         re.MULTILINE | re.DOTALL,
     )
     if len(sections) != 1:
@@ -3108,14 +3137,14 @@ def validate_pr_metadata(title: str, body: str) -> None:
             "The PR body must contain exactly one rendered '## Linear issue' section."
         )
 
-    urls = re.findall(r"https?://[^\s<>]+", sections[0])
+    # A closing Markdown link can be followed immediately by another link.
+    urls = re.findall(r"https?://[^\s<>)]+", sections[0])
     linear_urls = [
-        url.rstrip(")") for url in urls
-        if re.match(r"https?://linear\.app(?:/|:|$)", url, re.IGNORECASE)
+        url for url in urls if re.match(r"https?://linear\.app(?:/|:|$)", url, re.IGNORECASE)
     ]
     issue = (
         re.fullmatch(
-            r"https://linear\.app/paveldik/issue/(ANY-[1-9][0-9]*)(?:/[A-Za-z0-9_-]+)?/?",
+            rf"https://linear\.app/paveldik/issue/({LINEAR_ISSUE_KEY})(?:/[A-Za-z0-9_-]+)?/?",
             linear_urls[0],
         )
         if len(linear_urls) == 1 else None
@@ -3123,8 +3152,8 @@ def validate_pr_metadata(title: str, body: str) -> None:
     if issue is None:
         raise HarnessError(
             "The PR body must contain exactly one full Linear issue URL in "
-            "the '## Linear issue' section: https://linear.app/paveldik/issue/ANY-<number> "
-            "(optional /slug)."
+            "the '## Linear issue' section: https://linear.app/paveldik/issue/<key> "
+            "with DEV-<number> or ANY-<number> and an optional /slug."
         )
     if title_match[1] != issue[1]:
         raise HarnessError(

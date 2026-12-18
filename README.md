@@ -1,11 +1,16 @@
 # AnyToolAI Portal
 
-The AnyToolAI Portal brings together a product-first home and catalog,
+The current AnyToolAI Portal brings together a product-first home and catalog,
 substantial product pages, presentation-only pricing navigation, direct account
 entry, and a product-centric cabinet with identity and legal-consent flows.
 Each production deployment serves one contour (compliance zone). This
 repository currently implements the `ru` contour; route locale does not select
 a contour.
+
+For the planned DEV-1041 redesign, start with the
+[two workshops, subscriptions and account requirements](docs/PRODUCT.md#planned-portal-redesign)
+and [mockups and UI Kit](docs/DESIGN.md#planned-visual-direction).
+The routes and behavior below describe the existing implementation.
 
 It contains a Next.js web application, a FastAPI identity/legal/billing API,
 PostgreSQL persistence, and provider-neutral external-billing reconciliation
@@ -49,8 +54,9 @@ in [ARCHITECTURE.md](ARCHITECTURE.md).
 
 External Billing owns commercial billing truth and lifecycle. The Portal owns
 identity/legal, subscription observation/projection, reconciliation/recovery and
-local paid-access authority and revisioned invalidation delivery. Platform
-Kernel owns technical product/metric identity, actual usage, and quota enforcement.
+local paid-access authority and revisioned invalidation delivery. Each configured
+backend owns its technical product and metric identity, actual usage and quota
+enforcement. Kernel is the first implemented consumer.
 The component historically named
 “Payments Portal” in the accepted ADR/design records is this Portal backend
 boundary; those records retain their authority and historical names.
@@ -61,9 +67,9 @@ source-backed offers, purchase/Widget actions and reconciliation/recovery;
 Step 9 supplies confirmed access in the existing per-product slots.
 Parent Step 10 (ANY-766) implements actual usage/quota
 integration. UI “not ready/unknown” does not establish
-no subscription, no access, or zero usage/quota. The approved RU mockup supplies
-product/visual direction; evolved Bundle 3 is its canonical implementation
-design system, using navy/amber, flat dark panels and compact styling.
+no subscription, no access, or zero usage/quota. Bundle 3 implements the
+existing ANY-539 navy and amber design and remains the shared design system
+for the redesign.
 
 ## Start here
 
@@ -196,16 +202,16 @@ same `ru` contour, with `ru` as the default locale:
 ```text
 /[locale]
 /[locale]/products
-/[locale]/products/document-summary
-/[locale]/products/prompt-optimizer
+/[locale]/products/[product_id]
 /[locale]/pricing
 /[locale]/account
+/[locale]/backend/authorize
 /[locale]/forgot-password
 /[locale]/reset-password
 /[locale]/verify-email
 ```
 
-`/pricing` is localized presentation/navigation only: an honest not-ready state,
+`/[locale]/pricing` currently shows a localized not-ready state,
 localized metadata and safe home/products links, without offers, prices or
 purchase controls. Authoritative commercial facts remain parent ANY-504 Step 6;
 purchase/provider Widget behavior remains Step 7. `/[locale]/account` is the direct
@@ -219,9 +225,9 @@ The transitional pre-production `/{locale}/auth-checkout` and
 routes because there is no production compatibility obligation for them. Future
 production route changes require their own compatibility decision.
 
-ANY-636 required no new Portal HTTP API: existing generated auth contracts and
-canonical legal assets supply the current server facts, while product discovery
-uses frontend presentation metadata. Future web-consumed Portal APIs follow the
+Product discovery uses the Portal catalog API. The `[product]` route segment
+receives a real `product_id`. Existing generated auth contracts and canonical
+legal assets retain their ownership. Future web-consumed Portal APIs follow the
 ANY-541 backend Pydantic → named OpenAPI → repository generation → generated
 TypeScript wire contracts → shared API transport trust boundary.
 
@@ -340,8 +346,9 @@ repository. No direct-provider runtime exists in this repository.
   matrix and remote/live acceptance are deferred to ANY-767.
 - The owner-approved [live-source admission amendment](docs/superpowers/specs/2026-10-15-live-source-commercial-admission-design-amendment.md)
   requires live Kernel/LBX checks for offer publication and each new purchase,
-  without periodic source-catalog mirrors. ANY-709 Step 1 now uses direct versioned product links, source-backed Kernel
-  discovery and selected current LBX offers. Immutable links/history stay in
+  without periodic source-catalog mirrors. Current discovery uses configured
+  product sources, direct versioned links and selected current LBX offers.
+  Immutable links/history stay in
   PostgreSQL; ordinary repricing needs no link republication. See the
   [normal LBX runbook](docs/engineering/ANY-709-billing-runbook.md). Paid-access,
   subscription trust/reconciliation and AccessSnapshot rules are unchanged.

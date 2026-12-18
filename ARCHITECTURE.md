@@ -223,7 +223,7 @@ See the [Step 3 runbook](docs/engineering/ANY-709-billing-runbook.md#purchase-ap
   resolutions. ANY-765 adds local paid projection, allowances, revisions/outbox,
   deadline reductions and `GET /api/paid-access`. Webhook inbox rows are retained
   history without a runtime writer; ANY-766 Step 7 implements claimed Kernel delivery.
-- **Presentation** — locale-prefixed product-first home, catalog,
+- **Current presentation** — locale-prefixed product-first home, catalog,
   product detail pages, pricing placeholder, direct account/auth entry,
   product-centric cabinet, recovery, verification, and
   canonical RU legal pages. Ordinary Portal-owned UI and metadata are localized
@@ -234,7 +234,7 @@ See the [Step 3 runbook](docs/engineering/ANY-709-billing-runbook.md#purchase-ap
   access, or zero usage/quota. These slots are local view composition, not new
   HTTP contracts or domain models.
 
-### Current routes after ANY-664 Step 6
+### Current Portal routes
 
 ```text
 /[locale]
@@ -242,6 +242,7 @@ See the [Step 3 runbook](docs/engineering/ANY-709-billing-runbook.md#purchase-ap
 /[locale]/products/[product_id]
 /[locale]/pricing
 /[locale]/account
+/[locale]/backend/authorize
 /[locale]/forgot-password
 /[locale]/reset-password
 /[locale]/verify-email
@@ -276,12 +277,14 @@ Steps 14/15 implement actual cabinet usage/remaining from each saved backend
 owner. Step 11 does not add another
 backend's product UI or browser launch.
 
-`/pricing` and public Pricing navigation are presentation-only: localized
-metadata, an honest unavailable/not-ready state and home/products links. The
-pricing feature makes no API calls and owns no commercial facts or purchase
-controls. Evolved Bundle 3 encodes the approved RU mockup's navy/amber,
-flat/compact visual direction across these surfaces; the mockup's demo facts
-are excluded from runtime authority.
+The current `/[locale]/pricing` placeholder has localized metadata and
+home/products links. It makes no API calls and has no purchase controls.
+The [planned DEV-1041 redesign](docs/PRODUCT.md#planned-portal-redesign)
+replaces this placeholder with source-backed individual offers and changes
+discovery and account navigation. These changes preserve billing, identity,
+access and usage ownership. Saved result history requires separate contracts
+with the services that own the results. See the
+[design guide](docs/DESIGN.md#planned-visual-direction) for UI scope.
 
 Under the [accepted live-source amendment](docs/superpowers/specs/2026-10-15-live-source-commercial-admission-design-amendment.md), ANY-504 Step 6 supplies live-verified, approved immutable commercial mappings; Step 7
 supplies purchase/Widget actions; Step 8 supplies reconciled state and recovery

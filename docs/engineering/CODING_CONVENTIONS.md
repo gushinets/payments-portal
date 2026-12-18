@@ -495,8 +495,9 @@ only numeric/boolean location metadata, never free-form identifiers.
    or timezone.
 5. Use the locale-aware navigation exports in `src/i18n/navigation.ts` for
    normal links, redirects, and route construction. Do not hardcode `/ru` for
-   ordinary application navigation. Generated canonical RU legal paths are the
-   intentional exception.
+   ordinary application navigation. Generated canonical RU legal paths stay
+   RU-only. The [planned Blog link](../PRODUCT.md#planned-portal-redesign)
+   targets a separate application and keeps its fixed `/ru/blog` path.
 6. Canonical and alternate metadata must use the explicit server/build-side
    `APP_PUBLIC_BASE_URL` origin; next-intl does not own alternate metadata.
 7. Generated legal routes remain canonical and RU-only and do not receive fake

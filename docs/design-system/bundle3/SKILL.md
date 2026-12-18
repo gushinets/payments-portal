@@ -1,20 +1,22 @@
 ---
 name: anytoolai-bundle3-design
-description: Canonical navy, amber and compact design system for AnyToolAI Portal UI work.
+description: Apply Bundle 3 to AnyToolAI Portal UI work using the DEV-1041 redesign references or the existing ANY-539 baseline according to ticket scope.
 ---
 
 # AnyToolAI Bundle 3 Design System
 
-Use this reference for every visual change in the AnyToolAI Portal. The approved
-ANY-539 RU Portal mockup supplied as the local visual reference during
-implementation defines the product/visual target; Bundle 3 is its single
-canonical implementation encoding.
-Use the mockup for hierarchy, density, palette, typography, surfaces and layout,
-without copying its demo or business/runtime facts. The
-machine-readable values in [tokens.json](tokens.json) are canonical when prose
-and code disagree. Never create a second theme or token source.
+For **DEV-1041 and its delivery tickets**, use the
+[planned product scope](../../PRODUCT.md#planned-portal-redesign) and
+[archive and UI Kit](../../DESIGN.md#planned-visual-direction) for affected
+screens. These references supersede the current visual, typography, surface,
+component and layout examples below. Keep the accessibility and data rules
+for every screen. Update Bundle 3 in place during step 1.1.
 
-## Visual identity
+For **maintenance of unchanged screens**, use the ANY-539 baseline below.
+[tokens.json](tokens.json) is the sole implementation source for both scopes.
+Refresh CSS with `npm run generate`. Never copy demo data or mockup CSS.
+
+## Current visual identity
 
 - Flat deep navy page background: `background` (`#07101f`).
 - Opaque dark-blue surfaces: `surfaceCard` (`#0d1929`), `surfaceHover`
@@ -40,9 +42,9 @@ accent. The legacy `gradients.accent` and `gradients.headline` slots now contain
 flat amber fills; their names do not require gradient actions or headings.
 Newly styled surfaces use semantic color tokens directly.
 
-## Typography
+## Current typography
 
-Manrope is the target `headline` and `body` family for both public
+Manrope is the existing `headline` and `body` family for both public
 and application surfaces, with a sans-serif fallback. Use weights 400–800:
 
 - Public display: 32px on mobile up to 56px on desktop, weight 800,
@@ -57,12 +59,12 @@ and application surfaces, with a sans-serif fallback. Use weights 400–800:
 DM Mono remains the optional `mono` family for code/technical values. Ordinary
 numbers, dates and badges use the body family; monospacing is not mandatory.
 The ANY-636 Cyrillic coverage correction replaces the original Plus Jakarta
-Sans family, which lacks basic Cyrillic U+0400–U+045F. Load Manrope through
+Sans family, which lacks basic Cyrillic U+0400–U+045F. The app loads Manrope through
 `next/font/google` with Cyrillic and Latin subsets across all seven locales.
 Declaring a token does not load a font. Do not add a remote CSS `@import` or
 copy the mockup's Google Fonts import. Preserve readable fallbacks while loading.
 
-## Surface levels
+## Current surface levels
 
 - Page/workspace: opaque `background`, with no required radial glow layers.
 - Navigation: opaque `surfaceNav` by default; an optional near-opaque treatment
@@ -81,7 +83,7 @@ Opaque surfaces do not require an exception. Decorative borders need not carry
 control/state meaning; essential control boundaries must have sufficient
 contrast, using `borderStrong` when appropriate.
 
-## Components
+## Current components
 
 - Primary button: flat `accentDeep` fill, dark `accentForeground` text,
   8px `button` radius. Larger hero actions may use 11–12px radii. No required
@@ -121,7 +123,7 @@ contrast, using `borderStrong` when appropriate.
 ## Prohibited patterns
 
 - Page-local palettes or a parallel theme/token authority
-- Restoring mandatory purple/indigo glows, glass/bento cards or gradient actions
+- Applying a visual treatment outside the approved scope of a screen
 - Unapproved replacement font identities or new remote CSS font imports
 - Excessive brand/status decoration, heavy shadows or blur on every surface
 - Unverified provider, tariff, subscription, access, usage or legal facts
