@@ -1213,17 +1213,24 @@ _COMPOSE_VALUE_OPTIONS = frozenset({
 
 
 _RUN_VALUE_OPTIONS = frozenset({
-    "--cap-add", "--cap-drop", "--entrypoint", "--env", "-e", "--env-from-file", "--label", "-l",
-    "--name", "--publish", "-p", "--user", "-u", "--volume", "-v", "-w",
+    "--cap-add", "--cap-drop", "--entrypoint", "--env", "--env-from-file", "--label",
+    "--name", "--publish", "--user", "--volume",
 })
 
+# Both subcommands use -t for TTY, unlike the timeout option on down.
+# -p selects the project on exec and a published port on run. Both take a value.
+_EXEC_SHORT_VALUES = frozenset({"-e", "-f", "-p", "-u", "-w"})
+_RUN_SHORT_VALUES = _EXEC_SHORT_VALUES | {"-l", "-v"}
 
-def _compose_short_options(item: str, options: Iterator[str]) -> Iterator[tuple[str, str | None]]:
+
+def _compose_short_options(
+    item: str, options: Iterator[str], value_flags: frozenset[str],
+) -> Iterator[tuple[str, str | None]]:
     """Read one exec/run flag group without rewriting the command passed to Compose."""
     group = item[1:]
     while group:
         flag, group = "-" + group[0], group[1:]
-        if flag in _RUN_VALUE_OPTIONS or flag in _COMPOSE_VALUE_OPTIONS:
+        if flag in value_flags:
             # A value-taking flag owns the entire suffix, or the next argument.
             value = group.removeprefix("=") if group else next(options, None)
             if value is None:
@@ -1243,7 +1250,7 @@ def _exec_environment_names(options: Iterator[str]) -> frozenset[str]:
         if item == "--" or not item.startswith("-"):
             break
         if not item.startswith("--"):
-            for flag, value in _compose_short_options(item, options):
+            for flag, value in _compose_short_options(item, options, _EXEC_SHORT_VALUES):
                 if flag == "-e" and value and "=" not in value:
                     names.add(value)
             continue
@@ -1282,7 +1289,7 @@ def _compose_web_action(arguments: tuple[str, ...]) -> _ComposeWebAction:
                 services.extend(options)
             break
         if command == "run" and item.startswith("-") and not item.startswith("--"):
-            for short, argument in _compose_short_options(item, options):
+            for short, argument in _compose_short_options(item, options, _RUN_SHORT_VALUES):
                 if short in {"-d", "-h"}:
                     option = "--detach" if short == "-d" else "--help"
                     flags[option] = argument is None or _compose_boolean(option, argument)

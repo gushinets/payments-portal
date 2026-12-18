@@ -228,6 +228,13 @@ environment and published port values. Check both directions of the Caddy
 classification, including a variable named caddy, and preserve the original
 argument vector and the no-dependencies override.
 
+## TTY flags in exec and run
+
+Six cases failed on `28b774b3`. Check grouped and separated TTY flags
+before an environment option or service. A command argument named caddy
+after the api service must remain opaque. The existing `down -t 3` case
+continues to exercise the separate timeout interpretation.
+
 ## Follow-up after merge
 
 Confirm CodeQL alert #7 against the updated default branch. Review any
