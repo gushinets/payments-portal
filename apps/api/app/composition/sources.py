@@ -3,10 +3,11 @@ from __future__ import annotations
 import asyncio
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 
 import httpx
 
+from app.composition.catalog_discovery import CatalogDiscovery, discovery_policy
 from app.core.settings import Settings
 from app.core.errors import AppError
 from app.domains.catalog.contracts import SourceProvenance
@@ -40,6 +41,7 @@ class SourceResources:
     lbx_error: str | None = None
     billing: PreflightAdmission | None = None
     technical_sources: tuple[TechnicalSource, ...] = ()
+    discovery: CatalogDiscovery | None = None
 
     def technical_source(self, product_id: str, *, expected: TechnicalOwnership | None = None) -> TechnicalSource:
         if self.technical_sources:
@@ -103,6 +105,8 @@ async def source_resources(
             max_waiting=4,
         )
     )
+    catalog_policy = discovery_policy(configuration)
+    discovery_connections = configuration.preflight_max_active + catalog_policy.max_active
     kernel = (
         PlatformKernelClient(
             configuration,
@@ -110,6 +114,7 @@ async def source_resources(
                 SourceProvenance.SIMULATED if configuration.kernel_mock_enabled else SourceProvenance.CONFIGURED_SOURCE
             ),
             transport=kernel_transport,
+            max_connections=None if configuration.backend_consumers else discovery_connections,
         )
         if configuration.kernel_base_url
         else None
@@ -127,19 +132,33 @@ async def source_resources(
                 ),
                 connection=ManifestConnection(consumer.backend_base_url, consumer.portal_to_backend_current_secret),
                 transport=kernel_transport,
+                max_connections=discovery_connections if consumer.allowed_products else None,
             ),
         )
         for consumer in configuration.backend_consumers
     )
     lbx_error = configuration.lbx_configuration_error
     lbx = LbxServerClient(configuration, transport=lbx_transport) if lbx_error is None else None
+    resources = SourceResources(admission, kernel, lbx, lbx_error, billing, technical_sources)
+    discovery = (
+        CatalogDiscovery(
+            resources.discovery_sources(),
+            policy=catalog_policy,
+            source_timeout_seconds=configuration.catalog_source_timeout_seconds,
+        )
+        if technical_sources or kernel is not None
+        else None
+    )
     try:
-        yield SourceResources(admission, kernel, lbx, lbx_error, billing, technical_sources)
+        yield replace(resources, discovery=discovery)
     finally:
-        # Pending source cleanup still owns this client's HTTP resources.
-        # Propagate the bounded drain failure without closing underneath it.
-        await billing.aclose()
-        await admission.aclose()
+        # A pending drain still owns the shared HTTP client.
+        drains = [billing.aclose(), admission.aclose()]
+        if discovery is not None:
+            drains.append(discovery.aclose())
+        for result in await asyncio.gather(*drains, return_exceptions=True):
+            if isinstance(result, BaseException):
+                raise result
         try:
             async with asyncio.timeout(configuration.preflight_cleanup_timeout_seconds):
                 results = await asyncio.gather(

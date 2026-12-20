@@ -11,6 +11,7 @@ from sqlalchemy import func, select
 from sqlalchemy.orm import Session, sessionmaker
 
 from app.composition.billing_operator import reconcile_purchase, resolve_review
+from app.domains.billing.reconciliation_evidence import SUBSCRIPTION_POINT_SCHEMA, retained_subscription_point
 from app.composition.purchases import recover_financial
 from app.core.errors import AppError
 from app.domains.billing import operator_review
@@ -298,7 +299,7 @@ async def test_billing_recovery_cli_atomic_audit_rollback(
         request = resolution_request(purchase, evidence(factory, purchase), bind=True)
     before = service.read_purchase(factory, purchase.user_id, purchase.id)
     with factory() as db:
-        observations = db.scalar(select(func.count()).select_from(BillingStateObservation))
+        observations = set(db.scalars(select(BillingStateObservation.observation_id)))
 
     def fail(*args: object, **kwargs: object) -> None:
         raise RuntimeError("injected audit failure")
@@ -310,7 +311,20 @@ async def test_billing_recovery_cli_atomic_audit_rollback(
     assert before == after
     with factory() as db:
         assert db.get(ManualReviewCase, request.case_id).case_state == "open"
-        assert db.scalar(select(func.count()).select_from(BillingStateObservation)) == observations
+        appended = list(
+            db.scalars(
+                select(BillingStateObservation).where(BillingStateObservation.observation_id.not_in(observations))
+            )
+        )
+        if mode == "restore":
+            [retained] = appended
+            assert retained.evidence_schema_version == SUBSCRIPTION_POINT_SCHEMA
+            assert retained_subscription_point(retained, "567").point_read_at == retained.observed_at
+            assert db.get(ExternalSubscription, retained.subscription_id).latest_observation_id in observations
+        else:
+            assert not appended
+            operation = next(op for op in after.operations if op.kind == Kind.SUBSCRIPTION)
+            assert operation.point_history.latest.provider_object_id == "567"
     unchanged_authority(factory, purchase)
 
 
@@ -427,6 +441,8 @@ async def test_billing_recovery_cli_binding_rejects_fence_changed_during_source_
     with factory() as db:
         assert db.get(ManualReviewCase, request.case_id).case_state == "open"
         assert db.get(ExternalCreateOperation, op.id).bound_external_object_id is None
+    current = service.read_purchase(factory, purchase.user_id, purchase.id)
+    assert next(item for item in current.operations if item.id == op.id).point_history is None
     unchanged_authority(factory, purchase)
 
 

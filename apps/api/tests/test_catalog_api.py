@@ -231,7 +231,7 @@ async def test_catalog_empty_source_is_distinct_from_source_failure_and_unknown_
             detail = await http.get("/api/catalog/products/unknown")
     assert listing.headers["cache-control"] == detail.headers["cache-control"] == "no-store"
     if source_available:
-        assert listing.status_code == 200 and listing.json() == {"products": []}
+        assert listing.status_code == 200 and listing.json() == {"products": [], "completeness": "complete"}
         assert detail.status_code == 404 and detail.json()["detail"]["code"] == "catalog_product_not_found"
     else:
         assert listing.status_code == detail.status_code == 503
@@ -275,3 +275,12 @@ def test_any709_step1_openapi_keeps_named_normalized_contracts() -> None:
     assert schema["components"]["schemas"]["CatalogMoney"]["properties"]["recurring_amount"]["type"] == "string"
     for path in ("/api/catalog/products", "/api/catalog/products/{product_id}"):
         assert "$ref" in schema["paths"][path]["get"]["responses"]["200"]["content"]["application/json"]["schema"]
+
+
+def test_discovery_openapi_declares_completeness_and_retryable_errors() -> None:
+    schema = create_app().openapi()
+    components = schema["components"]["schemas"]
+    assert components["CatalogCompleteness"]["enum"] == ["complete", "partial"]
+    assert components["CatalogListFailureReason"]["enum"] == ["kernel_not_configured", "catalog_sources_unavailable"]
+    responses = schema["paths"]["/api/catalog/products"]["get"]["responses"]
+    assert responses["503"]["content"]["application/json"]["schema"]["$ref"].endswith("/CatalogListErrorResponse")

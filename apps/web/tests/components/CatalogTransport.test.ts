@@ -21,12 +21,17 @@ describe("anonymous catalog through the shared transport", () => {
   it("omits Authorization on list/detail and encodes opaque product IDs", async () => {
     fetchMock.mockResolvedValueOnce(Response.json({ products: [simulatedProduct] }))
       .mockResolvedValueOnce(Response.json(simulatedProduct));
-    await expect(getCatalogProducts()).resolves.toEqual({ products: [simulatedProduct] });
+    await expect(getCatalogProducts()).resolves.toEqual({ completeness: "complete", products: [simulatedProduct] });
     await expect(getCatalogProduct("opaque/id ?#")).resolves.toEqual(simulatedProduct);
     expect(fetchMock.mock.calls[1][0]).toEqual(expect.stringContaining("/products/opaque%2Fid%20%3F%23"));
     for (const [, options] of fetchMock.mock.calls) {
       expect(new Headers(options?.headers).has("Authorization")).toBe(false);
     }
+  });
+
+  it("preserves explicit partial completeness", async () => {
+    fetchMock.mockResolvedValueOnce(Response.json({ completeness: "partial", products: [] }));
+    await expect(getCatalogProducts()).resolves.toEqual({ completeness: "partial", products: [] });
   });
 
   it("preserves authenticated GET headers", async () => {

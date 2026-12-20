@@ -47,6 +47,24 @@ def test_production_rejects_non_postgresql_database(database_url: str) -> None:
     assert "private-value" not in str(error.value)
 
 
+@pytest.mark.parametrize(
+    "app_env,explicit_url",
+    [("production", True), ("test", True), ("development", False)],
+)
+def test_missing_database_password_is_rejected_outside_direct_development(app_env: str, explicit_url: bool) -> None:
+    environment = {
+        **DEFAULT_API_TEST_ENV,
+        "APP_ENV": app_env,
+        "APP_PUBLIC_BASE_URL": "https://portal.example.com",
+        "CORS_ALLOW_ORIGINS": "https://portal.example.com",
+        "DATABASE_URL": "postgresql+psycopg://localhost:5432/synthetic_explicit" if explicit_url else "",
+    }
+    environment.pop("POSTGRES_PASSWORD", None)
+    with patch.dict(os.environ, environment, clear=True), pytest.raises(ValidationError) as error:
+        Settings(_env_file=None)
+    assert ("postgres_password",) in {item["loc"] for item in error.value.errors(include_input=False)}
+
+
 @pytest.mark.parametrize("app_env", ["test", "development"])
 def test_sqlite_remains_supported_outside_production(app_env: str) -> None:
     assert settings_for("sqlite+pysqlite:///:memory:", app_env).database_url == "sqlite+pysqlite:///:memory:"

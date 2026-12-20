@@ -116,7 +116,9 @@ command output to `.harness/ci/postgres-pytest.log`. After a successful
 PostgreSQL test step, CI uploads the merged JUnit as `postgres-test-results`.
 The diagnostics upload includes available files in `.harness/ci/` and
 `.harness/api-tests/` on failure or cancellation. Docker logs are collected on
-failure. See the [CI workflow](../../.github/workflows/ci.yml) for the
+failure. The browser job retains `playwright-evidence` for 7 days when the job
+is successful at upload time and 14 days after a failure or cancellation.
+See the [CI workflow](../../.github/workflows/ci.yml) for the
 exact commands; local checks do not establish remote CI success.
 
 ## Test environment and server lifecycle
@@ -216,8 +218,10 @@ python -c "from scripts.repo import runtime_config; print(runtime_config().test_
 ```
 
 From the repository root, restore `runtime.json` with that offset. The example
-uses offset `37` and preserves the existing `runtime.env` and its application
-settings. Then start the dedicated test server.
+uses offset `37` and leaves the existing `runtime.env` untouched during
+recovery. The next development launch regenerates that file from metadata.
+Keep application settings in the root `.env` or shell. Treat legacy files
+and backups as sensitive. Then start the dedicated test server.
 
 ```bash
 python -c "

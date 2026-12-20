@@ -40,7 +40,7 @@ def test_password_reset_email_token_and_session_revocation(monkeypatch: pytest.M
     sent_messages: list[tuple[str, str, RouteLocale, int]] = []
     reset_token = "known-reset-token-value-with-enough-entropy"
 
-    def fake_make_password_reset_token() -> tuple[str, str, datetime]:
+    def fake_make_reset_token() -> tuple[str, str, datetime]:
         token_hash = hashlib.sha256(reset_token.encode("utf-8")).hexdigest()
         return (
             reset_token,
@@ -50,8 +50,8 @@ def test_password_reset_email_token_and_session_revocation(monkeypatch: pytest.M
 
     monkeypatch.setattr(
         password_reset_service,
-        "make_password_reset_token",
-        fake_make_password_reset_token,
+        "make_reset_token",
+        fake_make_reset_token,
     )
     monkeypatch.setattr(
         password_reset_service,
@@ -146,7 +146,7 @@ def test_out_of_bounds_password_does_not_consume_reset_token(length: int, monkey
     reset_token = "policy-reset-token-value-with-enough-entropy"
     monkeypatch.setattr(
         password_reset_service,
-        "make_password_reset_token",
+        "make_reset_token",
         lambda: (
             reset_token,
             hashlib.sha256(reset_token.encode("utf-8")).hexdigest(),
@@ -526,7 +526,7 @@ def test_password_reset_confirm_invalidates_other_outstanding_reset_tokens(
             datetime.now(timezone.utc) + timedelta(minutes=30),
         )
 
-    monkeypatch.setattr(password_reset_service, "make_password_reset_token", make_token)
+    monkeypatch.setattr(password_reset_service, "make_reset_token", make_token)
     monkeypatch.setattr(
         password_reset_service,
         "send_password_reset_email",

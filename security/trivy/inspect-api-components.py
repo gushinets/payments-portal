@@ -102,6 +102,7 @@ def elf_dynamic_info(data: bytes) -> dict[str, object] | None:
     def string(table: bytes, start: int) -> str:
         return table[start:].split(b"\0", 1)[0].decode(errors="replace")
 
+    soname: str | None = None
     needed: list[str] = []
     rpath: list[str] = []
     runpath: list[str] = []
@@ -115,6 +116,10 @@ def elf_dynamic_info(data: bytes) -> dict[str, object] | None:
         if section[1] == 6:
             for n in range(0, len(payload), section[9] or 16):
                 tag, value = struct.unpack_from("<qQ", payload, n)
+                if tag == 14:
+                    if soname is not None:
+                        raise ValueError("Duplicate ELF SONAME")
+                    soname = string(strings, value)
                 target = {1: needed, 15: rpath, 29: runpath}.get(tag)
                 if target is not None:
                     target.append(string(strings, value))
@@ -128,6 +133,7 @@ def elf_dynamic_info(data: bytes) -> dict[str, object] | None:
                 elif name and info >> 4 in (1, 2) and other & 3 in (0, 3):
                     exported.append(string(strings, name))
     return {
+        "soname": soname,
         "needed": needed,
         "rpath": rpath,
         "runpath": runpath,

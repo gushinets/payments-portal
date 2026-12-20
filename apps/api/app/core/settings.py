@@ -76,7 +76,9 @@ class Settings(BaseSettings):
     cors_allow_origins: Annotated[tuple[str, ...], NoDecode]
     postgres_db: Annotated[str, StringConstraints(strip_whitespace=True, min_length=1)]
     postgres_user: Annotated[str, StringConstraints(strip_whitespace=True, min_length=1)]
-    postgres_password: Annotated[str, StringConstraints(strip_whitespace=True, min_length=1)]
+    postgres_password: Annotated[str, StringConstraints(strip_whitespace=True, min_length=1)] | None = Field(
+        default=None, validate_default=True
+    )
     postgres_host: Annotated[str, StringConstraints(strip_whitespace=True, min_length=1)]
     postgres_port: int
     smtp_host: str = ""
@@ -95,6 +97,8 @@ class Settings(BaseSettings):
     # Deployment supplies its supported clock guarantee; no guessed default.
     paid_access_clock_skew_seconds: int | None = Field(default=None, gt=0, lt=300)
     # Application policy, in seconds/bytes/operations; not a source-provider SLA.
+    catalog_source_timeout_seconds: float = Field(default=2.0, ge=0.001, le=120, allow_inf_nan=False)
+    catalog_total_timeout_seconds: float = Field(default=3.0, ge=0.001, le=120, allow_inf_nan=False)
     preflight_total_timeout_seconds: float = Field(default=10.0, gt=0, le=120, allow_inf_nan=False)
     preflight_cleanup_timeout_seconds: float = Field(default=0.25, gt=0, le=5, allow_inf_nan=False)
     preflight_max_active: int = Field(default=8, ge=1, le=128)
@@ -220,6 +224,8 @@ class Settings(BaseSettings):
         if not isinstance(data, dict):
             return data
         if str(data.get("database_url") or "").strip():
+            if data.get("app_env") == AppEnv.DEVELOPMENT and data.get("postgres_password") == "":
+                return {**data, "postgres_password": None}
             return data
 
         postgres_db = str(data.get("postgres_db") or "").strip()
@@ -254,6 +260,15 @@ class Settings(BaseSettings):
                 return url.set(drivername="postgresql+psycopg").render_as_string(hide_password=False)
             if url.drivername != "postgresql+psycopg":
                 raise ValueError("Production DATABASE_URL must use psycopg")
+        return value
+
+    @field_validator("postgres_password")
+    @classmethod
+    def require_postgres_password(cls, value: str | None, info: ValidationInfo) -> str | None:
+        # A derived URL already requires the password. Only an explicit
+        # development URL can stand alone as the connection input.
+        if value is None and (info.data.get("app_env") != AppEnv.DEVELOPMENT or not info.data.get("database_url")):
+            raise ValueError("POSTGRES_PASSWORD is required")
         return value
 
     @field_validator("cors_allow_origins")

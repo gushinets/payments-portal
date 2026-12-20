@@ -15,6 +15,7 @@ from app.infrastructure.preflight import PreflightBudget, PreflightDeadlineExcee
 from app.integrations.kernel.client import (
     KernelAuthenticationFailed,
     KernelManifestInvalid,
+    KernelPoolTimeout,
     KernelScopeForbidden,
     KernelScopeMismatch,
     KernelTimeout,
@@ -24,6 +25,7 @@ from apps.api.tests.support.kernel import (
     CONTRACT,
     EXPECTED_DIGEST,
     TOKEN,
+    TLSReadFailureStream,
     independent_digest,
     kernel_settings,
     manifest_fixture,
@@ -322,6 +324,27 @@ async def test_bounded_subtimeout_retries_then_safe_timeout_failure() -> None:
         assert sources.preflight.active_count == 0
     assert requests == 2
     assert TOKEN not in str(error.value)
+
+
+async def test_tls_body_failure_is_retryable_and_releases_admission() -> None:
+    streams: list[TLSReadFailureStream] = []
+
+    def respond(_: httpx.Request) -> httpx.Response:
+        assert all(stream.closed for stream in streams)
+        stream = TLSReadFailureStream()
+        streams.append(stream)
+        return httpx.Response(200, headers={"content-type": "application/json"}, stream=stream)
+
+    async with source_resources(
+        kernel_settings(kernel_max_retries=1, kernel_retry_delay_seconds=0, preflight_max_active=1),
+        kernel_transport=httpx.MockTransport(respond),
+    ) as sources:
+        async with sources.preflight.operation() as budget:
+            with pytest.raises(KernelUnavailable):
+                await sources.require_kernel().fetch_manifest(budget=budget)
+        assert len(streams) == 2
+        assert all(stream.closed for stream in streams)
+        assert sources.preflight.active_count == sources.preflight.waiting_count == 0
 
 
 @pytest.mark.parametrize("status", [401, 403])
@@ -671,3 +694,29 @@ async def test_complete_http_body_cleanup_retains_slot_after_cancellation_or_dea
             for task in tasks:
                 if task.done() and not task.cancelled():
                     task.exception()
+
+
+@pytest.mark.parametrize("retry_pool_timeout,expected_calls", [(True, 2), (False, 1)])
+async def test_manifest_pool_timeout_preserves_other_callers_retry_policy(
+    retry_pool_timeout: bool, expected_calls: int
+) -> None:
+    calls = 0
+
+    def respond(request: httpx.Request) -> httpx.Response:
+        nonlocal calls
+        calls += 1
+        if calls == 1:
+            raise httpx.PoolTimeout("pool is full", request=request)
+        return httpx.Response(200, json=manifest_fixture())
+
+    config = kernel_settings(kernel_max_retries=1, kernel_retry_delay_seconds=0)
+    async with source_resources(config, kernel_transport=httpx.MockTransport(respond)) as sources:
+        async with sources.preflight.operation() as budget:
+            client = sources.require_kernel()
+            if retry_pool_timeout:
+                assert (await client.fetch_manifest(budget=budget)).manifest_version == EXPECTED_DIGEST
+            else:
+                with pytest.raises(KernelPoolTimeout):
+                    await client.fetch_manifest(budget=budget, retry_pool_timeout=False)
+        assert sources.preflight.active_count == 0
+    assert calls == expected_calls

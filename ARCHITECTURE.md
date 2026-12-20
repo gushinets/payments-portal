@@ -1,7 +1,7 @@
 # AnyToolAI Portal Architecture
 
 Status: authoritative current-state map
-Last updated: 2026-11-23
+Last updated: 2026-12-18
 
 ## System boundary
 
@@ -18,8 +18,8 @@ The current Portal combines public discovery, product detail, account/auth and
 an owned-purchase cabinet. ANY-709 implements direct product links, live current
 offers, accepted-purchase preparation and recovery, and one shared Widget for
 account viewing and verified payment. The Portal remains pre-production.
-ANY-715 supplies embedded lifecycle polling and GET-only
-recovery/inventory. ANY-765 adds local paid grants/allowances, semantic revisions,
+ANY-715 supplies embedded lifecycle polling, recovery and inventory.
+ANY-765 adds local paid grants/allowances, semantic revisions,
 an invalidation outbox, autonomous expiry and authenticated cabinet reads.
 ANY-766 Step 5 adds configured-source allowance derivation. Step 12 now serves
 authenticated consumer-filtered V3 snapshots and enforces independent policy/access
@@ -89,16 +89,18 @@ matching proof establishes finite source trust; incomplete attempts cannot
 renew it, and owned negative/conflict evidence reduces usability immediately.
 Preparation writes initial facts only; bound subscriptions use the claimed
 path. Original-operation recovery is shared by advance, worker and operator,
-including terminal originals, with one transactional binder and no financial
-replay. Initial binding can retain a negative but creates no positive trust.
+including terminal originals, with one transactional binder.
+Initial binding can retain a negative but creates no positive trust.
 ANY-765 selects primaries through complete relevant inventory and atomically
 commits paid state, semantic revision, causal audit and pending invalidation.
 The existing embedded worker owns atomic enrollment, bounded execution,
-provider-free expiry, GET-only uncertain-create recovery and bounded customer
+provider-free expiry, uncertain-create recovery and bounded customer
 inventory. Fixed two-hour deadlines pause automatic UNKNOWN recovery while
 retaining explicit GET-only exits. Permanent operation
-keys, original accepted proof and customer send leases remain authoritative;
-no background CREATE or cross-product adoption is permitted. The ANY-715 MVP
+keys, original accepted proof and customer send leases remain authoritative.
+Only the [ANY-821 worker exception](docs/architecture/decisions/0005-external-billing-boundary.md#any-821-part-2-subscription-recovery--2026-12-18)
+allows a fenced subscription repeat after a timeout or connection loss and two
+complete empty searches. Cross-product adoption remains prohibited. The ANY-715 MVP
 rebuild is polling-only: `/api/billing/lbx/webhook` has no route or enablement
 configuration. Existing inbox tables/history remain, but this build neither
 receives nor processes receipts. Shared scoped inventory uses permanent
@@ -110,9 +112,15 @@ recovery/reconciliation and audited restore-original, bind-original and
 select-primary resolutions.
 Fresh proof, expected review/evidence/fences and OS principal are rechecked in the
 shared writer; facts/binding, review audit and scheduling commit atomically.
-`select-primary` requires a bound, freshly proven eligible source; operators
-cannot supply arbitrary objects, access flags or quota. No terminal hold
-release or arbitrary rebind is implemented.
+`select-primary` requires a bound, freshly proven eligible source. Operators
+cannot rebind arbitrary objects or set access flags or quota.
+
+After draining writers, operators can use the
+[ANY-821 maintenance procedure](docs/engineering/ANY-709-billing-runbook.md#resolve-a-held-purchase-or-close-a-late-object-case-any-821)
+in nonproduction. For an eligible purchase, `resolve-purchase` verifies both
+original operations, records the outcome and releases only that purchase's hold
+in one transaction. `close-late-case` closes a specific review with fresh
+terminal proof and keeps the original IDs retired.
 
 The canonical target is defined, in precedence order, by
 [ADR 0005](docs/architecture/decisions/0005-external-billing-boundary.md), the
@@ -127,8 +135,11 @@ the current implementation, while the accepted specification bodies stay intact.
 Each publication and genuinely new purchase requires its live configured
 technical source and complete selected-offer LBX reads. ANY-709 Step 1 separates immutable product links from transient current offers
 and immutable accepted purchase snapshots. PostgreSQL retains links/history. Catalog
-listing reads enabled products from configured backend-owned manifests;
-selected detail reads current LBX values with bounded work. A current offer does not grant access. New purchase admission independently
+listing reads enabled products from configured backend-owned manifests. ANY-963 isolates
+each discovery source with independent admission and configurable source and list deadlines.
+Each new catalog request attempts the applicable sources within those limits.
+The list marks partial results and keeps the products that were found. Selected detail
+reads the product's own manifest and current LBX values with bounded work. A current offer does not grant access. New purchase admission independently
 revalidates it and pins exact terms and append-only legal evidence. See the [normal connection/link runbook](docs/engineering/ANY-709-billing-runbook.md). There are no periodic source-catalog synchronization jobs.
 ANY-766 Step 11 routes source reads by configured product ownership and writes
 versioned source/backend metadata without converting historical documents or
@@ -184,7 +195,7 @@ post-I/O session checks precede each no-store JWT response. See the runbook and
 
 ANY-709 Step 3 adds authenticated review/confirm/current/status/advance APIs,
 `billing_purchase_scope_holds`, permanent agreement/subscription operations and
-GET-only recovery. Acceptance atomically rechecks the current link and required
+explicit GET-only recovery. Acceptance atomically rechecks the current link and required
 legal versions after source I/O. The shared customer ensure remains the sole
 customer CREATE path. Financial possible-send claims permanently retain their
 original request and first-send +2h history; neither empty discovery nor elapsed

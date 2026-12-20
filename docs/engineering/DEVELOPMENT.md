@@ -14,8 +14,107 @@ npm run repo:setup
 npm run repo:up
 ```
 
-The application harness writes `.harness/runtime.json` and
-`.harness/runtime.env`. Use `npm run repo:down` for normal teardown. The
+The application harness writes worktree metadata such as ports and database
+names to `.harness/runtime.json` and `.harness/runtime.env`. Keep private
+settings in your existing local `.env` or shell. The usual commands read
+them at launch. After editing settings run `npm run repo:up -- --reuse` or
+restart the direct API process. A running container keeps its environment
+until recreated. Treat process inspection and Compose diagnostics as sensitive.
+
+The default local database role still works with existing volumes. When using
+a custom local role, supply its matching `POSTGRES_USER` and `POSTGRES_PASSWORD`
+in the shell. The harness does not rotate an existing database password.
+Compose, direct API launches and Playwright use the saved worktree database
+name and port even when the shell has unrelated `POSTGRES_DB` or `POSTGRES_PORT`
+values. Compose keeps the API and migrations on that database. Direct API
+commands accept a complete shell `DATABASE_URL` without a separate role password.
+The API still discovers dotenv settings. An explicitly cleared shell password
+takes precedence over dotenv and counts as absent with a direct development URL.
+Playwright accepts an explicit `PLAYWRIGHT_DATABASE_URL`. Teardown does not need
+the startup credentials. If `APP_PUBLIC_BASE_URL` is empty or invalid, teardown
+uses the saved worktree's local origin. Correct the value before starting again.
+
+For a custom public URL the harness uses Node.js to derive the same CORS
+origin as the web app, including international hostnames and IPv4 aliases.
+A temporary shell override reaches the requested Compose command. Commands
+such as `dc config --quiet`, `dc logs web` and API-only updates preserve the
+saved web origin used by Playwright. Recreate web to change its launch URL.
+`dc up -d caddy` includes web as a dependency and refreshes its saved URL.
+`dc up -d --no-deps caddy` leaves web and its saved URL unchanged.
+
+Before staging a launch, the harness removes private fields from an owned
+legacy runtime file using the saved port offset. During an attached web
+launch it checks for the configured public URL while Compose is running.
+It checks again when Compose exits, including after a partial failure.
+For this check, the harness reads only
+`APP_PUBLIC_BASE_URL` from the regular web container of this worktree.
+This includes stopped containers created with `dc create web` or
+`dc up --no-start web` and the web dependency of `dc run --rm caddy …`.
+A one-off web container is never the source. With `--no-recreate`, the
+existing container's URL wins. A failed build that leaves web unchanged,
+an ambiguous lookup or a different project selected with `-p` preserves
+the previous URL. If web was replaced before another service failed, the
+observed URL is recorded and Compose's failure status is preserved.
+After a failed offset change, the harness adopts the new ports only if
+Docker confirms both web and PostgreSQL bindings. If the bindings disagree,
+check the running services and rerun the launch with the intended offset.
+The harness locks metadata during inspection and publication. Each invocation
+gets a temporary file containing public interpolation settings. Worktree ports
+override stale shell values. An explicit offset or a launch without `--reuse`
+reserves the worktree until publication. If another Compose mutation is running,
+finish it and retry. This includes `dc stop` and `dc kill`, which can remove
+published port bindings. Inspection commands such as `dc ps` remain available.
+If the OS prevents cleanup, a temporary directory containing only public
+settings may remain under `.harness`. This does not change the Compose result.
+Offset changes check published web and PostgreSQL ports after Compose succeeds.
+If the bindings match neither offset, inspect the services before retrying.
+A pending JSON file allows the next command to finish an
+interrupted metadata update. Leave the lock and pending files in place.
+Playwright takes the Caddy, API and database ports from the same runtime.env
+snapshot, even if the JSON update is pending. Explicit Playwright URLs win.
+Teardown and scaling web to zero reset the saved URL only after Docker
+confirms removal, including when another service fails. This applies to
+`up --scale web=0`, `create --scale web=0` and `scale web=0`, including
+zero counts with leading zeroes. Scaling Caddy observes its web dependency even
+at zero replicas unless `--no-deps` is set.
+Diagnostics can preserve a saved public URL without Node. Launches still
+require Node for browser validation of custom URLs.
+Redefine `dc` and `portal_compose` in any open shells using the current
+examples. The functions need to return control to the harness after Docker
+exits to update Playwright's metadata.
+
+The helper recognizes explicit Boolean options such as `--no-recreate=true`
+and `--no-deps=false`. The last assignment wins when an option is repeated.
+Help and dry runs preserve the saved web URL. The original arguments are
+passed to Compose unchanged. Global options such as `--progress plain` or
+`--parallel 2` can precede the command. A scoped `dc down caddy` leaves web
+running and preserves its saved URL. Full teardown and `dc down web` reset
+the saved URL to the local worktree origin.
+
+Use `dc ps`, `dc logs web` or `dc exec -T web …` to inspect existing
+containers even if the public URL is invalid or the local database password
+is no longer available. With the optional Kernel mock enabled, launch
+requires both `KERNEL_MOCK_TOKEN` and `KERNEL_SERVICE_TOKEN` before the
+harness updates the saved URL or ports. Inspection and teardown remain
+available without those inputs. These commands interpolate the Compose model
+using saved worktree settings. For `dc exec -T -e DATABASE_URL api …`,
+export the variable in the calling shell. Bare `-e NAME` and `--env NAME`
+forward the requested shell value without saving it in runtime metadata.
+Grouped options work the same way. For example, `dc exec -Tu operator -e NAME`
+uses the same user and environment as `dc exec -T -u operator -e NAME`.
+For `dc run --rm -Te NAME caddy true`, the harness tracks the web dependency
+of Caddy and leaves arguments after the service untouched.
+Restore valid launch inputs before running
+`dc config`, creating containers or applying migrations.
+
+On first use by the harness, a legacy generated env file is replaced from
+worktree metadata. Do not rely on it as the only copy of private inputs.
+If metadata is missing, follow [worktree recovery](TESTING.md#recovering-worktree-runtime-metadata).
+The joint test harness keeps disposable database settings in memory through
+recreation and teardown. For older runs, confirm ownership and teardown before
+removing only that run's obsolete Portal and Kernel env files.
+
+Use `npm run repo:down` for normal teardown. The
 [local database reset procedure](../architecture/deployment.md#one-time-step-4-recreate-and-current-bootstrap)
 documents the destructive reset separately.
 
@@ -202,6 +301,21 @@ contains no price or file approval. Current prices come from LBX without
 re-publication; implemented purchase consent freezes the accepted exact terms. The
 v1 history reader and test-only fixture harness retain the old evidence format.
 
+### Live catalog list deadlines
+
+Set `CATALOG_SOURCE_TIMEOUT_SECONDS` (default `2.0`) and
+`CATALOG_TOTAL_TIMEOUT_SECONDS` (default `3.0`) independently in the environment or
+`.env`. The local harness forwards the values to the development and agent API.
+Production Compose reads them from the deployment environment. Both parameters
+accept finite values from 0.001 through 120 seconds. Source retries and stream
+cleanup use the source's remaining budget. Admission wait counts toward the
+whole-list budget. The earlier deadline always applies. The cleanup allowance
+is capped at half of each catalog budget.
+
+A later request tries the applicable sources again. A slow or unavailable
+source leaves the healthy sources' results in the list. Selected-product detail,
+purchase, and operator commands use their existing preflight settings.
+
 ### Operator publication bounds
 
 Every operator `dry-run`/`publish` requires `MAPPING_OPERATOR_LOCK_FILE`: one
@@ -374,11 +488,12 @@ chmod 700 .harness/kernel-walkthrough
 npm run repo:up -- --reuse
 
 dc() {
-  docker compose \
-    --project-name "$(./.venv/bin/python -c 'import json; print(json.load(open(".harness/runtime.json"))["compose_project"])')" \
-    --env-file .harness/runtime.env \
-    -f docker-compose.yml -f docker-compose.agent.yml \
-    -f docker-compose.kernel-mock.dev.yml "$@"
+  ./.venv/bin/python -c '
+import sys
+from scripts import repo
+
+raise SystemExit(repo.development_compose_cli(sys.argv[1:]))
+' "$@"
 }
 dc config --quiet
 dc config --format json | ./.venv/bin/python -c 'import json,sys; d=json.load(sys.stdin); print(json.dumps({n:{k:s.get(k) for k in ("build","networks","volumes","ports","depends_on")} for n,s in d["services"].items()},indent=2))'

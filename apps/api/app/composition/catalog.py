@@ -12,7 +12,6 @@ from app.domains.catalog.link_publication import query_product_link
 from app.domains.catalog.preview import (
     CatalogProductNotFound,
     ProductPreview,
-    list_product_previews,
     require_enabled_product,
 )
 from app.domains.catalog.publication import SessionFactory
@@ -24,19 +23,9 @@ async def catalog_preview(
     configuration: Settings,
     *,
     session_factory: SessionFactory,
-    product_id: str | None = None,
+    product_id: str,
 ) -> tuple[ProductPreview, ...]:
     async with sources.preflight.operation() as budget:
-        if product_id is None:
-            previews = []
-            for source in sources.discovery_sources():
-                manifest = await source.client.fetch_manifest(budget=budget)
-                previews.extend(
-                    item
-                    for item in list_product_previews(manifest)
-                    if source.products is None or item.product_id in source.products
-                )
-            return tuple(sorted(previews, key=lambda item: item.product_id))
         try:
             source = sources.technical_source(product_id)
         except TechnicalSourceNotFound:

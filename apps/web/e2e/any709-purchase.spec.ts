@@ -11,9 +11,12 @@ import { purchaseReview, purchaseUser, savedPurchase, widgetResponse } from "../
 async function syntheticBilling(page: Page, signedIn = true) {
   const state = {
     owned: null as PurchaseIntentResponse | null,
+    originalHistory: null as PurchaseIntentResponse | null,
+    purchaseId: savedPurchase.purchase_intent_id,
+    review: purchaseReview,
     termsChanged: false, catalogUnavailable: false, scriptFailure: false, readyFailure: false,
-    confirmations: [] as { key: string; body: unknown }[], advances: 0, advanceDelayMs: 0,
-    advanceState: "linked" as PurchaseIntentResponse["state"],
+    confirmations: [] as { key: string; body: unknown }[], advances: 0, advanceIds: [] as string[], advanceDelayMs: 0,
+    advanceState: "linked" as PurchaseIntentResponse["state"], loseAdvanceResponse: false,
     beforeAdvance: async (): Promise<void> => undefined,
     bootstraps: [] as unknown[], beforeBootstrap: async (): Promise<void> => undefined
   };
@@ -58,7 +61,7 @@ async function syntheticBilling(page: Page, signedIn = true) {
       ? { status: 503, json: { detail: { code: "catalog_unavailable" } } }
       : { json: path === "/api/catalog/products" ? { products: [simulatedProduct] } : simulatedProduct });
     if (path === "/api/purchase-intents/current") return route.fulfill({ json: { purchase: state.owned } });
-    if (path === "/api/purchases/review") return route.fulfill({ json: purchaseReview });
+    if (path === "/api/purchases/review") return route.fulfill({ json: state.review });
     if (path === "/api/purchase-intents" && route.request().method() === "GET") return route.fulfill({ json: { purchases: state.owned ? [{ ...state.owned, created_at: "2026-10-27T12:00:00Z" }] : [], next_cursor: null } });
     if (path === "/api/purchase-intents") {
       state.confirmations.push({ key: route.request().headers()["idempotency-key"], body: route.request().postDataJSON() });
@@ -66,22 +69,29 @@ async function syntheticBilling(page: Page, signedIn = true) {
         state.termsChanged = false;
         return route.fulfill({ status: 409, json: { detail: { code: "terms_changed", request_id: "synthetic-terms-change" } } });
       }
-      state.owned = { ...savedPurchase, state: "created" };
+      state.owned = { ...savedPurchase, purchase_intent_id: state.purchaseId, state: "created", accepted: state.review };
       return route.fulfill({ json: state.owned });
     }
-    if (path === `/api/purchase-intents/${savedPurchase.purchase_intent_id}/advance`) {
+    if (path === `/api/purchase-intents/${state.purchaseId}/advance` && state.owned) {
       state.advances += 1;
-      state.owned = { ...savedPurchase, state: state.advanceState };
+      state.advanceIds.push(state.purchaseId);
+      state.owned = { ...state.owned, state: state.advanceState };
       await state.beforeAdvance();
       if (state.advanceDelayMs) await new Promise((resolve) => setTimeout(resolve, state.advanceDelayMs));
+      if (state.loseAdvanceResponse) return route.fulfill({ status: 504, json: { detail: { code: "internal_server_error" } } });
       return route.fulfill({ json: state.owned });
     }
-    if (path === `/api/purchase-intents/${savedPurchase.purchase_intent_id}`) return route.fulfill({ json: state.owned });
+    if (state.originalHistory && path === `/api/purchase-intents/${state.originalHistory.purchase_intent_id}`) {
+      return route.fulfill({ json: state.originalHistory });
+    }
+    if (path === `/api/purchase-intents/${state.purchaseId}`) return route.fulfill({ json: state.owned });
     if (path === "/api/billing/widget-bootstrap") {
       const body = route.request().postDataJSON();
       state.bootstraps.push(body);
       await state.beforeBootstrap();
-      return route.fulfill({ json: widgetResponse(Boolean(body.purchase_intent_id)) });
+      const response = widgetResponse(Boolean(body.purchase_intent_id));
+      if (response.payment_target) response.payment_target.purchase_intent_id = body.purchase_intent_id;
+      return route.fulfill({ json: response });
     }
     return route.fulfill({ status: 503, json: { detail: { code: "synthetic_unexpected_request" } } });
   });
@@ -123,6 +133,75 @@ test("guest sees read-only details and a sign-in prompt", async ({ page }) => {
   await expect(panel.getByRole("button", { name: ru.Purchase.buy, exact: true })).toHaveCount(0);
   expect(state.confirmations).toEqual([]);
   expect(state.bootstraps).toEqual([]);
+});
+
+test("saved account link recovers the original and preserves its terminal outcome after replacement", async ({ page }, testInfo) => {
+  const state = await syntheticBilling(page);
+  const originalId = savedPurchase.purchase_intent_id;
+  const savedUrl = `/ru/account?purchase=${originalId}#billing`;
+  state.advanceState = "manual_review";
+  const product = await openProduct(page);
+  await product.getByRole("button", { name: ru.Purchase.buy, exact: true }).click();
+  await product.getByRole("checkbox").check();
+  await product.getByRole("button", { name: ru.Purchase.confirm }).click();
+  await expect(product.getByText(ru.Purchase.states.manual_review)).toBeVisible();
+
+  await page.goto(savedUrl);
+  const billing = page.getByRole("region", { name: ru.Billing.title });
+  const recover = billing.getByRole("button", { name: ru.Purchase.recover });
+  await expect(recover).toBeVisible();
+  state.advanceState = "linked";
+  state.loseAdvanceResponse = true;
+  await expect(billing.getByRole("combobox")).toHaveValue(originalId);
+  await recover.focus();
+  await recover.press("Enter");
+  await expect(billing.getByRole("button", { name: ru.Billing.pay, exact: true })).toBeFocused();
+  state.loseAdvanceResponse = false;
+  await expect(billing.getByRole("alert")).toHaveCount(0);
+  expect(state.advanceIds).toEqual([originalId, originalId]);
+  expect(state.confirmations).toHaveLength(1);
+  expect(state.bootstraps).toEqual([]);
+
+  state.originalHistory = { ...savedPurchase, state: "resolved_external_terminal", scope_held: false };
+  state.owned = null;
+  state.purchaseId = "55555555-5555-4555-8555-555555555555";
+  state.review = {
+    ...purchaseReview,
+    expected_fingerprint: `sha256:${"f".repeat(64)}`,
+    terms: { ...purchaseReview.terms, recurring_amount: "125", recurring_unit_amount: "125" },
+  };
+  await page.reload();
+  await expect(billing.getByText(ru.Purchase.states.resolved_external_terminal)).toBeVisible();
+  const productLink = billing.getByRole("link", { name: ru.Account.products.detailAction });
+  await productLink.focus();
+  await productLink.press("Enter");
+  await product.getByRole("button", { name: ru.Purchase.buy, exact: true }).click();
+  const consent = product.getByRole("checkbox");
+  const confirm = product.getByRole("button", { name: ru.Purchase.confirm });
+  await expect(consent).not.toBeChecked();
+  await expect(confirm).toBeDisabled();
+  await consent.focus();
+  await consent.press("Space");
+  await confirm.focus();
+  await confirm.press("Enter");
+  await expect(product.getByRole("link", { name: ru.Billing.pay })).toHaveAttribute("href", `/ru/account?purchase=${state.purchaseId}#billing`);
+  expect(state.confirmations).toHaveLength(2);
+  expect(state.confirmations[1].key).not.toBe(state.confirmations[0].key);
+  expect(state.confirmations[1].body).toMatchObject({ expected_fingerprint: state.review.expected_fingerprint });
+  expect(state.advanceIds).toEqual([originalId, originalId, state.purchaseId]);
+
+  await page.goto(savedUrl);
+  await page.reload();
+  await expect(billing.getByText(ru.Purchase.states.resolved_external_terminal)).toBeVisible();
+  await expect(billing.getByText(ru.Purchase.reference.replace("{id}", originalId))).toBeVisible();
+  await expect(billing.locator(`option[value="${state.purchaseId}"]`)).toHaveCount(1);
+  await expect(billing.locator(`option[value="${originalId}"]`)).toHaveCount(0);
+  await expect(billing.getByRole("button", { name: ru.Billing.pay, exact: true })).toHaveCount(0);
+  await expect(page.locator("iframe")).toHaveCount(0);
+  expect(state.bootstraps).toEqual([]);
+  await page.screenshot({ path: testInfo.outputPath("saved-terminal-outcome.png"), fullPage: true });
+  const accessibility = await new AxeBuilder({ page }).analyze();
+  expect(accessibility.violations.filter(({ impact }) => impact === "critical" || impact === "serious")).toEqual([]);
 });
 
 test("one-click payment shows the verified target before Widget READY after session loading and scroll", async ({ page }) => {

@@ -2,18 +2,29 @@
 
 from __future__ import annotations
 
+import asyncio
+from enum import StrEnum
+
 from typing import Annotated, Literal
 from uuid import UUID
 
+from anyio import CancelScope
 from fastapi import APIRouter, Depends, HTTPException, Request, Response
 from pydantic import BaseModel, Field, model_validator
 
 from app.composition.catalog import catalog_preview
+
 from app.core.errors import AppError
 from app.core.settings import settings
 from app.domains.catalog.commercial_offer import CommercialEvidenceMode
 from app.domains.catalog.contracts import SourceProvenance
-from app.domains.catalog.preview import Availability, CatalogProductNotFound, CatalogUnavailable, ProductPreview
+from app.domains.catalog.preview import (
+    Availability,
+    CatalogCompleteness,
+    CatalogProductNotFound,
+    CatalogUnavailable,
+    ProductPreview,
+)
 from app.domains.catalog.publication import SessionFactory
 from app.http.dependencies import get_session_factory
 
@@ -64,6 +75,21 @@ class CatalogProductResponse(BaseModel):
 
 class CatalogProductsResponse(BaseModel):
     products: list[CatalogProductResponse]
+    completeness: CatalogCompleteness = CatalogCompleteness.COMPLETE
+
+
+class CatalogListFailureReason(StrEnum):
+    KERNEL_NOT_CONFIGURED = "kernel_not_configured"
+    SOURCES_UNAVAILABLE = "catalog_sources_unavailable"
+
+
+class CatalogListErrorDetail(BaseModel):
+    code: Literal["catalog_unavailable"] = "catalog_unavailable"
+    reason: CatalogListFailureReason
+
+
+class CatalogListErrorResponse(BaseModel):
+    detail: CatalogListErrorDetail
 
 
 def present_product(product: ProductPreview) -> CatalogProductResponse:
@@ -99,7 +125,7 @@ def present_product(product: ProductPreview) -> CatalogProductResponse:
 
 
 async def read_preview(
-    request: Request, session_factory: SessionFactory, product_id: str | None = None
+    request: Request, session_factory: SessionFactory, product_id: str
 ) -> tuple[ProductPreview, ...]:
     try:
         return await catalog_preview(
@@ -117,13 +143,46 @@ async def read_preview(
         ) from None
 
 
-@router.get("/products", response_model=CatalogProductsResponse)
-async def list_products(
-    request: Request, response: Response, session_factory: Annotated[SessionFactory, Depends(get_session_factory)]
-) -> CatalogProductsResponse:
+async def _wait_for_disconnect(request: Request, cancel_scope: CancelScope) -> None:
+    # Starlette receive crosses AnyIO task groups in BaseHTTPMiddleware.
+    with cancel_scope:
+        while (await request.receive())["type"] != "http.disconnect":
+            pass
+
+
+def _list_unavailable(reason: CatalogListFailureReason) -> HTTPException:
+    return HTTPException(
+        status_code=503,
+        detail=CatalogListErrorDetail(reason=reason).model_dump(mode="json"),
+        headers={"Cache-Control": "no-store"},
+    )
+
+
+@router.get("/products", response_model=CatalogProductsResponse, responses={503: {"model": CatalogListErrorResponse}})
+async def list_products(request: Request, response: Response) -> CatalogProductsResponse | Response:
+
     response.headers["Cache-Control"] = "no-store"
+    discovery = request.app.state.sources.discovery
+    if discovery is None:
+        raise _list_unavailable(CatalogListFailureReason.KERNEL_NOT_CONFIGURED)
+    read = asyncio.create_task(discovery.read())
+    watcher_scope = CancelScope()
+    disconnected = asyncio.create_task(_wait_for_disconnect(request, watcher_scope))
+    try:
+        done, _ = await asyncio.wait((read, disconnected), return_when=asyncio.FIRST_COMPLETED)
+        if disconnected in done:
+            disconnected.result()
+            return Response(status_code=499, headers={"Cache-Control": "no-store"})
+        result = read.result()
+    except CatalogUnavailable:
+        raise _list_unavailable(CatalogListFailureReason.SOURCES_UNAVAILABLE) from None
+    finally:
+        watcher_scope.cancel()
+        if not read.done():
+            read.cancel()
+        await asyncio.gather(read, disconnected, return_exceptions=True)
     return CatalogProductsResponse(
-        products=[present_product(item) for item in await read_preview(request, session_factory)]
+        products=[present_product(item) for item in result.products], completeness=result.completeness
     )
 
 

@@ -7,6 +7,11 @@ from typing import TypedDict
 from uuid import UUID
 
 
+class SendInterruption(StrEnum):
+    TIMEOUT = "timeout"
+    CONNECTION_LOST = "connection_lost"
+
+
 class WorkLane(StrEnum):
     URGENT = "urgent"
     NORMAL = "normal"

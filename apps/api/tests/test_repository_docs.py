@@ -1220,6 +1220,14 @@ def test_alembic_uses_validated_application_database_url() -> None:
     assert 'config.set_main_option("sqlalchemy.url", settings.database_url.replace("%", "%%"))' in alembic_env
 
 
+def test_documented_compose_helpers_use_the_harness_invocation() -> None:
+    docs = Path(__file__).resolve().parents[3] / "docs" / "engineering"
+    for filename, helper in (("ANY-709-billing-runbook.md", "portal_compose"), ("DEVELOPMENT.md", "dc")):
+        body = (docs / filename).read_text(encoding="utf-8").split(f"{helper}() {{", 1)[1].split("\n}", 1)[0]
+        assert "raise SystemExit(repo.development_compose_cli(sys.argv[1:]))" in body
+        assert "execvpe" not in body
+
+
 def test_direct_api_environment_uses_host_database_url_from_runtime(
     monkeypatch,
 ) -> None:
@@ -1234,7 +1242,7 @@ def test_direct_api_environment_uses_host_database_url_from_runtime(
         "POSTGRES_PORT": "32053",
     }
     monkeypatch.setattr(repo, "read_dotenv", dict)
-    monkeypatch.setattr(repo, "read_runtime_env", lambda: runtime_env)
+    monkeypatch.setattr(repo, "read_runtime_env", lambda **_: runtime_env)
 
     environment = direct_api_environment(environ={})
 
@@ -1260,7 +1268,7 @@ def test_direct_api_environment_preserves_process_overrides(
         "POSTGRES_PORT": "32053",
     }
     monkeypatch.setattr(repo, "read_dotenv", lambda: {"LOG_LEVEL": "DEBUG", "DATABASE_URL": "sqlite:///dotenv.db"})
-    monkeypatch.setattr(repo, "read_runtime_env", lambda: runtime_env)
+    monkeypatch.setattr(repo, "read_runtime_env", lambda **_: runtime_env)
 
     environment = direct_api_environment(
         environ={
@@ -1290,7 +1298,7 @@ def test_direct_api_environment_keeps_host_database_url_over_local_dotenv(
         "read_dotenv",
         lambda: {"DATABASE_URL": "postgresql+psycopg://anytoolai:anytoolai@postgres:5432/anytoolai"},
     )
-    monkeypatch.setattr(repo, "read_runtime_env", lambda: runtime_env)
+    monkeypatch.setattr(repo, "read_runtime_env", lambda **_: runtime_env)
 
     environment = direct_api_environment(environ={})
 
@@ -1609,6 +1617,7 @@ def test_api_coverage_writes_xml_to_stable_harness_path(
 
 def test_runtime_drops_removed_manual_catalog_account(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
     harness = tmp_path / ".harness"
+    monkeypatch.setattr(repo, "ROOT", tmp_path)
     monkeypatch.setattr(repo, "HARNESS_DIR", harness)
     monkeypatch.setattr(repo, "RUNTIME_JSON", harness / "runtime.json")
     monkeypatch.setattr(repo, "RUNTIME_ENV", harness / "runtime.env")
@@ -1758,5 +1767,5 @@ def test_runtime_forwards_paid_clock_and_existing_timeout_overrides(
     for name, value in values.items():
         monkeypatch.setenv(name, value)
     repo.write_runtime(repo.runtime_config(root=tmp_path))
-    written = repo.read_runtime_env()
+    written = repo.development_settings(repo.load_runtime())
     assert {name: written[name] for name in values} == values

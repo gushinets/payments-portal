@@ -81,6 +81,12 @@ def test_production_sentry_configuration_is_optional_and_minimal() -> None:
     assert services["migrate"]["environment"] == api_environment
 
 
+def test_worktree_migrations_use_the_same_encoded_url_as_the_api() -> None:
+    services = load_compose("docker-compose.agent.yml")["services"]
+    for service in ("api", "migrate"):
+        assert services[service]["environment"]["DATABASE_URL"] == "${DATABASE_URL}"
+
+
 def test_instance_scope_is_explicit_in_managed_environments() -> None:
     local_example = load_env_example(".env.example")
     production_example = load_env_example(".env.production.example")
@@ -230,6 +236,8 @@ def test_browser_evidence_upload_persists_only_playwright_artifacts() -> None:
 
     assert validator["if"] == "always()"
     assert upload["if"] == "always()"
+    assert inputs["name"] == "playwright-evidence"
+    assert inputs["retention-days"] == "${{ job.status == 'success' && 7 || 14 }}"
     assert inputs["include-hidden-files"] is True
     assert inputs["if-no-files-found"] == "error"
     assert set(inputs["path"].splitlines()) == {
@@ -663,3 +671,33 @@ python() { echo imports > "$IMPORT_MARKER"; }
     else:
         assert result.returncode != 0, result.stdout + result.stderr
         assert not marker.exists(), "Imports ran after incomplete native inspection"
+
+
+@pytest.mark.parametrize("path", ["docker-compose.yml", "docker-compose.prod.yml"])
+def test_api_logs_use_existing_rotation(path: str) -> None:
+    services = load_compose(path)["services"]
+    assert (
+        services["api"]["logging"]
+        == services["postgres"]["logging"]
+        == {
+            "driver": "json-file",
+            "options": {"max-size": "10m", "max-file": "3"},
+        }
+    )
+
+
+@pytest.mark.parametrize("path", ["docker-compose.yml", "docker-compose.agent.yml", "docker-compose.prod.yml"])
+def test_compose_forwards_independent_catalog_deadlines(path: str) -> None:
+    services = load_compose(path)["services"]
+    api = services["api"]["environment"]
+    web = services.get("web", {}).get("environment", {})
+    for name, default in (("CATALOG_SOURCE_TIMEOUT_SECONDS", "2.0"), ("CATALOG_TOTAL_TIMEOUT_SECONDS", "3.0")):
+        assert api[name] == "${" + name + ":-" + default + "}"
+        assert name not in web
+
+
+@pytest.mark.parametrize("path", [".env.example", ".env.production.example"])
+def test_environment_examples_document_catalog_defaults(path: str) -> None:
+    environment = load_env_example(path)
+    assert environment["CATALOG_SOURCE_TIMEOUT_SECONDS"] == "2.0"
+    assert environment["CATALOG_TOTAL_TIMEOUT_SECONDS"] == "3.0"

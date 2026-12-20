@@ -42,6 +42,7 @@ _APPLICATION_ENV_PREFIXES = (
     "KERNEL_",
     "LBX_",
     "PREFLIGHT_",
+    "CATALOG_",
     "BILLING_",
     "BACKEND_",
     "MAPPING_",

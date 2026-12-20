@@ -1,6 +1,7 @@
 from dataclasses import dataclass
 
 from app.core.errors import AppError
+from app.domains.billing.work_contracts import SendInterruption
 
 
 @dataclass(frozen=True)
@@ -23,6 +24,7 @@ class LbxError(AppError):
     """Safe transport-neutral failure: no remote body, credential or URL."""
 
     response_facts: LbxResponseFacts | None = None
+    interruption: SendInterruption | None = None
 
 
 class LbxNotConfigured(LbxError):

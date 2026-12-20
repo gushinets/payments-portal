@@ -81,7 +81,7 @@ def _seed(db: Session) -> tuple[User, str]:
     )
     db.add(user)
     db.flush()
-    token, token_hash, expires_at = password_reset.make_password_reset_token()
+    token, token_hash, expires_at = password_reset.make_reset_token()
     db.add(
         MagicLinkToken(
             tenant_id=user.tenant_id,

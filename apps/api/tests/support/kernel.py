@@ -5,8 +5,12 @@ from __future__ import annotations
 import copy
 import hashlib
 import json
+import ssl
+from collections.abc import AsyncIterator
 from pathlib import Path
 from typing import Any
+
+import httpx
 
 from app.core.settings import Settings
 from apps.api.tests.support.settings import DEFAULT_API_TEST_ENV, PRODUCTION_SETTINGS_DATABASE_URL
@@ -15,6 +19,18 @@ from apps.api.tests.support.settings import DEFAULT_API_TEST_ENV, PRODUCTION_SET
 CONTRACT = Path(__file__).resolve().parents[4] / "docs/contracts/kernel-capability-manifest/v1"
 EXPECTED_DIGEST = "sha256:a39bac9f210a6ac67e97e117f8481a5954dc3f36bdaab2fd54c7522b27d6ec29"
 TOKEN = "simulated-kernel-client-test-token"
+
+
+class TLSReadFailureStream(httpx.AsyncByteStream):
+    def __init__(self) -> None:
+        self.closed = False
+
+    async def __aiter__(self) -> AsyncIterator[bytes]:
+        yield b"{"
+        raise ssl.SSLError("TLS read failed")
+
+    async def aclose(self) -> None:
+        self.closed = True
 
 
 def manifest_fixture() -> dict[str, Any]:

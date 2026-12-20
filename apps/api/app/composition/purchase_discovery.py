@@ -1,0 +1,212 @@
+"""Frozen financial requests and original candidate discovery for preparation, inventory and recovery."""
+
+from collections.abc import Awaitable, Callable
+from functools import partial
+from typing import Any
+
+from app.composition.reconciliation import read_subscription_proof, retain_inventory_candidate_point
+from app.core.errors import AppError
+from app.core.settings import Settings
+from app.domains.billing.contracts import CustomerOpen
+from app.domains.billing.financial_point import FinancialPointFact as Fact
+from app.domains.billing.reconciliation_contracts import SubscriptionCandidateSubject, SubscriptionProof
+from app.domains.billing.work_contracts import WorkClaim
+from app.domains.catalog.publication import SessionFactory
+from app.domains.purchases import financial
+from app.domains.purchases.contracts import FinancialOperation, FinancialRequestDocument, Purchase, PurchaseRefused
+from app.infrastructure.preflight import PreflightBudget
+from app.integrations.lbx.client import LbxServerClient
+from app.integrations.lbx.errors import LbxResponseInvalid, LbxScopeMismatch
+from app.integrations.lbx.financial import (
+    Agreement,
+    NewAgreement,
+    NewSubscription,
+    Subscription,
+    agreement_is_closed,
+    prove_agreement,
+    prove_effective_terms,
+)
+from app.integrations.lbx.financial_points import RetainPoint
+from app.integrations.lbx.reconciliation import timely_point
+from app.models import (
+    ExternalCreateOperationKind as Kind,
+    ExternalCreateOperationState as State,
+)
+
+
+def original_command(
+    purchase: Purchase, operation: FinancialOperation, customer: CustomerOpen
+) -> FinancialRequestDocument:
+    if operation.kind == Kind.AGREEMENT:
+        if operation.agreement_create_date is None:
+            raise PurchaseRefused("purchase_history_unproven", 409)
+        return NewAgreement(
+            user_id=int(customer.provider_id),
+            organization_id=purchase.accepted.seller_id,
+            agreement_number=operation.key,
+            create_date=operation.agreement_create_date,
+        ).request_document()
+    return subscription_command(purchase, operation).request_document()
+
+
+def subscription_command(purchase: Purchase, operation: FinancialOperation) -> NewSubscription:
+    agreement = next(op for op in purchase.operations if op.kind == Kind.AGREEMENT)
+    if agreement.state != State.BOUND or agreement.bound_id is None:
+        raise PurchaseRefused("purchase_pending", 409)
+    selection = purchase.accepted.selection
+    return NewSubscription(
+        agreement_id=int(agreement.bound_id),
+        tariff_id=selection.tariff_id,
+        period_id=selection.period_id,
+        tariff_service_id=selection.tariff_service_id,
+        quantity=selection.quantity,
+        outer_id=operation.key,
+    )
+
+
+async def find_financial(
+    client: LbxServerClient,
+    purchase: Purchase,
+    operation: FinancialOperation,
+    customer: CustomerOpen,
+    *,
+    budget: PreflightBudget,
+    require_discovery: bool = False,
+    repeat_search: bool = False,
+    retain_agreement: RetainPoint | None = None,
+    read_agreement: Callable[[int], Awaitable[Agreement]] | None = None,
+    read_subscription: Callable[[int], Awaitable[Subscription]] | None = None,
+) -> tuple[int, Agreement, Subscription | None] | None:
+    """Discovery selects candidates; neither a receipt nor a listing binds them."""
+    if operation.bound_id is not None:
+        return None
+    saved = operation.candidate_id
+    if operation.kind == Kind.AGREEMENT:
+        ids = (
+            (int(saved),)
+            if saved and not require_discovery
+            else await timely_point(
+                lambda: client.discover_agreements(
+                    user_id=int(customer.provider_id), number=operation.key, budget=budget
+                ),
+                budget,
+            )
+        )
+        if len(ids) > 1 or (require_discovery and saved and ids != (int(saved),)):
+            raise LbxScopeMismatch()
+        if not ids:
+            return None
+        agreement = (
+            await read_agreement(ids[0])
+            if read_agreement is not None
+            else await timely_point(lambda: client.get_agreement(agreement_id=ids[0], budget=budget), budget)
+        )
+        prove_agreement(
+            agreement, user_id=int(customer.provider_id), seller_id=purchase.accepted.seller_id, number=operation.key
+        )
+        if (
+            operation.agreement_create_date is not None
+            and agreement.create_date != operation.agreement_create_date.isoformat()
+        ):
+            raise LbxResponseInvalid()
+        if not agreement_is_closed(agreement) and retain_agreement is not None and operation.agreement_create_date:
+            await retain_agreement(str(ids[0]), Fact.AGREEMENT_OPEN)
+        return ids[0], agreement, None
+    agreement_op = next(op for op in purchase.operations if op.kind == Kind.AGREEMENT)
+    if agreement_op.bound_id is None:
+        raise PurchaseRefused("purchase_pending", 409)
+    agreement_id = int(agreement_op.bound_id)
+    agreement = await timely_point(lambda: client.get_agreement(agreement_id=agreement_id, budget=budget), budget)
+    prove_agreement(
+        agreement, user_id=int(customer.provider_id), seller_id=purchase.accepted.seller_id, number=agreement_op.key
+    )
+    closed = agreement_is_closed(agreement)
+    if closed and operation.state in {State.PENDING, State.PROVEN_NOT_SENT}:
+        raise PurchaseRefused("purchase_not_prepared", 409)
+    if (
+        not closed
+        and retain_agreement is not None
+        and agreement_op.agreement_create_date is not None
+        and agreement.create_date == agreement_op.agreement_create_date.isoformat()
+    ):
+        await retain_agreement(str(agreement_id), Fact.AGREEMENT_OPEN)
+    candidate_ids: set[int] = set()
+    if repeat_search:
+        narrow = await timely_point(
+            lambda: client.discover_subscriptions(
+                user_id=int(customer.provider_id), agreement_id=agreement_id, outer_id=operation.key, budget=budget
+            ),
+            budget,
+        )
+        candidate_ids.update(row.subscription_id for row in narrow)
+        if len(candidate_ids) > 1:
+            raise LbxScopeMismatch()
+    rows = await timely_point(
+        lambda: client.discover_subscriptions(
+            user_id=int(customer.provider_id), agreement_id=agreement_id, budget=budget
+        ),
+        budget,
+    )
+    candidate_ids.update(row.subscription_id for row in rows)
+    ids = tuple(candidate_ids)
+    if saved:
+        if any(value != int(saved) for value in ids) or (require_discovery and ids != (int(saved),)):
+            raise LbxScopeMismatch()
+        ids = (int(saved),)
+    if len(ids) > 1:
+        raise LbxScopeMismatch()
+    if not ids and not require_discovery and operation.point_history is not None:
+        ids = (int(operation.point_history.latest.provider_object_id),)
+    if not ids:
+        if repeat_search and (
+            closed
+            or agreement_op.agreement_create_date is None
+            or agreement.create_date != agreement_op.agreement_create_date.isoformat()
+        ):
+            raise LbxResponseInvalid()
+        return None
+    point = (
+        await read_subscription(ids[0])
+        if read_subscription is not None
+        else await timely_point(lambda: client.get_subscription(subscription_id=ids[0], budget=budget), budget)
+    )
+    if operation.state in {State.PENDING, State.PROVEN_NOT_SENT}:
+        prove_effective_terms(
+            point, agreement_id=agreement_id, selection=purchase.accepted.selection, offer=purchase.accepted.offer
+        )
+    return ids[0], agreement, point
+
+
+async def read_inventory_original(
+    client: LbxServerClient,
+    configuration: Settings,
+    owner: Purchase,
+    operation: FinancialOperation,
+    customer: CustomerOpen,
+    provider_id: str,
+    *,
+    factory: SessionFactory,
+    budget: PreflightBudget,
+    delegate: Callable[..., Awaitable[Any]],
+    work_claim: WorkClaim | None,
+) -> SubscriptionProof | None:
+    try:
+        pending = await delegate(
+            financial.original_request, factory, owner, operation, original_command(owner, operation, customer)
+        )
+    except AppError:
+        return None
+    if not pending:
+        return None
+    if operation.candidate_id not in {None, provider_id}:
+        raise LbxScopeMismatch()
+    agreement = next(op for op in owner.operations if op.kind == Kind.AGREEMENT)
+    return await read_subscription_proof(
+        client,
+        SubscriptionCandidateSubject(owner, customer, agreement.bound_id, agreement.key, provider_id),
+        configuration,
+        factory=factory,
+        budget=budget,
+        delegate=delegate,
+        retain_point=partial(retain_inventory_candidate_point, factory, owner, customer, work_claim, delegate),
+    )

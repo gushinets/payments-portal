@@ -35,6 +35,7 @@ const sharedApiMachineLiteralAllowlist = new Set([
   "accepted",
   "authenticated",
   "boolean",
+  "complete",
   "detail",
   "localhost",
   "login",

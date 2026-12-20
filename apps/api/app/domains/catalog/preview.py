@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from dataclasses import dataclass
+from enum import StrEnum
 from typing import Literal
 
 from app.core.errors import AppError
@@ -33,6 +34,17 @@ class ProductPreview:
     offer: CurrentOffer | None = None
     reason: str | None = None
     manifest: CapabilityManifest | None = None
+
+
+class CatalogCompleteness(StrEnum):
+    COMPLETE = "complete"
+    PARTIAL = "partial"
+
+
+@dataclass(frozen=True)
+class CatalogDiscoveryResult:
+    products: tuple[ProductPreview, ...]
+    completeness: CatalogCompleteness
 
 
 def require_enabled_product(manifest: CapabilityManifest, product_id: str) -> None:

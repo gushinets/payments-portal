@@ -2,14 +2,16 @@
 
 from __future__ import annotations
 
-from dataclasses import dataclass, replace
+from dataclasses import dataclass, field, replace
 from datetime import date, datetime
-from typing import Literal
+from typing import Literal, NotRequired, TypedDict
 from uuid import UUID
 
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 
 from app.domains.billing.contracts import BillingRefused
+from app.domains.billing.financial_point import FinancialPointHistory
+from app.domains.billing.work_contracts import SendInterruption
 from app.domains.catalog.product_link import CurrentOffer, ProductLinkRequest
 from app.domains.catalog.mapping_evidence import Digest
 from app.domains.purchases.technical_terms import AcceptedTechnicalTerms
@@ -17,8 +19,20 @@ from app.domains.catalog.technical_source import LEGACY_KERNEL_OWNERSHIP, Techni
 from app.models import ExternalCreateOperationKind, ExternalCreateOperationState, PurchaseIntentState
 
 type FinancialRequestDocument = dict[str, str | int | bool | list[dict[str, int]]]
-type FinancialFailureFacts = dict[str, str | int | None]
 MAX_PURCHASE_LEGAL_DOCUMENTS = 20
+
+
+class FinancialFailureFacts(TypedDict):
+    code: str
+    http_status: NotRequired[int | None]
+    lbx_code: NotRequired[int | None]
+    reason: NotRequired[str]
+
+
+class InterruptedSend(BaseModel):
+    model_config = ConfigDict(extra="forbid", frozen=True)
+    fence: UUID
+    reason: SendInterruption
 
 
 @dataclass(frozen=True)
@@ -49,11 +63,14 @@ class PurchaseRefused(BillingRefused):
     pass
 
 
+PREPARATION_INCIDENT = "purchase_inventory_incomplete"
+
+
 class PurchaseInventoryIncomplete(PurchaseRefused):
     """Absence of complete inventory proof permits a later read, never a send."""
 
     def __init__(self) -> None:
-        super().__init__("purchase_inventory_incomplete", 409)
+        super().__init__(PREPARATION_INCIDENT, 409)
 
 
 class LegalSelection(BaseModel):
@@ -149,6 +166,20 @@ class FinancialOperation:
     last_failure_code: str | None = None
     agreement_create_date: date | None = None
     agreement_closed: bool = False
+    point_history: FinancialPointHistory | None = field(default=None, compare=False, repr=False)
+    interrupted_send: InterruptedSend | None = None
+
+    @property
+    def repeat_candidate(self) -> bool:
+        return (
+            self.kind == ExternalCreateOperationKind.SUBSCRIPTION
+            and self.state == ExternalCreateOperationState.UNKNOWN
+            and self.interrupted_send is not None
+            and self.interrupted_send.fence == self.fence
+            and self.candidate_id is None
+            and self.point_history is None
+            and self.bound_id is None
+        )
 
     def admission_snapshot(self) -> FinancialOperation:
         """Keep every admission field except mutable failure observations."""

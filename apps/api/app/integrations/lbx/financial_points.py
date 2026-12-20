@@ -1,0 +1,107 @@
+"""Prove an exact financial point before reading tariff policy or inventory."""
+
+from collections.abc import Awaitable, Callable
+from datetime import date
+
+from app.domains.billing.financial_point import FinancialPointFact as Fact
+from app.domains.billing.reconciliation_contracts import (
+    IdentityProof,
+    ReconciliationSubject,
+    SubscriptionCandidateSubject,
+)
+from app.integrations.lbx.customer import LbxUser
+from app.integrations.lbx.errors import LbxError
+from app.integrations.lbx.financial import (
+    Agreement,
+    Subscription,
+    agreement_is_closed,
+    prove_agreement,
+    prove_effective_terms,
+    subscription_lifecycle,
+)
+from app.models import ExternalCreateOperationKind as Kind, ExternalSubscriptionLifecycleStatus as Lifecycle
+
+type RetainPoint = Callable[[str, Fact], Awaitable[None]]
+
+
+def subscription_identity(
+    subject: ReconciliationSubject | SubscriptionCandidateSubject,
+    user: LbxUser | None,
+    agreement: Agreement | None,
+    subscription: Subscription | None,
+    *,
+    closed: bool = False,
+) -> tuple[IdentityProof, tuple[str, ...]]:
+    # Authenticated point URLs select canonical resources. Check the owner,
+    # original key, seller and relationship independently of commercial terms.
+    customer_pairs = [(user.outer_id, subject.customer.outer_key)] if user is not None else []
+    relationship_pairs: list[tuple[object, object]] = []
+    if agreement is not None:
+        relationship_pairs.extend(
+            (
+                (agreement.user_id, int(subject.customer.provider_id)),
+                (agreement.agreement_number, subject.agreement_key),
+                (agreement.organization_id, subject.purchase.accepted.seller_id),
+            )
+        )
+    if subscription is not None:
+        relationship_pairs.append((subscription.agreement_id, int(subject.agreement_id)))
+    reasons = []
+    if any(value is not None and value != wanted for value, wanted in customer_pairs):
+        reasons.extend(("customer_identity_conflict", "customer_original_key_mismatch"))
+    if any(value is not None and value != wanted for value, wanted in relationship_pairs):
+        reasons.append("subscription_identity_conflict")
+    if reasons:
+        return IdentityProof.CONFLICT, tuple(reasons)
+    pairs = customer_pairs + relationship_pairs
+    if all(value is not None for value, _ in pairs) and (
+        len(pairs) == 5
+        or (len(pairs) == 4 and subscription is None and isinstance(subject, ReconciliationSubject) and closed)
+    ):
+        return IdentityProof.MATCH, ()
+    return IdentityProof.INCOMPLETE, ("ownership_incomplete",)
+
+
+def is_open_original_agreement(
+    agreement: Agreement,
+    *,
+    user_id: int,
+    seller_id: int,
+    number: str,
+    original_date: date | None,
+) -> bool:
+    if original_date is None or agreement.create_date != original_date.isoformat():
+        return False
+    try:
+        prove_agreement(agreement, user_id=user_id, seller_id=seller_id, number=number)
+        return not agreement_is_closed(agreement)
+    except LbxError:
+        return False
+
+
+def is_non_ended_original_subscription(
+    subject: ReconciliationSubject | SubscriptionCandidateSubject,
+    user: LbxUser | None,
+    agreement: Agreement | None,
+    subscription: Subscription,
+) -> bool:
+    identity, _ = subscription_identity(subject, user, agreement, subscription)
+    if identity != IdentityProof.MATCH:
+        return False
+    try:
+        if isinstance(subject, SubscriptionCandidateSubject):
+            accepted = subject.purchase.accepted
+            original = next(op for op in subject.purchase.operations if op.kind == Kind.AGREEMENT)
+            if (
+                agreement is None
+                or agreement.is_offer is not False
+                or original.agreement_create_date is None
+                or agreement.create_date != original.agreement_create_date.isoformat()
+            ):
+                return False
+            prove_effective_terms(
+                subscription, agreement_id=int(subject.agreement_id), selection=accepted.selection, offer=accepted.offer
+            )
+        return subscription_lifecycle(subscription)[0] != Lifecycle.ENDED
+    except LbxError:
+        return False

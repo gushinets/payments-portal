@@ -153,22 +153,25 @@ the database and verify that it cannot restart against the clean database.
 
 For the repository-managed local harness, read `worktree_id` and `compose_project` from
 `.harness/runtime.json` or from the JSON previously printed by
-`python scripts/repo.py up`. Keep the matching `.harness/runtime.env` and run
+`python scripts/repo.py up`. Keep the matching worktree metadata and run
 from the repository root, without process-level `DATABASE_URL` or `POSTGRES_*`
 overrides from another environment:
 
 ```bash
 python scripts/repo.py reset --confirm <worktree_id>
-docker compose --project-name <compose_project> --env-file .harness/runtime.env \
-  -f docker-compose.yml -f docker-compose.agent.yml \
-  up -d --no-deps --no-build --pull never --wait postgres
+python -c '
+from scripts import repo
+repo.run_development_compose(
+    repo.load_worktree_runtime(), "up", "-d", "--no-deps", "--no-build", "--pull", "never", "--wait", "postgres"
+)
+'
 python scripts/repo.py migrate-api
 ```
 
 `reset` executes the harness-scoped Compose
 `down --volumes --remove-orphans`, deleting the application's local volumes and
 data while retaining the runtime metadata. This is a destructive local reset,
-not a normal upgrade. The explicit Compose command starts only the application
+not a normal upgrade. The harness Compose command starts only the application
 PostgreSQL server; `migrate-api` applies `alembic upgrade head` to that harness
 database. The healthcheck waits for TCP readiness, excluding the socket-only
 temporary server used during cold initialization.
@@ -183,7 +186,7 @@ current migration chain and table inventory. Do not create a separate
 bootstrap CLI. Before starting normal runtime on a fresh database, verify:
 
 - Alembic reports one head and the database is at that head;
-- the current head is `20261123_0014` and exactly 30 application tables exist;
+- the current head is `20261130_0015` and exactly 30 application tables exist;
 - every removed legacy catalog/order/payment/provider/subscription/
   entitlement/trial table is absent;
 - all seventeen billing/link/purchase tables are empty before explicit flows;
@@ -334,6 +337,31 @@ window; the per-command lock does not replace that operational ownership. Take
 and verify separate application/database backups before updating retained data.
 Use the existing backup/recovery procedure and matching reader+database pair;
 never repair failure by downgrading, stamping or rewriting purchase history.
+
+#### Audited purchase resolution (ANY-821)
+
+Coordinate the API/worker and web upgrade. Close public ingress, disable
+scheduled and one-off billing operations, and stop and drain every old API and
+worker producer before migrating the retained PostgreSQL database. Verify the
+backup and the current application/database pairing. Upgrade to
+`20261130_0015` with producers stopped. Start the compatible API/worker and
+web images together and verify their readiness and saved-purchase contract
+before resuming ingress. The web image consumes both terminal outcomes in the
+generated purchase contract. Follow the
+[quiesced procedure](../engineering/ANY-709-billing-runbook.md#resolve-a-held-purchase-or-close-a-late-object-case-any-821)
+for each supported nonproduction maintenance operation. Both terminal writers
+refuse production. Production authorization and source evidence remain
+governed by ANY-767 and ANY-504.
+
+Before activation, roll back only to a verified compatible database/image
+pairing after checking the applicable migration guards. Revision `20261130_0015`
+refuses downgrade if any `resolved_external_terminal` purchase or
+`any821-*` review evidence or resolution document is retained. This includes
+audits of a `resolved_no_external_effect` purchase and closed late cases.
+Those records require compatible readers and writers even if the database
+could otherwise be opened by an older image. Keep compatible images and
+correct forward, or use a separately approved recovery of a verified backup
+and matching images. Preserve terminal and audit history.
 
 #### Widget activation window (ANY-897)
 
