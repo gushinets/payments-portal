@@ -42,11 +42,14 @@ def paid_decision(proof: SubscriptionProof, *, review: bool = False) -> PaidDeci
     if proof.identity == IdentityProof.MATCH:
         if proof.commercial == CommercialProof.MISMATCH or proof.financial == Financial.BLOCKED:
             return PaidDecision.DENY
+        if proof.complete and proof.commercial == CommercialProof.MATCH:
+            if proof.financial == Financial.ALLOWED and (
+                proof.lifecycle == Lifecycle.ACTIVE
+                or (proof.lifecycle == Lifecycle.ENDED and proof.one_time_settlement is not None)
+            ):
+                return PaidDecision.GRANT
         if proof.lifecycle in {Lifecycle.INACTIVE, Lifecycle.ENDED}:
             return PaidDecision.DENY
-        if proof.complete and proof.commercial == CommercialProof.MATCH:
-            if proof.lifecycle == Lifecycle.ACTIVE and proof.financial == Financial.ALLOWED:
-                return PaidDecision.GRANT
     return PaidDecision.KEEP
 
 

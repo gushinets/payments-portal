@@ -20,7 +20,11 @@ from app.domains.billing.operator_cases import validate_case, original_possible_
 from app.domains.catalog.publication import SessionFactory
 from app.domains.identity.services.auth import as_utc
 from app.domains.purchases import service
-from app.domains.purchases.contracts import FinancialOperation, Purchase, PurchaseRefused
+from app.domains.purchases.contracts import (
+    FinancialOperation,
+    Purchase,
+    PurchaseRefused,
+)
 from app.infrastructure.queries import billing_operator as queries, billing_reconciliation, purchases
 from app.infrastructure.queries.billing_customers import customer_operation, recovery_work
 from app.models import (
@@ -122,9 +126,6 @@ def prepare_resolution(
         lock_user(db, purchase.user_id)
         customer = lock_customer(db, purchase.customer_id)
         customer_op = customer_operation(db, purchase.customer_id)
-        row = service._locked(db, purchase)
-        operations = purchases.operations(db, purchase.id, lock=True)
-        subscription = purchases.linked_subscription(db, purchase.id)
         case = queries.review(db, request.case_id, lock=True)
         if case is not None and case.case_state == "resolved":
             if (
@@ -138,6 +139,10 @@ def prepare_resolution(
                     "observation_id": case.resolution_document.get("observation_id"),
                 }
             raise PurchaseRefused("billing_review_stale", 409)
+        row = service._locked(db, purchase)
+        operations = purchases.operations(db, purchase.id, lock=True)
+        subscription = purchases.linked_subscription(db, purchase.id)
+        purchase = service._snapshot(db, row)
         case, related = validate_case(db, request, purchase, subscription, operations)
         if (
             customer.binding_state != Binding.BOUND
@@ -164,7 +169,7 @@ def prepare_resolution(
                 )
             ):
                 raise PurchaseRefused("billing_review_stale", 409)
-        else:
+        elif request.resolution == "bind-original":
             target = next((op for op in operations if op.create_operation_id == request.operation_id), None)
             if (
                 target is None
@@ -201,10 +206,15 @@ def prepare_resolution(
             ):
                 raise PurchaseRefused("purchase_history_unproven", 409)
             saved_request = target.recovery_hint_document["request"]
+        elif original_possible_send(case, related, purchase):
+            from app.domains.purchases.preparation import saved_financial_request
+
+            target = next(op for op in operations if op.create_operation_id == request.operation_id)
+            saved_request = saved_financial_request(target, purchase)
         return ReviewResolution(
             request,
             principal,
-            service._snapshot(db, row),
+            purchase,
             operation_digest(db, operations),
             customer_digest(db, purchase),
             saved_request,
@@ -227,6 +237,7 @@ def authorize_original_binding(
     now = as_utc(billing_reconciliation.database_now(db))
     if (
         proof is None
+        or resolution.request.resolution != "bind-original"
         or resolution.request.operation_id != expected.id
         or proof.read_started_at < resolution.started_at
         or proof.read_started_at > proof.read_finished_at
