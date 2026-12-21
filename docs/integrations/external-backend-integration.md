@@ -164,7 +164,7 @@ and mismatched responses before adopting any identity or authority.
 | Caller and permission | Request | Result and retry rule |
 | --- | --- | --- |
 | Product → Portal · `backend-session:exchange` | `POST /internal/v1/backend-sessions/exchange` with `code` and `code_verifier` | [V2 exchange](../contracts/portal-kernel-paid/schemas/exchange-response-v2.schema.json) returns scoped identity, consumer, policy revision, opaque `access_token` and `expires_at`. A single-use code lasts at most 60 seconds. Delegation lasts at most 30 minutes and ends by parent expiry. Start a fresh authorization after a lost response. |
-| Product → Portal · `backend-session:introspect` | `POST /internal/v1/backend-sessions/introspect` with `access_token` in the body on every protected request | Check [V2 identity](../contracts/portal-kernel-paid/schemas/introspection-response-v2.schema.json) against expected consumer, tenant, region, canonical user UUID, current policy and `valid_until`. Reauthenticate on definitive user expiry or revocation. Block the request on dependency failure. |
+| Product → Portal · `backend-session:introspect` | `POST /internal/v1/backend-sessions/introspect` with `access_token` in the body on every protected request | Match [V2 identity](../contracts/portal-kernel-paid/schemas/introspection-response-v2.schema.json) to the expected consumer, tenant, region and canonical user UUID. [Commit the policy revision before checking expiry](#admit-work-and-enforce-revocation). Reauthenticate on definitive user expiry or revocation. Block the request on dependency failure. |
 | Portal → product · `manifest:read` | `GET /internal/v1/capability-manifest` with `tenant_id` and `region` | Return a complete [V1 manifest](../contracts/kernel-capability-manifest/v1/manifest.schema.json). Retry transient GET failures within a deadline. An incomplete read blocks new binding and preserves history. |
 | Product → Portal · `access-snapshot:read` | `GET /internal/v1/access-snapshots/{user_id}` with verified `tenant_id` and `region` | Retry transient GET failures within a deadline. [Validate and commit](#admit-work-and-enforce-revocation) each valid [V3 snapshot](../contracts/portal-kernel-paid/schemas/snapshot-v3.schema.json) before deciding access, including an empty grant set. Failed validation or storage means unavailable. |
 | Portal → product · `access:invalidate` | `POST /internal/v1/access-invalidations` with [V1](../contracts/portal-kernel-paid/schemas/invalidation-v1.schema.json) tenant, region, user and access revision | Commit the revision floor and evict stale authority before `204`. Acknowledge identical or older revisions safely. Return a retryable failure if storage fails. |
@@ -199,8 +199,12 @@ For each consumer and scoped user, persist two independent lower bounds.
 `access_revision` (R) tracks the user's paid state. A policy change can
 leave R unchanged. Invalidation carries only R.
 
-1. Commit the highest P observed in valid introspection before running any
-   handler, even one that only returns history. Never lower either bound.
+1. Validate the full V2 introspection response, including the format of
+   `valid_until`, and match the consumer and scoped owner. Only then commit
+   the highest observed P under the admission lock. If the delegation or
+   local session expired in transit, return `401` **after the commit**.
+   Run no handler, even a history read, until the commit succeeds and the
+   session passes the expiry check. Never lower either bound.
    Look up accepted owner-bound work before demanding a new grant.
 2. For a new start, fetch V3 outside the job transaction. Validate the response shape,
    consumer, tenant, region, user and introspected P. Reject ambiguous

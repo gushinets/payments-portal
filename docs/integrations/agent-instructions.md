@@ -54,8 +54,11 @@ The example links to `main` work once the guides are published there.
 >    product scope empty until its manifest is ready.
 >    Connect both entry modes to one server setting. Bind a one-use S256
 >    attempt to the originating session, exchange through the fixed callback
->    and introspect on every protected request. Return a verified owner.
->    Handle expired sessions, logout, switch and late responses.
+>    and introspect on every protected request. For a valid V2 response
+>    matching the consumer and scoped owner, commit the highest observed
+>    `consumer_policy_revision` before checking expiry or running a handler.
+>    Return `401` if the session expired in transit. Return a verified owner
+>    only for a live session. Handle logout, account switches and late responses.
 > 3. Serve a complete authenticated Manifest V1. Enable the agreed products
 >    at a higher policy revision and check existing and new catalog entries.
 >    Deploy and test the authenticated V1 `access:invalidate` receiver,
