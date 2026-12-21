@@ -16,8 +16,8 @@ from app.composition.purchase_late_objects import (
 )
 from app.composition.purchase_observation import prepared_subscription_observation
 from app.composition.purchase_offer import matches_billing_offer, require_configured_seller
+from app.composition.purchase_send import send_claimed
 from app.composition.sources import SourceResources
-from app.core.errors import AppError
 from app.core.settings import Settings
 from app.domains.billing.late_purchase_cases import late_original, start_late_read
 from app.domains.billing.reconciliation import read_source_time
@@ -27,6 +27,7 @@ from app.domains.billing.work_contracts import WorkClaim
 from app.domains.billing.customer_conflicts import record_customer_conflict
 from app.domains.billing.operator_contracts import OriginalOperationProof, ReviewResolution
 from app.domains.billing.operator_review import digest
+from app.domains.billing.one_time_settlement import confirmed_refund
 from app.domains.billing.reconciliation_contracts import CommercialProof, IdentityProof, SubscriptionCandidateSubject
 from app.domains.catalog.publication import SessionFactory
 from app.domains.purchases import financial, service
@@ -36,66 +37,25 @@ from app.domains.purchases.financial_points import (
     FinancialRecoverySubject,
     retain_original_point,
 )
+from app.domains.purchases.preparation import preserve_original_refund, resume_original_assignment
 from app.infrastructure.preflight import PreflightBudget
 from app.integrations.lbx.client import LbxServerClient
-from app.integrations.lbx.errors import LbxCreateNotSent, LbxError, LbxScopeMismatch, LbxResponseInvalid
+from app.integrations.lbx.customer import LbxUser
+from app.integrations.lbx.errors import LbxError, LbxScopeMismatch, LbxResponseInvalid
 from app.integrations.lbx.financial import (
     Agreement,
-    NewAgreement,
-    NewSubscription,
     Subscription,
     agreement_is_closed,
     prove_effective_terms,
     subscription_lifecycle,
 )
 from app.integrations.lbx.financial_points import is_non_ended_original_subscription
-from app.integrations.lbx.reconciliation import normalize_subscription, timely_point
+from app.integrations.lbx.reconciliation import normalize_subscription, prove_one_time_settlement, timely_point
 from app.models import (
     ExternalCreateOperationKind as Kind,
     ExternalCreateOperationState as State,
     ExternalSubscriptionLifecycleStatus as Lifecycle,
 )
-
-
-async def send_claimed(
-    client: LbxServerClient,
-    factory: SessionFactory,
-    purchase: Purchase,
-    operation: FinancialOperation,
-    command: NewAgreement | NewSubscription,
-    budget: PreflightBudget,
-    *,
-    work_claim: WorkClaim | None = None,
-    delegate: Callable[..., Awaitable[Any]] = run_in_threadpool,
-) -> bool | None:
-    """Send once and return the receipt writer's result, or None to stop this attempt."""
-    try:
-        if isinstance(command, NewAgreement):
-            provider_id = await client.create_agreement(command, budget=budget)
-        else:
-            provider_id = await client.create_subscription(command, budget=budget)
-        return await delegate(financial.record_receipt, factory, purchase, operation, provider_id)
-    except AppError as error:
-        if isinstance(error, LbxCreateNotSent) and work_claim is None:
-            await delegate(financial.proven_not_sent, factory, purchase, operation)
-            return None
-        # A repeat that never left Portal cannot disprove the original send.
-        facts = error.response_facts if isinstance(error, LbxError) else None
-        await delegate(
-            financial.financial_pending,
-            factory,
-            purchase,
-            operation,
-            work_claim=work_claim,
-            interruption=error.interruption if isinstance(error, LbxError) else None,
-            failure_facts={
-                "code": error.code,
-                "http_status": facts.http_status if facts else None,
-                "lbx_code": facts.lbx_code if facts else None,
-                "reason": facts.reason if facts else "unknown",
-            },
-        )
-        return None
 
 
 async def retain_financial_point(
@@ -181,6 +141,28 @@ async def _repeat_subscription(
     )
 
 
+async def read_purchase_customer(
+    client: LbxServerClient,
+    customer: CustomerOpen,
+    budget: PreflightBudget,
+    *,
+    factory: SessionFactory,
+    work_claim: WorkClaim | None = None,
+    delegate: Callable[..., Awaitable[Any]] = run_in_threadpool,
+) -> LbxUser:
+    try:
+        user = await timely_point(lambda: client.get_user(user_id=int(customer.provider_id), budget=budget), budget)
+    except LbxScopeMismatch:
+        await delegate(record_customer_conflict, factory, customer, work_claim)
+        raise PurchaseRefused("billing_identity_conflict", 409) from None
+    if user.outer_id is None:
+        raise LbxResponseInvalid()
+    if user.outer_id != customer.outer_key:
+        await delegate(record_customer_conflict, factory, customer, work_claim, provider_id=customer.provider_id)
+        raise PurchaseRefused("billing_identity_conflict", 409)
+    return user
+
+
 async def recover_one(
     sources: SourceResources,
     configuration: Settings,
@@ -193,8 +175,9 @@ async def recover_one(
     work_claim: WorkClaim | None = None,
     delegate: Callable[..., Awaitable[Any]] = run_in_threadpool,
     resolution: ReviewResolution | None = None,
+    allow_assignment_resume: bool = False,
 ) -> bool:
-    """Prove the original once; operator authorization/audit share its binder."""
+    """Recover the original binding or validate a late blank for the provisioning worker."""
     command = original_command(purchase, operation, customer)
     pending = await delegate(financial.original_request, factory, purchase, operation, command, resolution=resolution)
     if not pending:
@@ -258,16 +241,9 @@ async def recover_one(
         return point
 
     try:
-        try:
-            user = await timely_point(lambda: client.get_user(user_id=int(customer.provider_id), budget=budget), budget)
-        except LbxScopeMismatch:
-            await delegate(record_customer_conflict, factory, customer, work_claim)
-            raise PurchaseRefused("billing_identity_conflict", 409) from None
-        if user.outer_id is None:
-            raise LbxResponseInvalid()
-        if user.outer_id != customer.outer_key:
-            await delegate(record_customer_conflict, factory, customer, work_claim, provider_id=customer.provider_id)
-            raise PurchaseRefused("billing_identity_conflict", 409)
+        user = await read_purchase_customer(
+            client, customer, budget, factory=factory, work_claim=work_claim, delegate=delegate
+        )
         repeat = work_claim is not None and resolution is None and operation.repeat_candidate
         found = await find_financial(
             client,
@@ -291,6 +267,23 @@ async def recover_one(
             await delegate(financial.financial_pending, factory, purchase, operation, work_claim=work_claim)
             return False
         provider_id, agreement, point = found
+        if (
+            point is not None
+            and point.services == []
+            and operation.state == State.MANUAL_REVIEW
+            and purchase.accepted.offer.one_time_amount is not None
+        ):
+            if resolution is not None:
+                raise PurchaseRefused("billing_review_proof_incomplete", 409)
+            if allow_assignment_resume and not agreement_is_closed(agreement):
+                from app.composition.one_time_purchase import require_blank_subscription
+
+                require_blank_subscription(point, operation, purchase.accepted.selection)
+                finished = await delegate(read_source_time, factory)
+                budget.check()
+                original = OriginalOperationProof(started, finished, digest(command), customer, None, None)
+                await delegate(resume_original_assignment, factory, purchase, operation, provider_id, original)
+                return False
         proof = None
         if point is not None:
             subject = SubscriptionCandidateSubject(
@@ -328,22 +321,23 @@ async def recover_one(
             )
             if proof.identity == IdentityProof.CONFLICT or proof.commercial == CommercialProof.MISMATCH:
                 raise LbxScopeMismatch()
-            if (
-                proof.identity != IdentityProof.MATCH
-                or proof.commercial != CommercialProof.MATCH
-                or proof.lifecycle is None
-            ):
+            if proof.identity != IdentityProof.MATCH or proof.commercial != CommercialProof.MATCH:
                 raise LbxResponseInvalid()
+            reads = ("customer", "agreement", "subscription", "tariff_policy")
+            if purchase.accepted.offer.one_time_amount is not None:
+                proof = await prove_one_time_settlement(client, subject, configuration, proof, agreement, point, budget)
+                if proof.one_time_settlement is None:
+                    raise LbxResponseInvalid()
+                reads += ("one_time_ledger",)
             finished = await delegate(read_source_time, factory)
             proof = replace(
                 proof,
                 read_started_at=started,
                 read_finished_at=finished,
-                reads=("customer", "agreement", "subscription", "tariff_policy"),
+                reads=reads,
             )
         if proof is None:
             finished = await delegate(read_source_time, factory)
-        budget.check()
         original = OriginalOperationProof(
             started,
             finished,
@@ -352,6 +346,13 @@ async def recover_one(
             proof,
             agreement.close_date if agreement_is_closed(agreement) else None,
         )
+        if confirmed_refund(proof) is not None:
+            # The ledger proof was timely. Persist it before the remaining
+            # budget or an operator's inventory check can reject the bind.
+            await delegate(preserve_original_refund, factory, purchase, operation, provider_id, original)
+        if proof is not None and proof.lifecycle is None:
+            raise LbxResponseInvalid()
+        budget.check()
         if resolution is not None:
             from app.composition.purchase_inventory import collect_inventory
             from app.domains.purchases.inventory_contracts import InventoryCandidateProof
@@ -491,6 +492,7 @@ async def recover_financial(
                 budget=active_budget,
                 work_claim=work_claim,
                 delegate=delegate,
+                allow_assignment_resume=work_claim is None,
             ):
                 break
         return await delegate(service.read_purchase, factory, user_id, purchase_id)

@@ -25,7 +25,11 @@ export function PaidProductAccess({ productId, paid }: { productId: string; paid
         {item.provenance === "SIMULATED" && <p className="card-copy">{t("simulated")}</p>}
       </div>)}
       {!allowances.length && <p className="card-copy">{t("meteringUnavailable")}</p>}
-      {launchUrl ? <a className="btn-primary" href={launchUrl} referrerPolicy="no-referrer">{t("openProduct")}</a> : <p className="card-copy">{t("launchUnavailable")}</p>}
+      {launchUrl ? (
+        <a className="btn-primary" href={launchUrl} referrerPolicy="no-referrer">{t("openProduct")}</a>
+      ) : (
+        <p className="card-copy">{t(productId === "prompt_optimizer" ? "promptOptimizerLaunchHint" : "launchUnavailable")}</p>
+      )}
     </>}
   </div>;
 }

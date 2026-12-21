@@ -17,6 +17,7 @@ from app.composition.purchase_late_objects import (
     retain_late_subscription,
 )
 from app.composition.sources import SourceResources
+from app.core.errors import AppError
 from app.core.settings import Settings
 from app.domains.billing.contracts import BillingRefused, CustomerOpen
 from app.domains.billing.financial_point import FinancialPoint, FinancialPointFact
@@ -50,7 +51,11 @@ from app.integrations.lbx.errors import LbxScopeMismatch
 from app.integrations.lbx.financial import Subscription
 from app.integrations.lbx.reconciliation import SubscriptionPointRead, timely_point
 from app.integrations.lbx.reconciliation import read_subscription_proof as read_lbx_subscription_proof
-from app.models import BillingStateObservation, ExternalSubscription
+from app.models import (
+    BillingStateObservation,
+    ExternalSubscription,
+    ExternalSubscriptionFinancialAccessStatus as Financial,
+)
 from app.models import ExternalCreateOperationKind as Kind
 
 type CanonicalProofReader = Callable[[CanonicalPointObserver], Awaitable[SubscriptionProof]]
@@ -175,6 +180,16 @@ async def reconcile_subscription(
         )
 
     first_witness = await read_witness()
+    apply = partial(
+        delegate,
+        apply_reconciliation,
+        factory,
+        subject,
+        work_claim=work_claim,
+        clock_skew_seconds=configuration.paid_access_clock_skew_seconds,
+        metering_policy=MeteringPolicy.for_environment(configuration.app_env),
+    )
+    proof: SubscriptionProof | None = None
 
     async def save_point(read_started_at: datetime, point: FinancialPoint) -> None:
         await delegate(retain_canonical_point, factory, subject, read_started_at, point, work_claim=work_claim)
@@ -182,15 +197,7 @@ async def reconcile_subscription(
     async def refuse_customer_conflict(proof: SubscriptionProof) -> None:
         if "customer_identity_conflict" in proof.reasons:
             # Keep canonical owner/fence/time checks before any negative write.
-            await delegate(
-                apply_reconciliation,
-                factory,
-                subject,
-                proof,
-                work_claim=work_claim,
-                clock_skew_seconds=configuration.paid_access_clock_skew_seconds,
-                metering_policy=MeteringPolicy.for_environment(configuration.app_env),
-            )
+            await apply(proof)
             raise InventoryStale()
 
     try:
@@ -275,10 +282,27 @@ async def reconcile_subscription(
                     subject.purchase, original=True, primary=resolution.request.resolution == "select-primary"
                 )
                 resolution = replace(resolution, inventory=inventory)
-    except PreflightDeadlineExceeded:
-        # Record a failed attempt, never apply facts returned after its budget.
-        # Preflight retains any unfinished HTTP/cleanup resource ownership.
-        proof = SubscriptionProof(
+        return await apply(proof, resolution=resolution, retain_calendar=_retain_lbx_calendar)
+    except AppError as error:
+        if (
+            resolution is not None
+            and proof is not None
+            and proof.identity == IdentityProof.MATCH
+            and proof.financial == Financial.BLOCKED
+            and proof.one_time_settlement is not None
+            and proof.one_time_settlement.reversed
+        ):
+            # A proven return is independently authoritative. Apply it under
+            # the same source fence while leaving the rejected operator case open.
+            await apply(proof)
+            if isinstance(error, PreflightDeadlineExceeded):
+                raise BillingRefused("billing_review_proof_incomplete", 409) from None
+            raise
+        if not isinstance(error, PreflightDeadlineExceeded):
+            raise
+    # Record the failed read when no usable proof survived its budget.
+    return await apply(
+        SubscriptionProof(
             first_witness.started_at,
             await delegate(read_source_time, factory),
             IdentityProof.INCOMPLETE,
@@ -290,16 +314,8 @@ async def reconcile_subscription(
             False,
             ("read_budget_exhausted",),
             (),
-        )
-    return await delegate(
-        apply_reconciliation,
-        factory,
-        subject,
-        proof,
-        work_claim=work_claim,
+        ),
         resolution=resolution,
-        clock_skew_seconds=configuration.paid_access_clock_skew_seconds,
-        metering_policy=MeteringPolicy.for_environment(configuration.app_env),
         retain_calendar=_retain_lbx_calendar,
     )
 
