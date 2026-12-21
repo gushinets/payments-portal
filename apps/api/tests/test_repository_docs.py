@@ -139,6 +139,65 @@ def test_pr_metadata_indented_continuation_is_still_visible() -> None:
         repo.validate_pr_metadata("DEV-1043 - Check", body)
 
 
+@pytest.mark.parametrize(
+    "content",
+    [
+        "`Related`\n    [Ticket]({url})",
+        "> [Ticket]({url})",
+        "[{url}]({url})",
+        '[See][ref]\n\n[ref]: {url} "Title"',
+        "> ```\n> https://linear.app/paveldik/issue/ANY-338\n\n{url}",
+        "[Ticket]({url})\n\n> ## Linear issue\n> Example",
+        "See the issue\n[ref]: <{url}>",
+        "[Ticket][ref]\n\n## Notes\n\n[REF]: <{url}>",
+        "[ref][]\n\n[ref]: {url}",
+        "[ref]\n\n[ref]:\n  {url}",
+        "[Ticket]({url})\n\n[unused]: https://linear.app/paveldik/issue/ANY-338",
+        "> ```\n> https://linear.app/paveldik/issue/ANY-338\n> ```\n\n{url}",
+    ],
+)
+def test_pr_metadata_accepts_one_rendered_target(content: str) -> None:
+    url = "https://linear.app/paveldik/issue/DEV-1043/first"
+    body = "## Linear issue\n\n" + content.format(url=url)
+    repo.validate_pr_metadata("DEV-1043 - Check", body)
+
+
+@pytest.mark.parametrize(
+    "content",
+    [
+        "[One]({url})\n\n`Related`\n    [Two](https://linear.app/paveldik/issue/ANY-1043/next)",
+        "[ref]: {url}",
+        "[ref]:\n  <{url}>",
+        "> [ref]:\n> {url}",
+        "[ref]: {url}\n    [Code]({url})",
+        "[One]({url})\n[ref]: <https://linear.app/paveldik/issue/ANY-338>",
+        "![Ticket]({url})",
+        "[]({url})",
+        "[ref]: {url}\n\n## Notes\n\n[See][ref]",
+        "> ```\n> {url}\n> ```",
+        ">     {url}",
+        "> > ~~~\n> > {url}\n> > ~~~",
+        "[One][ref] and [Two][ref]\n\n[ref]: {url}",
+        "[{url}](https://example.org/other)",
+    ],
+)
+def test_pr_metadata_rejects_missing_or_duplicate_targets(content: str) -> None:
+    url = "https://linear.app/paveldik/issue/DEV-1043/first"
+    body = "## Linear issue\n\n" + content.format(url=url)
+    with pytest.raises(repo.HarnessError, match="exactly one full Linear issue URL"):
+        repo.validate_pr_metadata("DEV-1043 - Check", body)
+
+
+@pytest.mark.parametrize("link", ["[{label}]({target})", "[{label}][ref]\n\n[ref]: {target}"])
+def test_pr_metadata_checks_destination_instead_of_label(link: str) -> None:
+    body = "## Linear issue\n\n" + link.format(
+        label="https://linear.app/paveldik/issue/DEV-1043/slug",
+        target="https://linear.app/paveldik/issue/ANY-1043/other",
+    )
+    with pytest.raises(repo.HarnessError, match="DEV-1043 does not match Linear URL issue ANY-1043"):
+        repo.validate_pr_metadata("DEV-1043 - Check", body)
+
+
 @pytest.mark.parametrize("width", [1, 2, 8000])
 def test_pr_metadata_only_matching_backtick_runs_hide_links(width: int) -> None:
     ticks = "`" * width
