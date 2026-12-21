@@ -1,5 +1,5 @@
 import AxeBuilder from "@axe-core/playwright";
-import { expect, test } from "@playwright/test";
+import { expect, test } from "./portal-test";
 
 import ruMessages from "../src/messages/ru.json";
 import { simulatedProduct } from "../tests/fixtures/catalog";
@@ -20,6 +20,7 @@ const routes = [
   "/ru/account",
   "/ru/forgot-password",
   "/ru/reset-password",
+  "/ru/verify-email",
   "/ru/privacy",
   "/ru/consent-personal-data",
   "/ru/offer",
@@ -137,6 +138,12 @@ for (const route of routes) {
       ).toHaveAttribute("href", "/ru/products");
     }
 
+    const heading = page.getByRole("main").getByRole("heading", { level: 1 });
+    if (testInfo.project.use.isMobile && route !== "/ru") {
+      await expect(heading).toHaveCSS("font-size", "30px");
+    } else if (route === "/ru/verify-email") {
+      await expect(heading).toHaveCSS("font-size", "40px");
+    }
     await page.evaluate(async () => { await document.fonts.ready; });
     const accessibility = await new AxeBuilder({ page }).analyze();
     const critical = accessibility.violations.filter((violation) =>

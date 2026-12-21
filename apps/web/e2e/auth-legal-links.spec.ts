@@ -1,4 +1,5 @@
-import { expect, test, type Locator } from "@playwright/test";
+import { expect, test } from "./portal-test";
+import type { Locator } from "@playwright/test";
 
 const legalPaths = [
   "/ru/consent-personal-data",

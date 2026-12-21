@@ -29,7 +29,7 @@
   align-items: center;
   gap: 8px;
   margin: 0 0 16px;
-  color: var(--acc);
+  color: var(--accent-secondary-text);
   font-size: 11px;
   font-weight: 700;
 }
@@ -102,12 +102,12 @@
 }
 
 .product-illustration-focus {
-  color: var(--acc);
+  color: var(--accent-secondary-text);
   background: var(--acc-glow);
 }
 
 .product-illustration-arrow {
-  color: var(--acc);
+  color: var(--accent-secondary-text);
 }
 
 .product-illustration-lines {
@@ -296,7 +296,7 @@
 .purchase-consents a,
 .purchase-status summary,
 .purchase-complete summary {
-  color: var(--acc);
+  color: var(--accent-secondary-text);
   cursor: pointer;
 }
 

@@ -1,5 +1,6 @@
 import AxeBuilder from "@axe-core/playwright";
-import { expect, test, type Locator, type Page, type TestInfo } from "@playwright/test";
+import { expect, test } from "./portal-test";
+import type { Locator, Page, TestInfo } from "@playwright/test";
 
 import ruMessages from "../src/messages/ru.json";
 import { emptyPaidState } from "../tests/fixtures/paid-access";

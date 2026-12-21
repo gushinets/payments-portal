@@ -1,11 +1,4 @@
 @media (max-width: 860px) {
-  .nav-inner,
-  .page-section,
-  .footer-inner {
-    padding-left: 20px;
-    padding-right: 20px;
-  }
-
   .nav-inner {
     grid-template-columns: max-content minmax(0, 1fr);
     min-height: 54px;
@@ -147,31 +140,19 @@
     justify-content: start;
   }
 
-  .hero-h1,
-  .public-hero .hero-h1 {
-    font-size: 40px;
-  }
-
   .public-hero .hero-copy {
     font-size: 15px;
   }
 }
 
 @media (max-width: 520px) {
-  body {
-    font-size: 13px;
+  :root {
+    --gutter: var(--space-4);
   }
 
-  .hero-h1,
-  .public-hero .hero-h1 {
-    font-size: 32px;
-  }
-
-  .section-title,
-  .legal-title,
-  .result-title,
-  .catalog-heading .catalog-title {
-    font-size: 28px;
+  .catalog-heading .catalog-title,
+  .product-hero .product-detail-title {
+    font-size: var(--text-h1);
   }
 
   .stats-grid {
@@ -237,10 +218,6 @@
 
   .account-product-card {
     padding: 18px 20px;
-  }
-
-  .product-hero .product-detail-title {
-    font-size: 28px;
   }
 
   .product-preview {

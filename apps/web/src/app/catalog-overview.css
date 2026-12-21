@@ -1,6 +1,6 @@
 .page-section.public-home-hero {
-  padding-top: 100px;
-  padding-bottom: 48px;
+  padding-top: var(--space-10);
+  padding-bottom: var(--space-12);
 }
 
 .public-hero {
@@ -10,13 +10,11 @@
 }
 
 .public-hero .eyebrow {
-  margin-bottom: 28px;
+  margin-bottom: var(--space-3);
 }
 
 .public-hero .hero-h1 {
   max-width: none;
-  font-size: 56px;
-  line-height: 1.08;
 }
 
 .public-hero .headline-accent {
@@ -38,8 +36,8 @@
 
 .public-hero .hero-actions a {
   padding: 14px 28px;
-  border-radius: var(--radius-panel);
-  font-size: 15px;
+  border-radius: var(--radius-button);
+  font-size: var(--text-body);
   font-weight: 700;
 }
 
@@ -75,7 +73,7 @@
   justify-content: center;
   flex: 0 0 48px;
   height: 48px;
-  color: var(--acc);
+  color: var(--accent-secondary-text);
   background: var(--acc-glow);
   border: 1px solid var(--border);
   border-radius: var(--radius-card);
@@ -88,7 +86,7 @@
 
 .collection-label {
   margin-bottom: 10px;
-  color: var(--acc);
+  color: var(--accent-secondary-text);
   font-size: 11px;
   font-weight: 700;
   letter-spacing: 0.06em;
@@ -135,7 +133,7 @@
 }
 
 .catalog-heading .catalog-title {
-  color: var(--acc);
+  color: var(--accent-secondary-text);
   font-size: 30px;
 }
 
@@ -198,7 +196,7 @@
 .hero-aside {
   border-radius: 20px;
   padding: 20px;
-  background: rgba(255, 255, 255, 0.05);
+  background: var(--surf1);
   border: 1px solid var(--border);
 }
 
@@ -212,7 +210,7 @@
   min-height: 110px;
   padding: 14px;
   border-radius: 12px;
-  background: rgba(255, 255, 255, 0.06);
+  background: var(--surf1);
   border: 1px solid var(--border);
 }
 
@@ -226,13 +224,13 @@
 .stat-val {
   margin-bottom: 4px;
   color: var(--txt);
-  font-family: "DM Mono", monospace;
+  font-family: var(--font-mono);
   font-size: 23px;
   font-weight: 500;
 }
 
 .stat-lbl {
-  color: var(--txt3);
+  color: var(--txt2);
   font-size: 11px;
 }
 

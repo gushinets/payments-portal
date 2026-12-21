@@ -1,5 +1,6 @@
 import AxeBuilder from "@axe-core/playwright";
-import { expect, test, type Page } from "@playwright/test";
+import { expect, test } from "./portal-test";
+import type { Page } from "@playwright/test";
 import ru from "../src/messages/ru.json";
 import { emptyPaidState, paidState } from "../tests/fixtures/paid-access";
 import { purchaseUser, savedPurchase, widgetResponse } from "../tests/fixtures/purchase";
