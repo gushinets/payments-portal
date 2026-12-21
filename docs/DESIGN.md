@@ -9,8 +9,32 @@ unchanged screens, follow the [current baseline](#current-baseline).
 
 ## Planned visual direction
 
+### Check for updates before each step
+
+Before drafting any [DEV-1042](https://linear.app/paveldik/issue/DEV-1042)
+step or substep, including work for other services, check new attachments,
+comments and decisions in [DEV-1039](https://linear.app/paveldik/issue/DEV-1039),
+[DEV-1041](https://linear.app/paveldik/issue/DEV-1041), DEV-1042 and the working
+ticket. Repeat the check if implementation starts later.
+
+Compare the local ZIP with the latest agreed version. If the checksums differ,
+compare the files, change notes, UI Kit and affected desktop and mobile screens.
+Repacking alone changes no requirements. Check decisions even if the ZIP matches.
+On mobile, check that the first workshop card and the selected offer's price
+are visible without scrolling on their respective screens. All four account
+tabs must be reachable without horizontal scrolling.
+
+Record the date, source link, version and impact in the step's ticket or plan,
+even when nothing changed. Mark inaccessible sources as unverified. Resolve
+conflicts and update affected requirements, dependencies, acceptance criteria
+and documentation before implementing the affected part. Independent work can
+continue.
+
+### Reference version as of 21 December 2026
+
 Download `anytoolai-2026-12-19 (2).zip` from the
 [19 December update in DEV-1039](https://linear.app/paveldik/issue/DEV-1039/fidbek-po-dizajnu-klientskogo-portala#comment-6fc24e20-9aec-424e-bfc8-10e38aa6a692).
+SHA-256 `40603c8179a4c4966a3477a685d9f8dfa3e0e26eace7e5c33282d3943bb954f1`.
 This edition supersedes the original DEV-1041 archive. Extract it, read
 `anytoolai-2026-12-19/changes-2026-12-19.md` and open
 `anytoolai-2026-12-19/anytoolai-html/pages.html` in a browser. All paths

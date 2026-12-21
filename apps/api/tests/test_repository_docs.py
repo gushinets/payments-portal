@@ -143,6 +143,10 @@ def test_pr_metadata_indented_continuation_is_still_visible() -> None:
     "content",
     [
         "`Related`\n    [Ticket]({url})",
+        "- ```md\n  https://linear.app/paveldik/issue/ANY-338\n  ```\n\n{url}",
+        "- Context\n\n    - [Ticket]({url})",
+        "Example: `start\nhttps://linear.app/paveldik/issue/ANY-338\nend`\n{url}",
+        "Unmatched `tick\n  \n{url}\n\nnext`",
         "> [Ticket]({url})",
         "[{url}]({url})",
         '[See][ref]\n\n[ref]: {url} "Title"',
@@ -166,6 +170,10 @@ def test_pr_metadata_accepts_one_rendered_target(content: str) -> None:
     "content",
     [
         "[One]({url})\n\n`Related`\n    [Two](https://linear.app/paveldik/issue/ANY-1043/next)",
+        "- [One]({url})\n\n    - [Two](https://linear.app/paveldik/issue/ANY-1043/next)",
+        "- ```md\n  [Example]({url})\n  ```",
+        "1. ~~~\n   {url}\n   ~~~",
+        "Example: `start\n[Example]({url})\nend`",
         "[ref]: {url}",
         "[ref]:\n  <{url}>",
         "> [ref]:\n> {url}",
@@ -186,6 +194,17 @@ def test_pr_metadata_rejects_missing_or_duplicate_targets(content: str) -> None:
     body = "## Linear issue\n\n" + content.format(url=url)
     with pytest.raises(repo.HarnessError, match="exactly one full Linear issue URL"):
         repo.validate_pr_metadata("DEV-1043 - Check", body)
+
+
+@pytest.mark.parametrize("item", ["- ", "1. "])
+def test_pr_metadata_ignores_fenced_section_in_list(item: str) -> None:
+    indent = " " * len(item)
+    body = (
+        f"{item}```markdown\n{indent}## Linear issue\n"
+        f"{indent}https://linear.app/paveldik/issue/ANY-338/first\n{indent}```"
+    )
+    with pytest.raises(repo.HarnessError, match="exactly one rendered"):
+        repo.validate_pr_metadata("ANY-338 - Check", body)
 
 
 @pytest.mark.parametrize("link", ["[{label}]({target})", "[{label}][ref]\n\n[ref]: {target}"])
