@@ -1,14 +1,14 @@
 # Payment Portal Data Model and Backend Invariants
 
 Status: authoritative current-state schema reference
-Last updated: 2026-12-18 (ANY-821 subscription recovery)
+Last updated: 2026-12-18 (ANY-821 subscription recovery and ANY-937 one-time allowances)
 
 > **CURRENT AS-BUILT SCHEMA REFERENCE**
 
 This document describes the schema produced by the current Alembic chain:
 
 ```text
-20260924_0001 -> 20261001_0002 -> 20261029_0003 -> 20261028_0005 -> 20261031_0006 -> 20261110_0007 -> 20261110_0008 -> 20261111_0009 -> 20261111_0010 -> 20261111_0011 -> 20261113_0012 -> 20261113_0013 -> 20261123_0014 -> 20261130_0015 (head)
+20260924_0001 -> 20261001_0002 -> 20261029_0003 -> 20261028_0005 -> 20261031_0006 -> 20261110_0007 -> 20261110_0008 -> 20261111_0009 -> 20261111_0010 -> 20261111_0011 -> 20261113_0012 -> 20261113_0013 -> 20261123_0014 -> (20261130_0015, 20261207_0015) -> 20261218_0016 (head)
 ```
 
 `20260924_0001_clean_first_install` creates the 25-table first-install schema.
@@ -67,7 +67,10 @@ A fresh database has exactly 30 application tables: ten retained
 identity/session/legal tables, fifteen original external-billing persistence
 tables, one current product-link pointer, one purchase mutex, one session
 delegation table, one backend policy guard and one code-issuance budget table.
-The Alembic chain above is linear and has one current head. Revision
+The graph has one current head. Revision `20261218_0016` joins the independent
+ANY-821 and ANY-937 migrations from `20261123_0014`. Upgrading from either branch
+applies the missing migration and retains the existing revision history.
+Revision
 `20261029_0003` belongs to ANY-709, `20261028_0005` to ANY-715 and
 `20261031_0006` to ANY-765 and `20261110_0007`/`20261110_0008`/`20261111_0009`/`20261111_0010` to ANY-766.
 Revision `20261110_0007` adds only `kernel_session_delegations`; revision
@@ -115,7 +118,7 @@ to a Portal-managed routing catalog.
 | `billing_product_access_scopes` | Reconciliation | One user/product access scope and its selected primary external subscription. |
 | `external_subscriptions` | Reconciliation | Normalized external-subscription projection with lifecycle and access statuses. |
 | `billing_state_observations` | Evidence | Normalized evidence with immutable core fields and a one-time resulting-access revision assignment. |
-| `purchased_allowances` | Reconciliation | Purchased metric quantities and their effective periods. |
+| `purchased_allowances` | Reconciliation | Purchased metric quantities with a periodic cycle or a one-time purchase identity. |
 | `external_billing_webhook_deliveries` | Operations | Redacted webhook receipt/correlation evidence; never raw payload or access authority. |
 | `billing_work_items` | Operations | Shared durable scheduling/lease substrate; not business authority. |
 | `manual_review_cases` | Operations | Durable conflict/uncertainty evidence and audited resolution slots. |
@@ -302,9 +305,9 @@ unique intent/kind identity and a unique permanent account/kind/provider-object
 binding. Their account/customer composite FK prevents
 cross-connection ownership. Financial evidence guards prevent deletion, identity
 changes, deadline/request replacement and resetting a possibly sent operation to
-pending. A completed typed no-send result may persist `proven_not_sent`; a later
-explicit advance claims the same immutable request/key/history with a fresh fence
-and reused work item. Its new send has an independent two-hour active recovery
+pending. A completed typed no-send result may persist `proven_not_sent`. A later
+send claims the same immutable request/key/history with a fresh fence and reuses
+the work item. Its new send has an independent two-hour active recovery
 deadline on that work item; the original operation deadline stays immutable.
 UNKNOWN, an empty search or deadline expiry cannot establish `proven_not_sent`.
 Customer retry rules remain separate.
@@ -317,6 +320,11 @@ two fresh, complete empty searches and the required admission checks. The claim
 transaction consumes `interrupted_send` and sets a new fence before dispatch.
 The operation ID, request and active deadline stay unchanged. Recovery
 of an uncertain agreement and explicit buyer or operator recovery remain GET-only.
+
+The separate
+[`one_time_purchase` job](../engineering/billing-background-operations.md#one-time-package-checkout-on-lbx-043)
+can claim a pending or proven-unsent subscription CREATE after verifying funding
+and admission. The first service assignment has a separate reservation.
 
 `billing_purchase_scope_holds` has `(user_id, product_id)` as its primary key,
 a unique intent and a composite FK to its exact purchase scope. A linked unpaid
@@ -400,7 +408,13 @@ preserves existing UTC rows as `legacy-utc:v1` without inferring dates. New
 documents without UTC bounds; `timestamp:v1` rows retain explicitly zoned source
 and frozen UTC bounds. Technical unit and terms are required for both new
 shapes. Logical subscription/component/metric/cycle identity is unique.
-PostgreSQL triggers prevent updates/deletes, including all new fields.
+PostgreSQL triggers prevent updates and deletes.
+
+Migration `20261207_0015` adds the `one-time:v1` shape. It stores a positive
+quantity, unit and immutable terms with the original purchase and provider
+payment. Cycle keys, calendar evidence and period bounds are absent. Partial
+unique indexes enforce one allowance per purchase/component/metric and one
+allowance per provider payment within its billing account.
 
 `paid_access_states` has at most one row per `(tenant_id, region, user_id)` and
 stores a complete effective-state document with a non-null `access_revision`

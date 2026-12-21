@@ -2,6 +2,7 @@
 
 from dataclasses import replace
 from collections.abc import Awaitable, Callable
+from datetime import timedelta
 
 from app.core.settings import Settings
 from app.core.time import utc_now
@@ -22,6 +23,7 @@ from app.integrations.lbx.calendar import (
     normalize_calendar,
 )
 from app.integrations.lbx.customer import LbxUser
+from app.integrations.lbx.current_offer import ONE_TIME_TEST_ORIGIN, ONE_TIME_TEST_SELLER, current_billing_date
 from app.integrations.lbx.dto import LbxRead, LbxTariff
 from app.integrations.lbx.errors import LbxError, LbxResponseInvalid, LbxScopeMismatch
 from app.integrations.lbx.financial import (
@@ -38,6 +40,7 @@ from app.integrations.lbx.financial_points import (
     subscription_identity,
 )
 from app.integrations.lbx.selected_offer import PERIOD_ANCHORS
+from app.integrations.lbx.one_time import provider_payment_day
 from app.models import (
     ExternalCreateOperationKind as Kind,
     ExternalSubscriptionFinancialAccessStatus as Financial,
@@ -179,6 +182,14 @@ def normalize_subscription(
             reasons.append("agreement_closed")
         elif not agreement_calendar_complete and financial != Financial.BLOCKED:
             lifecycle, financial = None, None
+    source_lifecycle = lifecycle
+    if accepted.offer.one_time_amount is not None:
+        # Inventory uses the observed lifecycle. Paid access after an ordinary end needs the ledger.
+        if not closed and subscription and subscription.current_blocking in {0, 1} and lifecycle == Lifecycle.ENDED:
+            lifecycle, financial = None, None
+        elif financial == Financial.ALLOWED:
+            financial = None
+        cycle, use, calendar_complete = None, None, False
     positive = financial == Financial.ALLOWED
     if positive and not calendar_complete:
         reasons.append("current_calendar_incomplete")
@@ -204,8 +215,11 @@ def normalize_subscription(
         tuple(reasons),
         (),
         cycle=cycle if calendar_complete else None,
-        access_end_at=normalize_access_end(calendar.get("subscription_end_date")),
+        access_end_at=normalize_access_end(calendar.get("subscription_end_date"))
+        if accepted.offer.one_time_amount is None
+        else None,
         existing_allowance_only=use is CalendarUse.EXISTING_ALLOWANCE_ONLY,
+        source_lifecycle=source_lifecycle if lifecycle != source_lifecycle else None,
     )
 
 
@@ -323,6 +337,16 @@ async def read_subscription_proof(
     proof = normalize_subscription(
         subject, configuration, user=user, agreement=agreement, tariff=tariff, subscription=subscription
     )
+    before_ledger = proof
+    if subject.purchase.accepted.offer.one_time_amount is not None:
+        try:
+            proof = await prove_one_time_settlement(
+                client, subject, configuration, proof, agreement, subscription, budget
+            )
+        except (LbxError, PreflightDeadlineExceeded) as error:
+            failures.append("one_time_ledger:" + error.code)
+        if proof.one_time_settlement is not None:
+            reads.append("one_time_ledger")
     if any(
         failure.endswith(":" + LbxScopeMismatch().code)
         for failure in failures
@@ -359,6 +383,19 @@ async def read_subscription_proof(
         budget.check()
     except PreflightDeadlineExceeded:
         failures.append("read_budget_exhausted")
+    if proof.one_time_settlement is not None and (failures or proof.identity != IdentityProof.MATCH):
+        if proof.identity == IdentityProof.MATCH and proof.one_time_settlement.reversed:
+            proof = replace(proof, complete=False)
+        else:
+            # A plain end discovered alongside positive ledger proof cannot
+            # become a denial just because that proof missed the read budget.
+            proof = replace(
+                proof,
+                one_time_settlement=None,
+                financial=before_ledger.financial if proof.identity == IdentityProof.MATCH else None,
+                lifecycle=before_ledger.lifecycle if proof.identity == IdentityProof.MATCH else proof.lifecycle,
+                complete=False,
+            )
     return replace(
         proof,
         read_started_at=started,
@@ -367,3 +404,93 @@ async def read_subscription_proof(
         complete=proof.complete and not failures,
         reasons=proof.reasons + tuple(failures),
     )
+
+
+async def prove_one_time_settlement(
+    client: LbxServerClient,
+    subject: ReconciliationSubject | SubscriptionCandidateSubject,
+    configuration: Settings,
+    proof: SubscriptionProof,
+    agreement: Agreement | None,
+    point: Subscription | None,
+    budget: PreflightBudget,
+) -> SubscriptionProof:
+    accepted = subject.purchase.accepted
+    amount = accepted.offer.one_time_amount
+    currency = configuration.lbx_currency_mapping
+    if (
+        amount is None
+        or currency is None
+        or point is None
+        or agreement is None
+        or proof.identity != IdentityProof.MATCH
+        or proof.commercial != CommercialProof.MATCH
+        or configuration.lbx_provider_origin != ONE_TIME_TEST_ORIGIN
+        or accepted.seller_id != ONE_TIME_TEST_SELLER
+    ):
+        return proof
+    since = provider_payment_day(agreement.create_date) if agreement.create_date else None
+    today = current_billing_date()
+    if since is None or since > today:
+        raise LbxResponseInvalid()
+    if point.subscription_instance_id is None:
+        instances = await client.subscription_instances(point.subscription_id, budget=budget)
+        if len(instances) != 1:
+            raise LbxResponseInvalid()
+        point = point.model_copy(update={"subscription_instance_id": instances[0].subscription_instance_id})
+    assignments = await client.one_time_assignments(agreement.agreement_id, budget=budget)
+    if len(assignments) != 1 or len(point.services or ()) != 1:
+        raise LbxResponseInvalid()
+    assignment = assignments[0]
+    service = point.services[0]
+    assigned_on = provider_payment_day(assignment.time_from)
+    if (
+        (assignment.subscription_id, assignment.subscription_instance_id, assignment.service_id)
+        != (point.subscription_id, point.subscription_instance_id, service.service_id)
+        or (assignment.tariff_service_id, assignment.periodic_service, assignment.price, assignment.multiplicator)
+        != (accepted.selection.tariff_service_id, 0, amount, accepted.selection.quantity)
+        or assigned_on is None
+        or not since <= assigned_on <= today
+    ):
+        raise LbxResponseInvalid()
+    ledger = await client.one_time_ledger(
+        agreement_id=agreement.agreement_id,
+        user_id=agreement.user_id,
+        since=since,
+        through=today + timedelta(days=1),
+        budget=budget,
+    )
+    again = await client.get_agreement(agreement_id=agreement.agreement_id, budget=budget)
+    budget.check()
+    if again != agreement:
+        raise LbxResponseInvalid()
+    settlement = ledger.settlement(agreement, point, amount, since, today, currency.provider_currency_id)
+    if settlement is None or settlement.paid_on > assigned_on.isoformat():
+        return replace(proof, reasons=proof.reasons + ("one_time_settlement_unproven",))
+    if settlement.reversed:
+        lifecycle = proof.lifecycle or (Lifecycle.ENDED if point.state == 3 else None)
+        return replace(
+            proof,
+            complete=lifecycle is not None,
+            lifecycle=lifecycle,
+            financial=Financial.BLOCKED,
+            one_time_settlement=settlement,
+            reasons=proof.reasons + ("one_time_refunded",),
+        )
+    if proof.financial == Financial.BLOCKED:
+        # A proven charge can bind the original history while source restrictions still deny access.
+        return replace(proof, one_time_settlement=settlement)
+    ended_on = provider_payment_day(point.subscription_end_date) if point.subscription_end_date else None
+    if (
+        point.current_blocking == 0
+        and (proof.lifecycle == Lifecycle.ACTIVE or (point.state == 3 and ended_on and ended_on <= today))
+        and not agreement_is_closed(again)
+    ):
+        return replace(
+            proof,
+            complete=True,
+            lifecycle=Lifecycle.ENDED if point.state == 3 else Lifecycle.ACTIVE,
+            financial=Financial.ALLOWED,
+            one_time_settlement=settlement,
+        )
+    return proof

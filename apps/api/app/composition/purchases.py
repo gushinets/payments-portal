@@ -14,11 +14,11 @@ from app.composition.catalog import catalog_preview
 from app.composition.purchase_discovery import find_financial as _find_financial, subscription_command
 from app.composition.purchase_offer import live_original, require_configured_seller
 from app.composition.purchase_terms import current_technical_terms
+from app.composition.purchase_send import claim_before_financial_send, send_claimed
 from app.composition.purchase_recovery import (
     recover_financial as recover_financial,
     recover_one as _recover_one,
     retain_financial_point,
-    send_claimed,
 )
 from app.composition.sources import SourceResources
 from app.composition.reconciliation import reconcile_bound_purchase
@@ -144,6 +144,7 @@ async def _prepare(
     token: str,
 ) -> Purchase:
     client = sources.require_lbx()
+    one_time = purchase.accepted.offer.one_time_amount is not None
     for kind in (Kind.AGREEMENT, Kind.SUBSCRIPTION):
         purchase = await run_in_threadpool(service.read_purchase, factory, purchase.user_id, purchase.id)
         # A concurrent first binder has already completed preparation. Do not
@@ -156,12 +157,17 @@ async def _prepare(
             if operation.state != State.BOUND:
                 break
             continue
+        recover_original = _recover_one
+        if one_time and kind == Kind.SUBSCRIPTION:
+            if operation.state != State.MANUAL_REVIEW:
+                break  # Only the provisioning worker performs a one-time subscription CREATE.
+            recover_original = partial(_recover_one, allow_assignment_resume=True)
         if operation.state == State.MANUAL_REVIEW and operation.deadline is None:
             break  # A pre-send review has no original possible-send operation to recover.
         with customer_diagnostics(str(operation.id)):
             if operation.state not in {State.PENDING, State.PROVEN_NOT_SENT}:
                 try:
-                    recovered = await _recover_one(
+                    recovered = await recover_original(
                         sources, configuration, purchase, operation, customer, factory, budget=budget
                     )
                 except PurchaseRefused as error:
@@ -257,15 +263,19 @@ async def _prepare(
                 else:
                     command = subscription_command(purchase, operation)
                 budget.check()
-            operation = await run_in_threadpool(
-                financial.claim_financial,
+            operation = await claim_before_financial_send(
+                run_in_threadpool(
+                    financial.claim_financial,
+                    factory,
+                    purchase,
+                    operation,
+                    command.request_document(),
+                    configuration=configuration,
+                    token=token,
+                    inventory=inventory,
+                ),
                 factory,
                 purchase,
-                operation,
-                command.request_document(),
-                configuration=configuration,
-                token=token,
-                inventory=inventory,
             )
             if not operation.may_send:
                 break

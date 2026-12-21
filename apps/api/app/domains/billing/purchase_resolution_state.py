@@ -245,6 +245,14 @@ def resolution_state(db: Session, configuration: Settings, row: PurchaseIntent, 
             db, account, BillingWorkScope.CREATE_OPERATION, op.create_operation_id, operation_kinds, lock=lock
         )
     )
+    # Provisioning is keyed by purchase but scoped to the subscription CREATE.
+    provisioning = billing_work.by_key(db, Work.ONE_TIME_PURCHASE, f"{account}:{identity}", lock=lock)
+    if provisioning is not None:
+        if provisioning.scope_kind != BillingWorkScope.CREATE_OPERATION or provisioning.scope_reference != str(
+            operations[1].create_operation_id
+        ):
+            raise PurchaseRefused("purchase_resolution_history_unproven", 409)
+        own += (provisioning,)
     if sub:
         own += _work(
             db,

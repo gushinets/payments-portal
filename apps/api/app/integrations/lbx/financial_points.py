@@ -49,7 +49,13 @@ def subscription_identity(
     reasons = []
     if any(value is not None and value != wanted for value, wanted in customer_pairs):
         reasons.extend(("customer_identity_conflict", "customer_original_key_mismatch"))
-    if any(value is not None and value != wanted for value, wanted in relationship_pairs):
+    original_key_conflict = (
+        subscription is not None
+        and isinstance(subject, SubscriptionCandidateSubject)
+        and subject.subscription_key is not None
+        and subscription.outer_id not in {None, subject.subscription_key}
+    )
+    if original_key_conflict or any(value is not None and value != wanted for value, wanted in relationship_pairs):
         reasons.append("subscription_identity_conflict")
     if reasons:
         return IdentityProof.CONFLICT, tuple(reasons)

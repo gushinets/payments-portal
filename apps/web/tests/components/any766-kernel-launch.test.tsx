@@ -99,6 +99,25 @@ it("keeps paid access visible when the Kernel launch host is unset", () => {
   expect(screen.queryByRole("link", { name: ru.Account.products.paid.openProduct })).toBeNull();
 });
 
+it("explains how to open Prompt Optimizer in Chrome after paid access is confirmed", () => {
+  const productId = "prompt_optimizer";
+  const hint = /Откройте Prompt Optimizer через меню расширений Chrome/;
+  const paid: ReturnType<typeof usePaidAccess> = {
+    state: { status: PaidReadStatus.Ready, data: paidState({ grants: [] }), expiresAt: null },
+    refresh: vi.fn(),
+  };
+  const pending = renderWithIntl(<PaidProductAccess productId={productId} paid={paid} />, { locale: "ru", messages: ru });
+  expect(screen.queryByText(hint)).not.toBeInTheDocument();
+  pending.unmount();
+
+  const data = paidState({ grants: [{ product_id: productId, valid_until: null }] });
+  renderWithIntl(<PaidProductAccess productId={productId} paid={{ ...paid, state: { status: PaidReadStatus.Ready, data, expiresAt: null } }} />, { locale: "ru", messages: ru });
+  expect(screen.getByText(ru.Account.products.paid.confirmed)).toBeVisible();
+  expect(screen.getByText(hint)).toBeVisible();
+  expect(screen.queryByText(ru.Account.products.paid.launchUnavailable)).not.toBeInTheDocument();
+  expect(screen.queryByRole("link", { name: ru.Account.products.paid.openProduct })).not.toBeInTheDocument();
+});
+
 it("rejects unsafe web-host configuration and duplicate PKCE inputs", () => {
   expect(kernelWebBaseUrl("https://user:secret@kernel.invalid")).toBeNull();
   expect(kernelWebBaseUrl("http://kernel.invalid")).toBeNull();

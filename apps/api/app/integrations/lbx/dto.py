@@ -167,6 +167,14 @@ class LbxTariffService(LbxDto):
     discounts: list[LbxPeriodDiscount] | None = None
 
 
+class LbxCatalogService(LbxDto):
+    model_config = ConfigDict(extra="ignore")
+    catalog_id: Identity
+    catalog_service_id: Identity
+    is_periodic: bool
+    is_taxed: bool
+
+
 class LbxServicePrice(LbxDto):
     price_id: Identity
     period_id: Identity

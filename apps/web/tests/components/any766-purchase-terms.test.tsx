@@ -1,4 +1,4 @@
-import { cleanup, fireEvent, screen, within } from "@testing-library/react";
+import { act, cleanup, fireEvent, screen, within } from "@testing-library/react";
 import { afterEach, expect, it, vi } from "vitest";
 import { NextIntlClientProvider } from "next-intl";
 import { ProductBilling } from "@/features/billing/ProductBilling";
@@ -39,6 +39,86 @@ it("keeps simulated history labelled and legacy technical quantity unknown", () 
   expect(screen.getByText(ru.Purchase.technicalUnknown)).toBeVisible();
   expect(screen.queryByText(ru.Purchase.simulatedTerms)).not.toBeInTheDocument();
   expect(screen.queryByText("100 generation")).not.toBeInTheDocument();
+});
+
+it("shows the one-time price and retained package terms without a renewal period", () => {
+  const accepted = review(7);
+  renderWithIntl(<PurchaseTerms review={{
+    ...accepted,
+    terms: { ...accepted.terms, product_name: "Proposal Assistant", one_time_amount: "10.00", recurring_amount: "0.00", connection_amount: "0.00" },
+    technical_terms: {
+      ...accepted.technical_terms!,
+      offer: { ...accepted.technical_terms!.offer, quantity_mode: "fixed_per_purchase" },
+    },
+  }} />, { locale: "ru", messages: ru });
+  expect(screen.getByText("Proposal Assistant")).toBeVisible();
+  expect(screen.getByText(ru.CatalogPreview.oneTimePrice).parentElement).toHaveTextContent("10,00 RUB");
+  const paymentTerms = within(screen.getByText(ru.CatalogPreview.terms).parentElement!);
+  expect(paymentTerms.getByText(/Пакет действует бессрочно\./)).toBeVisible();
+  expect(paymentTerms.getByText(/Автоматических платежей нет\./)).toBeVisible();
+  const packageQuantity = within(screen.getByText("Количество в пакете").parentElement!);
+  expect(packageQuantity.getByText("7 generation")).toBeVisible();
+  expect(screen.queryByText(ru.Purchase.technicalLimit)).not.toBeInTheDocument();
+  expect(screen.queryByText(ru.CatalogPreview.recurring)).not.toBeInTheDocument();
+  expect(screen.queryByText(ru.CatalogPreview.period)).not.toBeInTheDocument();
+});
+
+it("opens checkout from an agreement prepared for an unpaid one-time purchase", async () => {
+  window.localStorage.setItem(sessionStorageKey, "synthetic-session");
+  const prepared = {
+    ...savedPurchase, state: "preparing", one_time_payment_ready: true,
+    accepted: { ...purchaseReview, terms: { ...purchaseReview.terms, one_time_amount: "10.00" } },
+  };
+  vi.stubGlobal("fetch", vi.fn<typeof fetch>(async () => Response.json({ purchase: prepared })));
+  renderWithIntl(<ProductBilling productId="proposal_ai" offerAvailable user={purchaseUser} />, { locale: "ru", messages: ru });
+  expect(await screen.findByRole("link", { name: ru.Billing.pay })).toHaveAttribute(
+    "href", `/ru/account?purchase=${prepared.purchase_intent_id}#billing`,
+  );
+  expect(screen.queryByRole("button", { name: ru.Purchase.continue })).not.toBeInTheDocument();
+});
+
+it("updates the one-time purchase page when the queued recovery finishes", async () => {
+  window.localStorage.setItem(sessionStorageKey, "synthetic-session");
+  const review = {
+    ...savedPurchase, state: "manual_review", reason: "purchase_outcome_unknown", one_time_payment_ready: false,
+    accepted: { ...purchaseReview, terms: { ...purchaseReview.terms, one_time_amount: "10.00" } },
+  };
+  const pending = { ...review, reason: "purchase_pending" };
+  const linked = { ...review, state: "linked", reason: null };
+  let advances = 0;
+  let statusReads = 0;
+  let assigned = false;
+  vi.stubGlobal("fetch", vi.fn<typeof fetch>(async (input) => {
+    const path = new URL(String(input)).pathname;
+    if (path.endsWith("/current")) return Response.json({ purchase: review });
+    if (path.endsWith("/advance")) {
+      advances++;
+      return Response.json(pending);
+    }
+    if (path.endsWith(review.purchase_intent_id)) {
+      statusReads++;
+      return Response.json(assigned ? linked : pending);
+    }
+    throw new Error(`Unexpected test request ${path}`);
+  }));
+  renderWithIntl(<ProductBilling productId="proposal_ai" offerAvailable user={purchaseUser} />, { locale: "ru", messages: ru });
+  const recover = await screen.findByRole("button", { name: ru.Purchase.recover });
+  vi.useFakeTimers();
+  await act(async () => { fireEvent.click(recover); });
+  expect(advances).toBe(1);
+
+  await act(async () => { await vi.advanceTimersByTimeAsync(3_000); });
+  expect(statusReads).toBe(1);
+  expect(screen.getByRole("status")).toHaveTextContent(ru.Purchase.states.awaiting_external_result);
+  expect(screen.queryByRole("button", { name: ru.Purchase.recover })).not.toBeInTheDocument();
+
+  await act(async () => { await vi.advanceTimersByTimeAsync(5 * 60_000); });
+  assigned = true;
+  await act(async () => { await vi.advanceTimersByTimeAsync(60_000); });
+  expect(screen.getByRole("heading", { name: ru.Purchase.oneTimePackage })).toBeVisible();
+  const completedReads = statusReads;
+  await act(async () => { await vi.advanceTimersByTimeAsync(60_000); });
+  expect(statusReads).toBe(completedReads);
 });
 
 it("updates selected quantity before a new consent while retaining the original review object", () => {
@@ -88,4 +168,23 @@ it("shows configured terms before consent and requires unchecked consent again a
   expect(await screen.findByRole("link", { name: ru.Billing.pay })).toBeVisible();
   expect(confirmations).toHaveLength(2);
   expect(confirmations[1]).toMatchObject({ revision_id: currentReview.revision_id, expected_technical_terms_digest: currentReview.expected_technical_terms_digest });
+});
+
+it.each([["one_time_payment_review", ru.Purchase.paymentReview], ["purchase_terms_changed_after_preparation", ru.Purchase.preparedTermsReview]])("shows operator review without a buyer recovery action for %s", async (reason, message) => {
+  window.localStorage.setItem(sessionStorageKey, "synthetic-session");
+  const purchase = { ...savedPurchase, state: "manual_review", reason, one_time_payment_ready: false,
+    accepted: { ...purchaseReview, terms: { ...purchaseReview.terms, one_time_amount: "10.00" } } };
+  const closed = { ...purchase, state: "resolved_no_external_effect", scope_held: false, reason: null };
+  vi.stubGlobal("fetch", vi.fn<typeof fetch>(async (input) => {
+    const path = new URL(String(input)).pathname;
+    if (path.endsWith("/current")) return Response.json({ purchase });
+    if (path.endsWith(purchase.purchase_intent_id)) return Response.json(closed);
+    throw new Error(`Unexpected test request ${path}`);
+  }));
+  renderWithIntl(<ProductBilling productId="proposal_ai" offerAvailable user={purchaseUser} />, { locale: "ru", messages: ru });
+  expect(await screen.findByText(message)).toBeVisible();
+  expect(screen.queryByRole("button", { name: ru.Purchase.recover })).not.toBeInTheDocument();
+  fireEvent.click(screen.getByRole("button", { name: ru.Purchase.refresh }));
+  expect(await screen.findByRole("button", { name: ru.Purchase.buy })).toBeEnabled();
+  expect(screen.queryByText(ru.Purchase.awaitingVerification)).not.toBeInTheDocument();
 });

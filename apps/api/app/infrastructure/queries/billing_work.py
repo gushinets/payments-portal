@@ -180,7 +180,11 @@ def claimable(
         account_scope,
         ~(
             BillingWorkItem.work_kind.in_(
-                (BillingWorkKind.EXTERNAL_CREATE_RECOVERY, BillingWorkKind.EXTERNAL_CREATE_DEADLINE)
+                (
+                    BillingWorkKind.EXTERNAL_CREATE_RECOVERY,
+                    BillingWorkKind.EXTERNAL_CREATE_DEADLINE,
+                    BillingWorkKind.ONE_TIME_PURCHASE,
+                )
             )
             & resolved_operation
         ),
@@ -300,7 +304,11 @@ def lock_other_purchase_work(db: Session, purchase: PurchaseIntent, now: datetim
             or_(
                 (BillingWorkItem.scope_kind == BillingWorkScope.CREATE_OPERATION)
                 & BillingWorkItem.work_kind.in_(
-                    (BillingWorkKind.EXTERNAL_CREATE_RECOVERY, BillingWorkKind.EXTERNAL_CREATE_DEADLINE),
+                    (
+                        BillingWorkKind.EXTERNAL_CREATE_RECOVERY,
+                        BillingWorkKind.EXTERNAL_CREATE_DEADLINE,
+                        BillingWorkKind.ONE_TIME_PURCHASE,
+                    ),
                 )
                 & BillingWorkItem.scope_reference.in_(operation_refs),
                 (BillingWorkItem.scope_kind == BillingWorkScope.SUBSCRIPTION)
@@ -387,6 +395,7 @@ def backlog(
                     BillingWorkKind.ACCESS_INVALIDATION,
                     BillingWorkKind.ALLOWANCE_EXHAUSTION,
                     BillingWorkKind.WIDGET_ACTIVATION_CHECK,
+                    BillingWorkKind.ONE_TIME_PURCHASE,
                 )
             ),
             or_(
