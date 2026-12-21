@@ -145,6 +145,12 @@
   }
 }
 
+@media (max-width: 360px) {
+  .segmented-list [role="tab"] {
+    padding-inline: var(--space-2);
+  }
+}
+
 @media (max-width: 520px) {
   :root {
     --gutter: var(--space-4);

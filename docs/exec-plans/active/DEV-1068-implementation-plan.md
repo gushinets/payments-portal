@@ -21,6 +21,8 @@ Checked on 21 December 2026 against the [19 December design update in DEV-1039](
 
 **Step 1 check, 21 December 2026.** Rechecked the descriptions, attachments and comments in [DEV-1039](https://linear.app/paveldik/issue/DEV-1039), DEV-1041, DEV-1042 and DEV-1068. The 21 December proposal about public product pages and demonstrations does not change step 1. The local 19 December design archive and DEV-1068 OFL archive match the recorded hashes.
 
+**Step 2 check, 21 December 2026.** Rechecked DEV-1039, DEV-1041, DEV-1042 and DEV-1068, including attachments and comments. The [19 December archive](https://linear.app/paveldik/issue/DEV-1039/fidbek-po-dizajnu-klientskogo-portala#comment-6fc24e20-9aec-424e-bfc8-10e38aa6a692) still matches the SHA-256 above. Reviewed guest sign-in, registration and recovery at both target widths. No new decision changes the form controls or moves live integration into this step.
+
 At implementation start, repeat the check required by [docs/DESIGN.md](../../DESIGN.md#check-for-updates-before-each-step). Record the date, link, version and impact in the plan or ticket. Mark inaccessible evidence as unverified. Compare content if the ZIP differs. Resolve any material conflict before changing the affected part and continue independent work.
 
 Read the change notes (`anytoolai-2026-12-19/changes-2026-12-19.md`), then open pages.html (`anytoolai-2026-12-19/anytoolai-html/pages.html`). Use these paths under `anytoolai-2026-12-19/anytoolai-html/`.

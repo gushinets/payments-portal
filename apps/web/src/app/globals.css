@@ -476,7 +476,7 @@ h1.section-title,
   background: var(--acc-grad);
 }
 
-.btn-primary:hover {
+.btn-primary:where(:not(:disabled)):hover {
   box-shadow: var(--shadow-hover);
   filter: brightness(1.08);
 }
@@ -487,7 +487,7 @@ h1.section-title,
   border: 1px solid var(--border2);
 }
 
-.btn-secondary:hover {
+.btn-secondary:where(:not(:disabled)):hover {
   background: var(--surf2);
 }
 
@@ -495,4 +495,49 @@ h1.section-title,
   color: var(--red-text);
   background: var(--red-bg);
   border: 1px solid var(--red);
+}
+
+.ui-button {
+  padding: 10px var(--space-5);
+  font-size: var(--text-body);
+  line-height: var(--leading-button);
+  transition:
+    background-color var(--duration-fast) var(--ease-standard),
+    box-shadow var(--duration-fast) var(--ease-standard),
+    border-color var(--duration-fast) var(--ease-standard);
+}
+
+.ui-button.btn-secondary {
+  color: var(--txt);
+}
+
+.ui-button.btn-danger:enabled:hover {
+  background: var(--red-hover);
+}
+
+.ui-button:disabled {
+  opacity: 0.55;
+}
+
+.ui-button[aria-busy="true"] {
+  cursor: progress;
+}
+
+.ui-button:focus-visible {
+  outline-offset: 2px;
+  box-shadow: var(--shadow-focus);
+}
+
+.button-spinner {
+  flex: none;
+  width: var(--space-4);
+  height: var(--space-4);
+  border: 2px solid var(--acc-glow);
+  border-top-color: currentColor;
+  border-radius: 50%;
+  animation: button-spin var(--duration-spin) linear infinite;
+}
+
+@keyframes button-spin {
+  to { transform: rotate(1turn); }
 }

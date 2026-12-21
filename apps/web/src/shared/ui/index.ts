@@ -1,5 +1,8 @@
 export { AuthForm } from "./AuthForm";
 export type { AuthFormSubmitValues, AuthMode } from "./AuthForm";
+export { Button } from "./Button";
+export { PasswordField, TextField } from "./TextField";
+export { SegmentedTabs } from "./SegmentedTabs";
 export { authErrorMessageKey } from "./auth-errors";
 export type { AuthErrorMessageKey } from "./auth-errors";
 export { EmailVerificationPending } from "./EmailVerificationPending";
