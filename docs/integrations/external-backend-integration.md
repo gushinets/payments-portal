@@ -1,0 +1,356 @@
+# Connect an independent backend to Payment Portal
+
+Start here to agree ownership and register the service. Give the developer
+[the agent assignment](agent-instructions.md) with the product source, then
+use the [acceptance checklist](acceptance-checklist.md) for each deployment.
+For grant-only execution, skip [Metered packages only](#metered-packages-only).
+Keep identity, grant checks and revocation in both paths.
+
+The [common backend API](../contracts/product-backend-api/README.md) defines
+the protocol. Use [Portal OpenAPI](../generated/openapi.json) for implemented
+Portal routes and errors, the [paid contract bundle](../contracts/portal-kernel-paid/README.md)
+for wire versions, and [Manifest V1](../contracts/kernel-capability-manifest/v1/README.md)
+for discovery. [ADR 0005](../architecture/decisions/0005-external-billing-boundary.md)
+governs billing decisions. Exercise parsers against
+[valid](../contracts/portal-kernel-paid/fixtures/backend-valid.json),
+[invalid](../contracts/portal-kernel-paid/fixtures/backend-invalid.json) and
+[protocol](../contracts/portal-kernel-paid/fixtures/backend-protocol.json)
+examples. The older policy digest vectors predate the current
+[policy rules](../contracts/product-backend-api/README.md#policy-snapshots-and-durable-backend-enforcement).
+
+## Agree ownership before the first merge
+
+External Billing supplies financial facts. Portal verifies identity, reconciles
+purchases, issues grants and allowances, sets the purchased ceiling and sends
+invalidations. Within a contour each product has one configured technical
+source and one execution and usage owner. Keep historical purchases with
+their original owner.
+
+The product team defines the operation, usable result, unit, guest and trial
+rules, feature limits, prices and durations with its owners. The backend
+owns execution, results and any spend. Record undecided terms separately.
+Start authorization and manifest work while commercial or launch decisions
+are pending. Work through this boundary with both pilot teams in parallel
+and agree who owns transactions, retries, revocation and tests before their
+first integration PRs merge.
+
+Fit these responsibilities under `<application package>/integrations/anytoolai/`
+using the application's existing conventions.
+
+| Suggested module | Responsibility |
+| --- | --- |
+| `settings` | Validate origins, scope, keys, permissions and enabled modes at startup. |
+| `client` | Bound HTTP time, validate wire responses and map errors to typed outcomes. |
+| `identity` | Own login attempts, exchange and introspection. Return a verified principal. |
+| `access` | Validate grants, apply revision checks and handle invalidations. Return a decision or dependency error. |
+| `manifest` | Describe the complete product and metric inventory for this deployment. |
+| `usage` and `exhaustion`, if metered | Read the existing usage records and deliver committed exhaustion events. |
+
+Keep routes thin and credentials and wire structures inside the adapter.
+Call the existing job service with the principal and decision. Reuse its
+storage and transaction boundaries for admission and settlement. A second
+usage ledger would allow result publication and spend to disagree.
+
+## Register the service
+
+Registration is deployment configuration. Ask the operators for secret-store
+references through the approved channel. They resolve the values server-side.
+Keep all other entries when updating either registry and compare the visible
+catalog before and after the change. The deployed instance determines tenant
+and region independently of locale. The current Portal surface is `ru`.
+
+| Setting | Configured by | Direction | Visibility | How to verify |
+| --- | --- | --- | --- | --- |
+| `BACKEND_CONSUMERS` JSON array, `consumer_id` and `technical_source_id` | Portal API and worker operator | Both | Private | Check unique consumer and source IDs, up to 16 entries. The consumer identifies the execution owner. |
+| `tenant_id`, `region`, `allowed_products` | Same operator | Both | Private | Match the instance and list only this owner's products. Reject overlapping ownership. |
+| `consumer_policy_revision`, `permissions` | Same operator | Product → Portal | Private | Install the current positive revision and grant each required product-to-Portal permission below explicitly. |
+| `backend_base_url`, `callback_url` | Same operator | Portal → product | Private registry, callback public | Use an HTTPS origin and a fixed callback path on that exact origin. Reject credentials, query and fragment. |
+| `backend_to_portal_current_secret`, `backend_to_portal_previous_secret` | Portal receiver and product sender | Product → Portal | Server only | Verify the product's current credential works only for that consumer and direction. |
+| `portal_to_backend_current_secret`, `portal_to_backend_previous_secret` | Product receiver and Portal sender | Portal → product | Server only | Verify the product accepts the Portal sender with explicit reverse permissions. Portal sends the current key. |
+| `BACKEND_CALLBACKS` JSON array | Portal web operator | Portal web → browser | Public projection | Each entry contains only `consumer_id` and the matching `callback_url`. Verify the selected destination. |
+| `PORTAL_API_URL`, `PORTAL_AUTHORIZE_URL`, `PORTAL_CALLBACK_URL` | Product operator | Service calls and browser handoff | Server settings, browser destinations public | Check API origin, localized authorize route and exact registered callback separately. |
+| `PORTAL_CONSUMER_ID`, `PORTAL_TENANT_ID`, `PORTAL_REGION` | Product operator | Both | Server configuration | Match the registration against every verified identity and snapshot. |
+| `PORTAL_SERVICE_KEY` | Product operator | Product → Portal | Server only | Match Portal's incoming key and test introspection. |
+| `PORTAL_BACKEND_SERVICE_KEY`, `PORTAL_BACKEND_PREVIOUS_SERVICE_KEY`, `PORTAL_BACKEND_PERMISSIONS` | Product operator | Portal → product | Server only | Accept current and optional previous keys with `manifest:read`, `access:invalidate` and, for metering, `usage:read`. |
+| `PORTAL_PAID_ACCESS_ENABLED` | Product operator | Local | Server setting | Test paid admission disabled and enabled separately from login. |
+
+The `PORTAL_*` names come from [Prompt Optimizer](https://github.com/gushinets/PromptTune/blob/bca4edbcdc8468c935efc5605af86f3b1f3caa78/docs/portal-auth.md).
+Use equivalent names in your app. Keep the private registry out of web builds.
+Configure `PAID_ACCESS_CLOCK_SKEW_SECONDS` on Portal before testing identity.
+Without that clock budget, introspection returns `503`.
+
+Use distinct keys across consumers, directions and rotation slots. Rotate one
+direction at a time. First deploy the receiver accepting the new current and
+old previous key. Switch senders, verify traffic, then retire the previous key.
+See the [registry validator](../../apps/api/app/core/backend_consumers.py).
+
+Within a consumer, tenant and region, increase `consumer_policy_revision`
+before changing products, permissions or technical source. Changing a key,
+callback or backend address alone leaves the policy digest unchanged.
+Portal refuses startup on rollback or a changed digest at the same revision.
+A stale process can return `503`. Synchronize API and workers and fix the
+configuration without resetting stored revisions.
+
+## Sign in through Portal
+
+1. Bind a fresh one-use `state`, PKCE verifier, expiry and validated local return
+   target to this login attempt and initiating browser session. Generate a
+   random 43–128 character verifier from `[A-Za-z0-9._~-]`. Derive the challenge
+   with S256. Both state and challenge are 43 unpadded base64url characters.
+2. Open `/[locale]/backend/authorize` with exactly one each of `consumer_id`,
+   `state`, `code_challenge` and `code_challenge_method=S256`. Reject duplicate
+   or extra parameters, including redirect overrides. Portal requires a
+   verified email. Its [authorization page](../../apps/web/src/features/account/BackendAuthorization.tsx)
+   uses its own primary bearer for `POST /api/backend-session-codes` with
+   [consumer, challenge and method](../contracts/portal-kernel-paid/schemas/code-request-v2.schema.json).
+   The primary bearer stays at Portal.
+3. At the fixed callback, capture `#code=…&state=…` and clear the fragment
+   immediately, before telemetry or other scripts. Match the live initiating
+   attempt and state, reject stale or replayed replies, and consume the attempt
+   once. Send the code to your own backend for exchange with the bound verifier.
+4. Bind the delegated session to the verified scoped owner. Keep the token
+   private, for example behind an opaque local session handle. Resume only
+   the saved local destination. Verify the session again on every protected
+   request, including history, retry and balance reads.
+
+## Authenticate service calls
+
+Require verified TLS, exactly one service bearer for the correct direction,
+the named permission and matching configured scope. A request can narrow
+that authority. Reject browser `Origin`, disable public CORS and return
+`Cache-Control: no-store` even on refusals. Keep credentials, authorization
+headers, callbacks, fragments, bodies and identifying URLs out of logs and
+traces, including at the proxy. Reject unexpected fields, wrong versions
+and mismatched responses before adopting any identity or authority.
+
+| Caller and permission | Request | Result and retry rule |
+| --- | --- | --- |
+| Product → Portal · `backend-session:exchange` | `POST /internal/v1/backend-sessions/exchange` with `code` and `code_verifier` | [V2 exchange](../contracts/portal-kernel-paid/schemas/exchange-response-v2.schema.json) returns scoped identity, consumer, policy revision, opaque `access_token` and `expires_at`. A single-use code lasts at most 60 seconds. Delegation lasts at most 30 minutes and ends by parent expiry. Start a fresh authorization after a lost response. |
+| Product → Portal · `backend-session:introspect` | `POST /internal/v1/backend-sessions/introspect` with `access_token` in the body on every protected request | Check [V2 identity](../contracts/portal-kernel-paid/schemas/introspection-response-v2.schema.json) against expected consumer, tenant, region, canonical user UUID, current policy and `valid_until`. Reauthenticate on definitive user expiry or revocation. Block the request on dependency failure. |
+| Portal → product · `manifest:read` | `GET /internal/v1/capability-manifest` with `tenant_id` and `region` | Return a complete [V1 manifest](../contracts/kernel-capability-manifest/v1/manifest.schema.json). Retry transient GET failures within a deadline. An incomplete read blocks new binding and preserves history. |
+| Product → Portal · `access-snapshot:read` | `GET /internal/v1/access-snapshots/{user_id}` with verified `tenant_id` and `region` | Check [V3 snapshot](../contracts/portal-kernel-paid/schemas/snapshot-v3.schema.json) against the principal, revisions and deadlines below. Retry transient GET failures within a deadline. A valid empty grant set denies new paid work. A failed validation means unavailable. |
+| Portal → product · `access:invalidate` | `POST /internal/v1/access-invalidations` with [V1](../contracts/portal-kernel-paid/schemas/invalidation-v1.schema.json) tenant, region, user and access revision | Commit the revision floor and evict stale authority before `204`. Acknowledge identical or older revisions safely. Return a retryable failure if storage fails. |
+
+Neither identity nor access reads spend units. Distinguish user `401` codes
+(`backend_session_code_invalid`, `backend_delegation_expired`,
+`backend_parent_authority_invalid`) from `401 service_unauthorized`.
+Treat service rejection, `403` scope or permission denial, unexpected snapshot
+`404`, malformed upstream data and outages as dependency failures for protected
+work. Correct malformed requests (`422`) before retry. Respect `Retry-After`
+on rate limits (`429`) and whenever supplied. Bound retries on transport and
+`5xx` failures. Never fall back to guest access on error.
+
+## Publish capabilities
+
+Return the complete inventory with UTC `generated_at`, unique product IDs,
+unique metric keys and valid metric-to-product references. Both the selected
+product and its metric must be enabled and the unit must match. Compute
+`manifest_version` as `sha256:` plus the lowercase digest of compact UTF-8
+JSON with recursively sorted keys and unescaped Unicode. Include only
+`schema_version`, `tenant_id`, `region`, `products` sorted by `product_id` and
+`usage_metrics` sorted by `metric_key`. Exclude timestamps and the digest itself.
+Check the [reference digest](../contracts/kernel-capability-manifest/v1/fixtures/valid-manifest.digest)
+against its [fixture](../contracts/kernel-capability-manifest/v1/fixtures/valid-manifest.json).
+Portal reads live capabilities for publication and purchase. A disabled
+capability prevents a new binding without revoking an existing purchase.
+
+## Admit work and enforce revocation
+
+For each consumer and scoped user, persist two independent lower bounds.
+`consumer_policy_revision` (P) governs the consumer's policy.
+`access_revision` (R) tracks the user's paid state. A policy change can
+leave R unchanged. Invalidation carries only R.
+
+1. Commit the highest P observed in valid introspection before running any
+   handler, even one that only returns history. Never lower either bound.
+   Look up accepted owner-bound work before demanding a new grant.
+2. For a new start, fetch outside the job transaction. Require matching
+   consumer, tenant, region, user and introspected P. Reject P or R below
+   its stored floor. Check the product grant and its `valid_until` if set.
+   For a metered start require the applicable `allowance_id`, `product_id`,
+   `metric_key`, `unit` and `quantity` together. Reject ambiguous or conflicting
+   authority. Missing paid rights in a valid snapshot deny the start.
+3. Serialize snapshot installation, floor updates, invalidation and admission
+   across instances. At equal P and R the grants including their deadlines
+   and complete allowance tuples must agree. Only `refresh_after` and
+   `expires_at` may change. Save the accepted revision and enough evidence
+   to reject conflicts after eviction or restart.
+4. Refresh cached data at `refresh_after`. A refresh outage can use previously
+   validated authority only while all checks still pass, including fresh
+   introspection and hard `expires_at`. Never extend a deadline. After lock
+   waits, recheck the owner, session, both floors, time and grant before
+   committing admission. A delayed response cannot undo revocation.
+
+Evict stale authority on invalidation while retaining the floors. An old
+response or a lower observed P cannot authorize new work. Keep accepted
+operations and owner-only results recoverable after grant loss. A new
+policy, snapshot or login must never reset usage or create a new replay key.
+
+## Metered packages only
+
+An allowance is a purchased ceiling. The product owns all mutations below
+inside its existing job transactions. Portal has no reserve, debit or release
+endpoint. Maintain separate guest, trial, rate-limit and model budgets.
+
+| Product operation | Inputs and successful result | Retry, conflict or failure |
+| --- | --- | --- |
+| Reserve | Use the verified owner, product, stable operation key, request fingerprint, valid authority and original allowance tuple. Lock the owner's allowance and commit job acceptance with one reservation if capacity is available. Return the job or existing result. | Persist the owner-bound request and key before sending. If saving fails, stop. Check replay before fresh admission and again under lock. Same key and input reuse the operation. Changed input conflicts. Revalidate after waits. Only one distinct operation can reserve the last unit. |
+| Confirm usage | Lock the original reservation and operation. In one commit publish the validated owner-readable result, decrement `reserved`, increment `successful_used` and enqueue any final exhaustion event. Multiple model calls may produce one result. | Repeat completion returns the same result with no further changes. Rollback publishes nothing. On ambiguous commit read the saved operation. Settle the original allowance even if a new package has arrived. |
+| Release | Require terminal failure or cancellation with durable proof that late publication is impossible. Commit terminal status and release the original reservation once. | Repeating release is harmless. A timeout, lost response or crashed worker leaves uncertain work pending until recovery proves the outcome or prevents late completion. |
+| Read balance | For the scoped owner and `allowance_id` return the immutable tuple, counters and UTC `read_at` for an observed bucket. | Read without creating a bucket. Unknown or foreign IDs reveal only ID and `unobserved` status. Storage failure means unavailable. |
+
+Compute `remaining = max(quantity - successful_used, 0)` and
+`available = max(quantity - successful_used - reserved, 0)`.
+A reservation can make availability zero while one unit remains. Keep
+the original operation, receipt and accounting through refresh, cleanup,
+day changes and restarts. After a lost reply look up status or resend the
+exact prepared request and key for that owner. Start a new operation only
+on a new user decision after resolving the previous outcome.
+
+### Serve usage to Portal
+
+Portal calls the saved owner with `usage:read` on
+`GET /internal/v1/usage/{user_id}`. Require exactly one `tenant_id`, one
+`region` and 1–100 distinct canonical UUIDs as repeated `allowance_id`
+parameters. Check the [V1 query](../contracts/portal-kernel-paid/schemas/usage-query-v1.schema.json)
+and return one [V1 item](../contracts/portal-kernel-paid/schemas/usage-response-v1.schema.json)
+per ID in request order. For `observed` items include all five tuple fields,
+the four counters and read time. Use `503` when the read cannot be completed.
+
+For the verified buyer's `GET /api/paid-usage`, Portal selects current or
+eligible historical allowances. It checks scope, IDs, order, original tuple,
+nonnegative counters, arithmetic and `successful_used + reserved <= quantity`.
+It rechecks the session and selection after remote I/O. An observed tuple
+mismatch makes that item unavailable. A changed revision, wrong response
+scope or transport failure can fail the read with `503`. Show unavailable
+separately from unobserved and never infer zero spend. Compare the cabinet
+with product storage using the same allowance and read time.
+
+### Deliver exhaustion to Portal
+
+When a successful debit first reaches the ceiling, save one immutable
+[V1 exhaustion](../contracts/portal-kernel-paid/schemas/exhaustion-v1.schema.json)
+event in the same transaction. Include `event_type` of `allowance_exhausted`,
+tenant, region, user, the original five-field allowance tuple and UTC
+`occurred_at`. Deduplicate by scoped user, allowance and event type.
+A reservation, release or repeated completion produces no event.
+
+After commit, a worker calls `POST /internal/v1/allowance-exhaustions` with
+`allowance-exhaustion:write`. Only `204` completes delivery. Retry identical
+content, including the timestamp, after a lost acknowledgment, transport
+error, `429` or `5xx` with bounded backoff across restarts. Park permanent
+failures for diagnosis, including `403` for foreign ownership and `409` for
+an unknown or conflicting issued tuple. Portal records a hint for reconciliation.
+Duplicate or historical hints leave current rights, spend and finances unchanged.
+
+## Support both entry modes
+
+Derive the UI and server admission rule from one server setting. Record the
+original entry variant before any redirect and retain it across retries.
+
+- **Guest first.** Create or resume only the visitor's own guest session.
+  Allow the chosen demo, then offer Portal registration or login. On return
+  verify the owner before applying the product's explicit claim rules. Require
+  proof of that guest session and prevent another claim. Returning signed-in
+  users resume their own workspace.
+- **Login first.** Send new visitors through Portal registration and email
+  verification. Returning visitors can reuse an active Portal session for
+  authorization. Resume the intended local view after identity verification.
+  With guests disabled, the API rejects new guest work even with an old cookie.
+
+Bind pending requests and receipts to the original owner. On ordinary expiry
+hide private data and reauthorize. Recover pending work only for the same
+verified owner. During outages preserve pending state privately. On logout,
+confirmed parent revocation or account change clear private client state and
+invalidate the local session. Ignore late replies from superseded sessions,
+including previous login attempts. Leave durable results with the original
+owner and require fresh verification to retrieve them.
+
+### Compare the two journeys
+
+Agree these suggested analytics labels and definitions with both teams.
+They are local measurement choices outside the Portal wire contract.
+Scope all keys by environment and product. Use authorized pseudonyms only.
+Keep secrets, direct identifiers, user input and AI content out of analytics.
+
+| Event | Count once when | Identity and deduplication key | Exclude |
+| --- | --- | --- | --- |
+| First visit | The visitor sees the product. Save the original variant immediately, even for an abandoned visit. | Visitor pseudonym | Reloads, redirects and later variant changes |
+| Guest start | The server accepts the first guest operation. | Visitor pseudonym, first accepted operation as evidence | Rejected starts and registered-user counts |
+| First result | The first usable result becomes accessible, before or after login. | Visitor journey linked to the verified owner when authorized, first result as evidence | Model calls, partial output, replays and reloads |
+| Registration or login handoff | The visitor first initiates the Portal journey. Record registration intent only if observable. | Visitor and first handoff | Automatic retries and a guessed registration |
+| Verified sign-in | The product first verifies the delegated identity. | Scoped buyer pseudonym linked to the authorized visitor journey | Callback alone, session refresh and other owners' history |
+| First confirmed payment | Portal reconciliation confirms the buyer's first purchase of this product. | Deduplicate stable purchase identity, then count each scoped buyer once | Registration, checkout, cancellation, browser return, grant refresh and repeat reconciliation |
+
+In test, assign a separate buyer alias to each variant and a control. Map
+the original visitor to that alias only after verified sign-in. If there is
+no approved automatic join, the designated Portal evidence owner matches
+the test buyer and product to the reconciled purchase in a restricted
+record. Return only the alias, deduplicated purchase reference and confirmed
+outcome to the product analyst. Join to the original variant, flag unmatched
+cases and check the control stays unpaid. No payment callback is assumed.
+Traffic allocation and commercial decisions remain with the product owners.
+
+## Verify a test purchase
+
+Only an authorized operator should link an approved sandbox offer. Follow
+[local purchase through paid access](../engineering/ANY-709-billing-runbook.md#local-purchase-through-paid-access)
+before startup and [CLI execution and product linking](../engineering/ANY-709-billing-runbook.md#cli-execution-and-product-linking)
+for the operator environment and lock.
+
+1. Check the isolated development or test database, test LBX seller, approved
+   test payment method, email sink and public verification origin. Set
+   `BILLING_WORKER_ENABLED=true` and an explicit supported
+   `PAID_ACCESS_CLOCK_SKEW_SECONDS` (1–299 seconds). Verify the running API's
+   database target, `/api/health/ready` and `running` at `/api/health/billing`.
+   Check the real registered manifest and the approved offer.
+2. Use [the mapping CLI](../../apps/api/app/cli/commercial_mappings.py).
+   Read `query --product-id` for the current product revision. Run `dry-run`
+   with the agreed `--product-id`, `--tariff-id`, `--tariff-service-id`,
+   `--period-id`, `--quantity`, `--metric-key`, `--unit` and
+   `--allowance-quantity`. The first quantity selects LBX commercial services.
+   The second sets the technical ceiling. For a one-time offer also use
+   `--offer-kind one_time`, `--product-name` and a positive allowance.
+   The current CLI requires technical terms for new external links. For a
+   grant-only integration confirm a supported setup with Portal or mark
+   purchase blocked. Never invent a quota to pass validation.
+3. Review the selected terms. With approval, `publish` the same selection
+   with `--expected-previous-revision` equal to the observed product revision
+   (zero for no link). Stop on a conflict and recheck the selection.
+   Run `query` again and verify the card, unit and quantity before consent.
+4. Verify the test buyer's email, make the approved test purchase and wait
+   for authoritative reconciliation. Check the purchase and financial facts
+   with the operator. Opening or closing checkout, a Widget callback, a
+   webhook or payment status alone cannot grant access.
+5. Compare the cabinet and authenticated `GET /api/paid-access` with the
+   backend's V3 read for the same buyer. Check the confirmed product, grant
+   and, if metered, one matching allowance ID, product, metric, unit and
+   quantity. Repeat for an unpaid control and expect no such grant. Repeat
+   reconciliation and verify stable issuance and one first payment.
+
+For the [LBX 043 one-time profile](../engineering/billing-background-operations.md#one-time-package-checkout-on-lbx-043)
+verify the original payment, charge and both balance movements. The package
+has no commercial end or periodic refill. Each snapshot still expires.
+Reconciliation preserves the issued package ID and quantity. A confirmed
+full return blocks new starts and preserves historical usage and results.
+
+## Launch from the cabinet
+
+**External launch is planned.** On 2026-12-21
+[Portal DEV-964](https://linear.app/paveldik/issue/DEV-964),
+[Scope Creep Guard DEV-1063](https://linear.app/paveldik/issue/DEV-1063)
+and [FitCheck DEV-1025](https://linear.app/paveldik/issue/DEV-1025) were
+all Planned. [PaidProductAccess](../../apps/web/src/features/billing/PaidProductAccess.tsx)
+calls [kernelLaunchUrl](../../apps/web/src/shared/config/kernel-web.ts)
+for a granted product. Its four-product allowlist includes `proposal_ai`
+and excludes `scope_creep_guard` and `fitcheck`. Keep the existing Kernel
+path intact. Mark external launch blocked until the relevant changes are
+deployed and verified.
+
+The intended cabinet action opens a trusted HTTPS destination configured
+for that product, separate from the authorization callback. Hide the action
+without a grant or valid destination. Reject query overrides. Never include
+tokens or service keys in the launch URL. Verify the current owner on arrival,
+reusing the Portal session for fresh authorization when needed. A previous
+user's workspace must never appear. Record the result in the
+[acceptance checklist](acceptance-checklist.md#end-to-end).

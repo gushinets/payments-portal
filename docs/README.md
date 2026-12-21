@@ -1,7 +1,7 @@
 # Documentation Index
 
 Status: authoritative index
-Last updated: 2026-11-23
+Last updated: 2026-12-21
 
 Start with the smallest document that matches the task.
 
@@ -46,6 +46,9 @@ Start with the smallest document that matches the task.
 
 - [AnyToolAI Portal repository architecture](../ARCHITECTURE.md)
 - [Platform Kernel integration map](integrations/platform-kernel.md) — current/target interfaces, peer evidence and change workflow
+- [External backend integration](integrations/external-backend-integration.md) — register a product, verify access and test a purchase
+- [Product agent assignment](integrations/agent-instructions.md) — copy into a product task and adapt the two pilot examples
+- [External backend acceptance checklist](integrations/acceptance-checklist.md) — record contract, journey and metering evidence
 
 ### Target billing architecture (follow in order)
 
