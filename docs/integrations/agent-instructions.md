@@ -67,20 +67,32 @@ The example links to `main` work once the guides are published there.
 >    the fetch. Recheck both floors and expiry under the admission lock.
 >    Preserve accepted work and private history. Block new starts when
 >    verification fails.
-> 4. For metered packages, persist the exact owner-bound request and key
->    before send. Replay before new admission and again under lock. Commit
->    reservation with job acceptance. Commit publication, debit and any final
->    exhaustion event together. Release only after a proven terminal outcome
->    that prevents late publication. Recover the original allowance on retry,
->    serve read-only usage and deliver the durable event until acknowledged
->    or parked for diagnosis. Skip this step for grant-only execution.
-> 5. Capture the original entry variant before any redirect. Agree event
+> 4. For both grant-only and metered execution, persist the owner-bound
+>    request, target and idempotency key before sending. Block the send if
+>    persistence fails. Check for replay before fresh admission and again
+>    under lock. Reuse the job or result for the same key and input. Reject
+>    changed input with `409`. Drop the response after acceptance, reload
+>    and retry as the same owner with the saved request and key. Verify
+>    one job and one result on each start path, including history.
+> 5. For metered packages only, commit reservation with job acceptance.
+>    Commit publication, debit and any final exhaustion event together.
+>    Release only after a proven terminal outcome that prevents late
+>    publication. Settle the original allowance on retry and serve read-only
+>    usage. Keep dispatch disabled until Portal installs
+>    `allowance-exhaustion:write` at a higher `consumer_policy_revision`
+>    across all API and worker processes. Enable dispatch and verify M28.
+>    Retry identical events on transient failures with bounded backoff.
+>    Accept only `204` as acknowledgment and park permanent failures.
+>    After repairing a missing permission that caused `403`, have an authorized
+>    operator explicitly requeue parked events with their original payloads
+>    and timestamps. Verify receipt without another debit.
+> 6. Capture the original entry variant before any redirect. Agree event
 >    definitions and match verified test buyers to Portal reconciliation with
 >    the evidence owner. Exercise the approved test purchase in both modes,
 >    then check cabinet launch when deployed. Record blocked prerequisites
 >    separately. Keep product-specific settings, routes, migrations, commands
 >    and exceptions in a tracked product document linked from `AGENTS.md`.
-> 6. Run the product suites and the applicable
+> 7. Run the product suites and the applicable
 >    [acceptance checklist](https://github.com/gushinets/payments-portal/blob/main/docs/integrations/acceptance-checklist.md).
 >    Return changed files, revisions, exact safe commands and outcomes,
 >    sanitized evidence, blocked tests and unresolved decisions. Include

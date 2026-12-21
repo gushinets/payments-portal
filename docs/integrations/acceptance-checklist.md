@@ -21,7 +21,9 @@ fixtures for bad policies and keys. Restore the valid setup between cases.
 Follow the [staged registration procedure](external-backend-integration.md#enable-access-in-stages).
 Run C41 and C44 with isolated fixtures and the Portal sender key before
 enabling snapshot reads. Repeat C41 through the worker after raising the
-policy revision.
+policy revision. Run [request recovery](external-backend-integration.md#recover-a-lost-start-response)
+checks C48–C51 for both grant-only and metered execution on each supported
+start path, including starts from history.
 
 | ID | Prerequisite | Action or fault | Expected outcome | Evidence to capture | Status | Exclusion or blocker |
 | --- | --- | --- | --- | --- | --- | --- |
@@ -72,6 +74,10 @@ policy revision.
 | C45 | Both floors advanced | Restart and present old authority | Both floors survive, start refused | Persisted values and decision | — | — |
 | C46 | Kernel and a second recipient both pending at R=1 | Hold the second recipient's response. Run the Kernel worker, enqueue R=2 during R=1 delivery, then run Kernel again. Release the held response with 401 or 503 | Kernel R=2 stays pending after the R=1 acknowledgment until its next run, then completes while the other response is blocked. Kernel stays delivered at 2 after release. Only the second recipient parks on 401 or retries on 503 | Per-recipient pending and delivered revisions and work states at each step | — | — |
 | C47 | Accepted work | Remove the grant and repeat owner reads | No new admission, prior job or result remains owner-readable, spend unchanged | Read and write counts | — | — |
+| C48 | One verified owner and a saved request | Submit identical input and key concurrently through two instances | Both calls resolve to one job and one executor | Job identity and execution count | — | — |
+| C49 | Grant-only or metered start, including a retry from history | Drop the reply after acceptance, reload and retry as the same owner using the saved target, input and key | The original job resumes or returns its saved result. Exactly one job and one result exist | Request and key equality assertions, job and result counts | — | — |
+| C50 | Accepted operation | Reuse its key with changed input or target | 409 conflict, original job unchanged | Status and job count | — | — |
+| C51 | Client cannot persist the owner-bound request and key | Attempt a start | No request sent | Outbound count | — | — |
 
 ## End-to-end
 
@@ -133,10 +139,10 @@ between unrelated cases. Keep one allowance throughout M14–M16.
 | M02 | Existing allowance | Repeat reconciliation and refresh repeatedly | Same ID, counters unchanged, no extra issuance | Identity and counter comparison | — | — |
 | M03 | Grant with mismatched metric, unit or allowance | Attempt paid work | No reservation under foreign or ambiguous terms | Decision and reservation count | — | — |
 | M04 | One available unit | Race distinct keys on two devices | Exactly one accepted job, one reservation | Concurrent transaction outcomes | — | — |
-| M05 | One request and key | Send simultaneously through two instances | Both resolve to the same operation, one executor | Job and reservation counts | — | — |
-| M06 | Accepted job | Drop start response and retry saved input and key | Return existing job or result, no new spend | Receipt and spend comparison | — | — |
-| M07 | Used key | Change request input | Conflict, original job unchanged | 409 and job count | — | — |
-| M08 | Client persistence unavailable | Attempt a paid send | No request without recoverable input and key | Outbound count | — | — |
+| M05 | C48 with a package | Check concurrent admission | One reservation for the shared job | Reservation count | — | — |
+| M06 | C49 with a package | Complete the recovered job and replay the result | One reservation and one successful debit in total | Reservation and debit counts | — | — |
+| M07 | C50 with a package | Compare usage across the conflict | No new reservation or debit | Before and after counters | — | — |
+| M08 | C51 with a package | Inspect usage after the blocked send | No reservation or debit | Unchanged counters | — | — |
 | M09 | Pending operation | Crash before publication commits | No visible result or debit, recover original reservation safely | Restart and storage observations | — | — |
 | M10 | Committed success | Crash before reply and retry after restart | Same durable result and one debit | Result and spend comparison | — | — |
 | M11 | Completed operation | Repeat worker completion after multiple model calls | One publication, debit and at most one final event | Commit counts | — | — |
@@ -156,7 +162,7 @@ between unrelated cases. Keep one allowance throughout M14–M16.
 | M25 | Observed allowance | Return a conflicting tuple or impossible counters | Portal withholds untrusted counters | Cabinet status and fields | — | — |
 | M26 | In-flight usage request | Change paid revision before response | Retryable failure, no mixed result | 503 and fresh read | — | — |
 | M27 | Last debit in progress | Fail event insertion | Result, debit and event roll back together | Transaction assertions | — | — |
-| M28 | Committed final event | Deliver to Portal | 204 only after durable receipt, one hint, no extra debit | Commit order and count | — | — |
+| M28 | Committed final event, dispatch disabled | Install `allowance-exhaustion:write` at a higher policy revision across Portal, verify readiness, then enable dispatch | 204 only after durable receipt, one hint, no extra debit | Installed revision, dispatch order and counts | — | — |
 | M29 | Portal committed hint | Lose acknowledgment and restart dispatcher | Identical event including timestamp redelivered, one debit and one hint | Payload equality assertion and counts | — | — |
 | M30 | Pending event | Inject transport failure, 429 or 5xx | Bounded backoff and identical retry, only 204 completes | Attempt timeline | — | — |
 | M31 | Pending event | Return permanent refusal or unexpected 200 | Park for diagnosis without acknowledging or changing spend | Dispatcher state | — | — |
@@ -167,6 +173,7 @@ between unrelated cases. Keep one allowance throughout M14–M16.
 | M36 | Approved one-time package | Refresh after snapshot expiry and reconcile again | New finite authority if still eligible, same package and usage, no periodic refill | Deadlines, ID and counters | — | — |
 | M37 | A owns a package | Try to use A's allowance in B's admission test | No access to A's capacity, no change to A's counters | Owner and balance checks | — | — |
 | M38 | More than one available unit | Complete one paid operation | Exactly one debit, no exhaustion event | Balance and outbox comparison | — | — |
+| M39 | Isolated sender with correct ownership but missing write permission | Trigger 403, repair the policy as in M28, then explicitly requeue the parked event with operator approval | No automatic retry after repair. Identical payload including `occurred_at` receives 204 after requeue, one hint and no extra debit | State transitions, payload equality and counts | — | — |
 
 ## Reference assertions
 

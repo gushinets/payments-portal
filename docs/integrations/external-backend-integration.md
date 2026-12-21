@@ -4,7 +4,8 @@ Start here to agree ownership and register the service. Give the developer
 [the agent assignment](agent-instructions.md) with the product source, then
 use the [acceptance checklist](acceptance-checklist.md) for each deployment.
 For grant-only execution, skip [Metered packages only](#metered-packages-only).
-Keep identity, grant checks and revocation in both paths.
+Keep identity, grant checks, revocation and [request recovery](#recover-a-lost-start-response)
+in both paths.
 
 The [common backend API](../contracts/product-backend-api/README.md) defines
 the protocol. Use [Portal OpenAPI](../generated/openapi.json) for implemented
@@ -114,9 +115,15 @@ configuration without resetting stored revisions.
    [Installing the policy](../../apps/api/app/infrastructure/queries/backend_policies.py#L28)
    enrolls the consumer for invalidations even before its first sale.
    Verify delivery through the running worker.
+4. **Metered packages only.** Keep exhaustion dispatch off while the product
+   stores events durably. Add `allowance-exhaustion:write` to the product's
+   existing Portal permissions at a higher `consumer_policy_revision`.
+   Verify all Portal API and worker processes have installed the new policy
+   and are healthy. Then enable dispatch and verify [M28](acceptance-checklist.md#metered-packages-only).
+   See [Prompt Optimizer's rollout](https://github.com/gushinets/PromptTune/blob/bca4edbcdc8468c935efc5605af86f3b1f3caa78/docs/portal-auth.md#L508-L527).
 
-A missing route (`404`) or denied permission (`403`) parks delivery as
-`invalid`. Later revisions do not restart it. After fixing the receiver,
+For invalidations, a missing route (`404`) or denied permission (`403`) parks
+delivery as `invalid`. Later revisions do not restart it. After fixing the receiver,
 follow the [inspection and retry procedure](../engineering/billing-background-operations.md#any-766-step-7--durable-kernel-invalidations)
 for the affected recipient and user. Run `inspect-invalidation`, then
 `retry-invalidation` for a parked row on an active recipient and verify
@@ -226,6 +233,24 @@ response or a lower observed P cannot authorize new work. Keep accepted
 operations and owner-only results recoverable after grant loss. A new
 policy, snapshot or login must never reset usage or create a new replay key.
 
+## Recover a lost start response
+
+Apply the [execution retry rules](../contracts/product-backend-api/README.md#errors-retries-and-browser-custody)
+to both grant-only and metered work, including starts from history.
+
+1. Before sending, save the operation, target, exact input and stable
+   idempotency key together under the verified owner. If saving fails, block
+   the send. Keep credentials out of the saved request.
+2. After authentication, look up the owner's operation by key before checking
+   a new grant. Repeat the lookup under the admission lock before creating
+   work. Match the request fingerprint, including the target. For identical
+   input return the existing job or result. Reject changed input with `409`.
+3. If the reply is lost or the page reloads, verify the same owner and resume
+   by receipt or resend the original request to the same endpoint with the
+   saved key. Replace pending input with the receipt only once saved. If that
+   save fails, retain the accepted response and pending key. Issue a new key
+   only for an intentional new operation after resolving the previous outcome.
+
 ## Metered packages only
 
 An allowance is a purchased ceiling. The product owns all mutations below
@@ -234,7 +259,7 @@ endpoint. Maintain separate guest, trial, rate-limit and model budgets.
 
 | Product operation | Inputs and successful result | Retry, conflict or failure |
 | --- | --- | --- |
-| Reserve | Use the verified owner, product, stable operation key, request fingerprint, valid authority and original allowance tuple. Lock the owner's allowance and commit job acceptance with one reservation if capacity is available. Return the job or existing result. | Persist the owner-bound request and key before sending. If saving fails, stop. Check replay before fresh admission and again under lock. Same key and input reuse the operation. Changed input conflicts. Revalidate after waits. Only one distinct operation can reserve the last unit. |
+| Reserve | Use the verified owner, product, stable operation key, request fingerprint, valid authority and original allowance tuple. Lock the owner's allowance and commit job acceptance with one reservation if capacity is available. | Apply the [common replay checks](#recover-a-lost-start-response) before reserving. Replays never reserve again. Revalidate after waits. Only one distinct operation can reserve the last unit. |
 | Confirm usage | Lock the original reservation and operation. In one commit publish the validated owner-readable result, decrement `reserved`, increment `successful_used` and enqueue any final exhaustion event. Multiple model calls may produce one result. | Repeat completion returns the same result with no further changes. Rollback publishes nothing. On ambiguous commit read the saved operation. Settle the original allowance even if a new package has arrived. |
 | Release | Require terminal failure or cancellation with durable proof that late publication is impossible. Commit terminal status and release the original reservation once. | Repeating release is harmless. A timeout, lost response or crashed worker leaves uncertain work pending until recovery proves the outcome or prevents late completion. |
 | Read balance | For the scoped owner and `allowance_id` return the immutable tuple, counters and UTC `read_at` for an observed bucket. | Read without creating a bucket. Unknown or foreign IDs reveal only ID and `unobserved` status. Storage failure means unavailable. |
@@ -243,9 +268,7 @@ Compute `remaining = max(quantity - successful_used, 0)` and
 `available = max(quantity - successful_used - reserved, 0)`.
 A reservation can make availability zero while one unit remains. Keep
 the original operation, receipt and accounting through refresh, cleanup,
-day changes and restarts. After a lost reply look up status or resend the
-exact prepared request and key for that owner. Start a new operation only
-on a new user decision after resolving the previous outcome.
+day changes and restarts.
 
 ### Serve usage to Portal
 
@@ -279,8 +302,14 @@ After commit, a worker calls `POST /internal/v1/allowance-exhaustions` with
 `allowance-exhaustion:write`. Only `204` completes delivery. Retry identical
 content, including the timestamp, after a lost acknowledgment, transport
 error, `429` or `5xx` with bounded backoff across restarts. Park permanent
-failures for diagnosis, including `403` for foreign ownership and `409` for
-an unknown or conflicting issued tuple. Portal records a hint for reconciliation.
+failures for diagnosis, including `403` for missing permission or foreign
+ownership and `409` for an unknown or conflicting issued tuple.
+
+For a `403`, verify the sender, scope and original owner. If the permission
+was missing, [repair the policy](#enable-access-in-stages). Installing it
+does not resume parked events. Have an authorized product operator explicitly
+requeue each affected outbox event with its original payload and timestamp.
+Verify `204` without another debit. Portal records a hint for reconciliation.
 Duplicate or historical hints leave current rights, spend and finances unchanged.
 
 ## Support both entry modes
