@@ -52,6 +52,9 @@ async def test_paid_access_migration_preserves_legacy_utc_without_calendar_infer
                 "calendar_document": None,
                 "unit": None,
                 "terms_document": None,
+                "purchase_intent_id": None,
+                "source_billing_account_id": None,
+                "source_payment_id": None,
             }
         command.downgrade(config, "20261028_0005")
         with postgres_engine.connect() as connection:

@@ -15,8 +15,9 @@ export function usePaidAccess(
   enabled: boolean,
   onSessionRefused: OnBillingSessionRefused,
   paymentWidgetOpen: boolean,
+  observeAccess?: (data: PaidAccessResponse) => void,
 ) {
-  const paid = usePaidRead(enabled, readPaidAccess, onSessionRefused, expiry);
+  const paid = usePaidRead(enabled, readPaidAccess, onSessionRefused, expiry, observeAccess);
   const { refresh } = paid;
   useEffect(() => {
     if (!enabled) return;

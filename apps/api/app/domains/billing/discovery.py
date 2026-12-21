@@ -112,7 +112,7 @@ def bound_inventory_proven(proof: SubscriptionProof | None) -> bool:
         proof is not None
         and proof.identity == IdentityProof.MATCH
         and proof.commercial != CommercialProof.INCOMPLETE
-        and proof.lifecycle is not None
+        and (proof.source_lifecycle is not None or proof.lifecycle is not None)
     )
 
 
@@ -294,7 +294,12 @@ def select_primaries(
                 or purchase.state == PurchaseIntentState.MANUAL_REVIEW
                 or sub.commercial_access_status != Commercial.ELIGIBLE
                 or sub.financial_access_status != Financial.ALLOWED
-                or sub.lifecycle_status != Lifecycle.ACTIVE
+                or (
+                    sub.lifecycle_status != Lifecycle.ACTIVE
+                    and not (
+                        sub.lifecycle_status == Lifecycle.ENDED and purchase.accepted.offer.one_time_amount is not None
+                    )
+                )
                 or billing_reconciliation.open_reviews(db, sub.subscription_id)
                 or subscription_objects_retired(db, sub)
                 or as_utc(sub.projection_valid_until) <= now
