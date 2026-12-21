@@ -47,16 +47,26 @@ The example links to `main` work once the guides are published there.
 >    Reproduce retry gaps, especially a lost response after commit, before
 >    fixing them.
 > 2. Fit `integrations/anytoolai` to the existing package. Add validated
->    settings, server HTTP client and error mapping. Coordinate registration.
+>    settings, server HTTP client and error mapping. Register the new consumer
+>    for exchange and introspection only. When replacing legacy Kernel discovery
+>    with the first registry, include `platform-kernel` and its full intended
+>    product scope in that update. Preserve existing entries. Keep the new
+>    product scope empty until its manifest is ready.
 >    Connect both entry modes to one server setting. Bind a one-use S256
 >    attempt to the originating session, exchange through the fixed callback
 >    and introspect on every protected request. Return a verified owner.
 >    Handle expired sessions, logout, switch and late responses.
-> 3. Serve a complete authenticated Manifest V1. Test discovery with the
->    Portal operator, including the existing catalog. Implement V3 access
->    decisions and durable V1 invalidation. Recheck both revision floors and
->    expiry under the admission lock. Preserve accepted work and private
->    history. Block new starts when verification fails.
+> 3. Serve a complete authenticated Manifest V1. Enable the agreed products
+>    at a higher policy revision and check existing and new catalog entries.
+>    Deploy and test the authenticated V1 `access:invalidate` receiver,
+>    including durable commit before `204` and failure without acknowledgment.
+>    Only then enable `access-snapshot:read` with a higher policy revision.
+>    Inspect and retry any parked deliveries after repair. Under lock, validate
+>    V3 against both floors and commit the revision and content digest before
+>    deciding access, even for empty grants or a session that expired during
+>    the fetch. Recheck both floors and expiry under the admission lock.
+>    Preserve accepted work and private history. Block new starts when
+>    verification fails.
 > 4. For metered packages, persist the exact owner-bound request and key
 >    before send. Replay before new admission and again under lock. Commit
 >    reservation with job acceptance. Commit publication, debit and any final

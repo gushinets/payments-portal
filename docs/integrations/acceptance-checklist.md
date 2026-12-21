@@ -18,10 +18,14 @@ private URLs, identifiers, payment details, user input and AI output.
 
 Run against the registered service in both directions. Use isolated negative
 fixtures for bad policies and keys. Restore the valid setup between cases.
+Follow the [staged registration procedure](external-backend-integration.md#enable-access-in-stages).
+Run C41 and C44 with isolated fixtures and the Portal sender key before
+enabling snapshot reads. Repeat C41 through the worker after raising the
+policy revision.
 
 | ID | Prerequisite | Action or fault | Expected outcome | Evidence to capture | Status | Exclusion or blocker |
 | --- | --- | --- | --- | --- | --- | --- |
-| C01 | Baseline catalog | Add the consumer and refresh discovery | Existing products remain visible alongside the enabled pilot | Product lists before and after | — | — |
+| C01 | Empty registry with legacy Kernel discovery | Register the pilot and `platform-kernel` with its full intended scope together. Repeat with an existing registry, preserving its entries | Existing products remain visible and resolve directly at each stage. The pilot appears once enabled | Before and after product lists and lookup of an existing product such as `proposal_ai` | — | — |
 | C02 | Registered origin and Portal key | Fetch the complete V1 manifest | 200, correct scope, enabled product and linked metric with exact unit | Schema and binding assertions | — | — |
 | C03 | Valid manifest | Reorder arrays and advance generation time | Canonical version stays identical | Digest comparison | — | — |
 | C04 | Enabled capability | Change unit without updating digest | Portal refuses the new binding | Validation failure | — | — |
@@ -47,26 +51,26 @@ fixtures for bad policies and keys. Restore the valid setup between cases.
 | C24 | Superseded attempt | Deliver the old callback | No session installed or replaced | Session generation | — | — |
 | C25 | Valid code | Exchange after 60 seconds | Expired code rejected | Clock and 401 | — | — |
 | C26 | Accepted exchange | Drop its response | Fresh authorization, no reuse of the code | Attempt counts | — | — |
-| C27 | Issuance limited | Return 429 with Retry-After | Preserve live attempt and parent, respect retry delay | Retry timeline | — | — |
+| C27 | Portal issuance budget exhausted | Request a code. The tester waits the advertised interval before retrying | API returns 429 with positive `Retry-After` seconds. Portal shows the limit, preserves the parent and PKCE attempt and does not redirect. Continue can re-enable immediately | Record API delay, page state and manual retry outcome separately | — | — |
 | C28 | Valid delegated session | Read history twice | Each request introspects and verifies the scoped owner | Call and owner assertions | — | — |
 | C29 | Short-lived delegation | Expire it before a protected request | Login required, no guest execution | Refusal and job count | — | — |
 | C30 | Live delegation | Revoke the parent at Portal | Next protected call requires login and clears private state | Revocation and session assertions | — | — |
 | C31 | Authenticated product | Fail Portal introspection | Dependency unavailable, no new job or guest fallback | Error and job count | — | — |
 | C32 | Protected route | Return a service 401 or malformed V2 identity | Dependency error, no user session adopted from that response | Error mapping | — | — |
-| C33 | Verified owner | Read valid V3 with empty grants | Deny a new paid start, retain owner history | Decision and history | — | — |
+| C33 | Verified owner at R=7, invalidation withheld | Fetch valid empty V3 at R=8. Repeat with the caller expiring during fetch | Commit floor 8 and evidence of the empty grant set before denying a live caller or returning 401 to an expired caller. Preserve owner history | Stored revision, content or digest and decision order in both runs | — | — |
 | C34 | Known valid V3 | Substitute consumer, user or scope | Reject mismatched response as unavailable | Validation result | — | — |
 | C35 | Installed V3 | Change grant content at equal policy and access revisions | Reject conflict, retain previous evidence | Stored revision and decision | — | — |
 | C36 | No usable cache | Fail the snapshot GET | Bounded failure, no new start | Request count and decision | — | — |
 | C37 | Cached snapshot | Cross refresh time, then hard expiry during outage | Refresh attempted, no extension or start after expiry | Clock and attempts | — | — |
 | C38 | Admission waiting on a lock | Expire session or grant before unlocking | Recheck after wait, no new job committed | Transaction result | — | — |
-| C39 | Delayed snapshot | Revoke access and commit a higher revision before the reply | Stale response cannot restore access | Floor and start decision | — | — |
+| C39 | Two readers for one owner at the same policy, invalidation withheld throughout | Hold a live reader's R=7 grant response. Let the second reader commit empty R=8 as in C33, then release R=7. Restart and present R=7 again. Run both C33 session cases | Both stale reads fail, floor 8 survives and no job starts | Both decisions, stored floor after restart and job count | — | — |
 | C40 | Higher policy observed at unchanged access revision | Release an old-policy response | New admission denied under old policy, history intact | Both floors and result | — | — |
-| C41 | Cached authority | Send a newer V1 invalidation | Durable floor raised and stale cache evicted before 204 | Commit and acknowledgment order | — | — |
+| C41 | Cached authority and authenticated receiver | Send a newer V1 invalidation, then release a delayed older snapshot | Durable floor raised and stale cache evicted before 204. Older snapshot cannot restore access | Commit and acknowledgment order, admission result | — | — |
 | C42 | Committed invalidation | Deliver the same revision twice | 204, no further effect | Floor and delivery count | — | — |
 | C43 | Newer revision stored | Deliver an older invalidation | 204, no rollback | Floor comparison | — | — |
 | C44 | Pending invalidation | Fail storage before commit | No acknowledgment, retry succeeds after repair | Retry and commit trace | — | — |
 | C45 | Both floors advanced | Restart and present old authority | Both floors survive, start refused | Persisted values and decision | — | — |
-| C46 | Two recipients | Delay one acknowledgment and advance the revision | The next revision and the other recipient's delivery stay pending | Pending delivery counts | — | — |
+| C46 | Kernel and a second recipient both pending at R=1 | Hold the second recipient's response. Run the Kernel worker, enqueue R=2 during R=1 delivery, then run Kernel again. Release the held response with 401 or 503 | Kernel R=2 stays pending after the R=1 acknowledgment until its next run, then completes while the other response is blocked. Kernel stays delivered at 2 after release. Only the second recipient parks on 401 or retries on 503 | Per-recipient pending and delivered revisions and work states at each step | — | — |
 | C47 | Accepted work | Remove the grant and repeat owner reads | No new admission, prior job or result remains owner-readable, spend unchanged | Read and write counts | — | — |
 
 ## End-to-end
@@ -173,12 +177,14 @@ record its own evidence. The browser spec uses synthetic API responses.
 | --- | --- |
 | [Contract fixtures](../../apps/api/tests/test_any766_contracts.py#L178) | A schema-valid snapshot still requires matching consumer context. |
 | [Delegation](../../apps/api/tests/test_kernel_session_delegation_postgres.py#L92) | Concurrent exchange of one code has a single winner. |
+| [Issuance limit](../../apps/api/tests/test_kernel_session_delegation.py#L199) | Portal returns a positive retry delay and preserves the parent session. |
 | [Introspection](../../apps/api/tests/test_backend_introspection.py#L200) | The identity queue is bounded and recovers after saturation. |
 | [Manifest client](../../apps/api/tests/test_kernel_manifest_client.py#L107) | Order and generation time do not change the semantic digest. |
 | [Authorization component](../../apps/web/tests/components/BackendAuthorization.test.tsx#L11) | Rate limiting preserves the parent and PKCE request for retry. |
 | [Authorization browser spec](../../apps/web/e2e/any766-backend-authorization.spec.ts#L8) | Callback tampering issues no code and the valid fragment excludes the primary bearer. |
 | [Snapshot](../../apps/api/tests/test_access_snapshot_postgres.py#L194) | Consumer filtering precedes deadline checks and policy can change without raising the paid revision. |
 | [Invalidation recipients](../../apps/api/tests/test_access_invalidation_recipients_postgres.py#L93) | An acknowledgment cannot clear another recipient or a later revision. |
+| [Parked delivery](../../apps/api/tests/test_access_invalidation_delivery_postgres.py#L193) | A later revision cannot clear a parked delivery. Explicit retry requeues it after repair. |
 | [Usage client](../../apps/api/tests/test_backend_usage_client.py#L89) | Foreign, incomplete and malformed responses fail validation. |
 | [Cabinet usage](../../apps/api/tests/test_paid_usage_postgres.py#L151) | Tuple mismatch withholds counters and outage never supplies invented usage. |
 | [Exhaustion receiver](../../apps/api/tests/test_allowance_exhaustion_receiver_postgres.py#L134) | A duplicate after completion cannot revive work or replace the original event. |
@@ -189,6 +195,7 @@ record its own evidence. The browser spec uses synthetic API responses.
 | [Callback](https://github.com/gushinets/PromptTune/blob/bca4edbcdc8468c935efc5605af86f3b1f3caa78/backend/tests/test_portal_callback.py#L125) | Bad or expired attempts are rejected without echoing input. |
 | [Capabilities](https://github.com/gushinets/PromptTune/blob/bca4edbcdc8468c935efc5605af86f3b1f3caa78/backend/tests/test_portal_capabilities.py#L158) | Failed invalidation commit does not get acknowledged. |
 | [Access](https://github.com/gushinets/PromptTune/blob/bca4edbcdc8468c935efc5605af86f3b1f3caa78/backend/tests/test_portal_access.py#L379) | Invalidation racing snapshot fetch prevents stale admission. |
+| [Concurrent snapshot reads](https://github.com/gushinets/PromptTune/blob/bca4edbcdc8468c935efc5605af86f3b1f3caa78/backend/tests/test_portal_access.py#L862-L900) | A caller that expires during fetch still commits the empty R=8 before an older response arrives. |
 | [Paid work](https://github.com/gushinets/PromptTune/blob/bca4edbcdc8468c935efc5605af86f3b1f3caa78/backend/tests/test_paid_improvements.py#L60) | `test_last_unit_shared_across_devices_and_service_instances` admits just one distinct job. |
 | [Usage](https://github.com/gushinets/PromptTune/blob/bca4edbcdc8468c935efc5605af86f3b1f3caa78/backend/tests/test_portal_usage.py#L116) | Foreign and unknown IDs look identical. |
 | [Exhaustion](https://github.com/gushinets/PromptTune/blob/bca4edbcdc8468c935efc5605af86f3b1f3caa78/backend/tests/test_allowance_exhaustions.py#L127) | `test_lost_ack_and_restart_redeliver_identical_event_without_new_debit` preserves the event and one debit. |

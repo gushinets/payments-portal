@@ -55,15 +55,23 @@ usage ledger would allow result publication and spend to disagree.
 
 Registration is deployment configuration. Ask the operators for secret-store
 references through the approved channel. They resolve the values server-side.
-Keep all other entries when updating either registry and compare the visible
-catalog before and after the change. The deployed instance determines tenant
-and region independently of locale. The current Portal surface is `ru`.
+The deployed instance determines tenant and region independently of locale.
+The current Portal surface is `ru`.
+
+Record the visible catalog before changing either registry. Keep all existing
+entries. **The first nonempty `BACKEND_CONSUMERS` registry replaces legacy
+Kernel discovery and product lookup.** If the instance serves Kernel products
+through that fallback, register `platform-kernel` with its full intended
+`allowed_products` in the same update as the first external consumer.
+Follow the [paired cutover procedure](../architecture/deployment.md#paired-compatibility-and-synchronized-cutover)
+and [registration rules](../contracts/product-backend-api/README.md#implemented-step-10-settings-and-cutover).
+Compare discovery and direct product lookup before and after each change.
 
 | Setting | Configured by | Direction | Visibility | How to verify |
 | --- | --- | --- | --- | --- |
 | `BACKEND_CONSUMERS` JSON array, `consumer_id` and `technical_source_id` | Portal API and worker operator | Both | Private | Check unique consumer and source IDs, up to 16 entries. The consumer identifies the execution owner. |
 | `tenant_id`, `region`, `allowed_products` | Same operator | Both | Private | Match the instance and list only this owner's products. Reject overlapping ownership. |
-| `consumer_policy_revision`, `permissions` | Same operator | Product → Portal | Private | Install the current positive revision and grant each required product-to-Portal permission below explicitly. |
+| `consumer_policy_revision`, `permissions` | Same operator | Product → Portal | Private | Use a positive revision and enable permissions in the order below. |
 | `backend_base_url`, `callback_url` | Same operator | Portal → product | Private registry, callback public | Use an HTTPS origin and a fixed callback path on that exact origin. Reject credentials, query and fragment. |
 | `backend_to_portal_current_secret`, `backend_to_portal_previous_secret` | Portal receiver and product sender | Product → Portal | Server only | Verify the product's current credential works only for that consumer and direction. |
 | `portal_to_backend_current_secret`, `portal_to_backend_previous_secret` | Product receiver and Portal sender | Portal → product | Server only | Verify the product accepts the Portal sender with explicit reverse permissions. Portal sends the current key. |
@@ -90,6 +98,29 @@ callback or backend address alone leaves the policy digest unchanged.
 Portal refuses startup on rollback or a changed digest at the same revision.
 A stale process can return `503`. Synchronize API and workers and fix the
 configuration without resetting stored revisions.
+
+### Enable access in stages
+
+1. Register the new consumer for login with `backend-session:exchange` and
+   `backend-session:introspect`. Leave `access-snapshot:read` disabled.
+   If the manifest is still under development, use an empty `allowed_products`
+   for this consumer. Add its products at a higher policy revision once the
+   authenticated manifest is ready.
+2. Deploy `POST /internal/v1/access-invalidations` with `access:invalidate`.
+   In isolation, send a valid V1 request using the Portal-to-product key.
+   Verify that the receiver returns `204` only after commit, that the revision
+   survives restart and that storage failure prevents acknowledgment.
+3. Only then add `access-snapshot:read` at a higher `consumer_policy_revision`.
+   [Installing the policy](../../apps/api/app/infrastructure/queries/backend_policies.py#L28)
+   enrolls the consumer for invalidations even before its first sale.
+   Verify delivery through the running worker.
+
+A missing route (`404`) or denied permission (`403`) parks delivery as
+`invalid`. Later revisions do not restart it. After fixing the receiver,
+follow the [inspection and retry procedure](../engineering/billing-background-operations.md#any-766-step-7--durable-kernel-invalidations)
+for the affected recipient and user. Run `inspect-invalidation`, then
+`retry-invalidation` for a parked row on an active recipient and verify
+that the worker delivers the pending revision.
 
 ## Sign in through Portal
 
@@ -128,7 +159,7 @@ and mismatched responses before adopting any identity or authority.
 | Product → Portal · `backend-session:exchange` | `POST /internal/v1/backend-sessions/exchange` with `code` and `code_verifier` | [V2 exchange](../contracts/portal-kernel-paid/schemas/exchange-response-v2.schema.json) returns scoped identity, consumer, policy revision, opaque `access_token` and `expires_at`. A single-use code lasts at most 60 seconds. Delegation lasts at most 30 minutes and ends by parent expiry. Start a fresh authorization after a lost response. |
 | Product → Portal · `backend-session:introspect` | `POST /internal/v1/backend-sessions/introspect` with `access_token` in the body on every protected request | Check [V2 identity](../contracts/portal-kernel-paid/schemas/introspection-response-v2.schema.json) against expected consumer, tenant, region, canonical user UUID, current policy and `valid_until`. Reauthenticate on definitive user expiry or revocation. Block the request on dependency failure. |
 | Portal → product · `manifest:read` | `GET /internal/v1/capability-manifest` with `tenant_id` and `region` | Return a complete [V1 manifest](../contracts/kernel-capability-manifest/v1/manifest.schema.json). Retry transient GET failures within a deadline. An incomplete read blocks new binding and preserves history. |
-| Product → Portal · `access-snapshot:read` | `GET /internal/v1/access-snapshots/{user_id}` with verified `tenant_id` and `region` | Check [V3 snapshot](../contracts/portal-kernel-paid/schemas/snapshot-v3.schema.json) against the principal, revisions and deadlines below. Retry transient GET failures within a deadline. A valid empty grant set denies new paid work. A failed validation means unavailable. |
+| Product → Portal · `access-snapshot:read` | `GET /internal/v1/access-snapshots/{user_id}` with verified `tenant_id` and `region` | Retry transient GET failures within a deadline. [Validate and commit](#admit-work-and-enforce-revocation) each valid [V3 snapshot](../contracts/portal-kernel-paid/schemas/snapshot-v3.schema.json) before deciding access, including an empty grant set. Failed validation or storage means unavailable. |
 | Portal → product · `access:invalidate` | `POST /internal/v1/access-invalidations` with [V1](../contracts/portal-kernel-paid/schemas/invalidation-v1.schema.json) tenant, region, user and access revision | Commit the revision floor and evict stale authority before `204`. Acknowledge identical or older revisions safely. Return a retryable failure if storage fails. |
 
 Neither identity nor access reads spend units. Distinguish user `401` codes
@@ -164,22 +195,31 @@ leave R unchanged. Invalidation carries only R.
 1. Commit the highest P observed in valid introspection before running any
    handler, even one that only returns history. Never lower either bound.
    Look up accepted owner-bound work before demanding a new grant.
-2. For a new start, fetch outside the job transaction. Require matching
-   consumer, tenant, region, user and introspected P. Reject P or R below
-   its stored floor. Check the product grant and its `valid_until` if set.
-   For a metered start require the applicable `allowance_id`, `product_id`,
-   `metric_key`, `unit` and `quantity` together. Reject ambiguous or conflicting
-   authority. Missing paid rights in a valid snapshot deny the start.
-3. Serialize snapshot installation, floor updates, invalidation and admission
-   across instances. At equal P and R the grants including their deadlines
-   and complete allowance tuples must agree. Only `refresh_after` and
-   `expires_at` may change. Save the accepted revision and enough evidence
-   to reject conflicts after eviction or restart.
-4. Refresh cached data at `refresh_after`. A refresh outage can use previously
-   validated authority only while all checks still pass, including fresh
-   introspection and hard `expires_at`. Never extend a deadline. After lock
-   waits, recheck the owner, session, both floors, time and grant before
-   committing admission. A delayed response cannot undo revocation.
+2. For a new start, fetch V3 outside the job transaction. Validate the response shape,
+   consumer, tenant, region, user and introspected P. Reject ambiguous
+   grants or inconsistent allowance tuples.
+3. Under the same per-owner lock used for invalidation and admission across
+   instances, recheck snapshot expiry and both durable floors. Reject a lower
+   P or R. At equal P and R require identical grants, grant deadlines and
+   complete allowance tuples. Only `refresh_after` and `expires_at` may change.
+4. **Commit the valid observation before deciding access.** Persist both
+   floors and the snapshot's semantic content or digest under that lock.
+   Retain this evidence across cache eviction and restart.
+   Invalidate superseded cached authority in the same transaction. Commit
+   even for empty grants or a caller whose session expired during the fetch.
+   A failed commit blocks admission. A later refusal must never roll back
+   the observation.
+5. Recheck the session and time after commit. Require reauthentication for
+   an expired session. For a live caller, deny new paid work without a valid
+   product grant. Check `valid_until` when set. Metered starts also require
+   the applicable `allowance_id`, `product_id`, `metric_key`, `unit` and
+   `quantity` together. Before committing job acceptance, recheck owner,
+   session, both floors, snapshot and grant deadlines under the admission
+   lock after any waits.
+
+Refresh cached data at `refresh_after`. A refresh outage can use previously
+validated authority only while all checks still pass, including fresh
+introspection and hard `expires_at`. Never extend a deadline.
 
 Evict stale authority on invalidation while retaining the floors. An old
 response or a lower observed P cannot authorize new work. Keep accepted
