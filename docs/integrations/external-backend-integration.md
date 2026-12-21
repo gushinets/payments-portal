@@ -220,10 +220,12 @@ leave R unchanged. Invalidation carries only R.
    even for empty grants or a caller whose session expired during the fetch.
    A failed commit blocks admission. A later refusal must never roll back
    the observation.
-5. Recheck the session and time after commit. Require reauthentication for
-   an expired session. For a live caller, deny new paid work without a valid
-   product grant. Check `valid_until` when set. Metered starts also require
-   the applicable `allowance_id`, `product_id`, `metric_key`, `unit` and
+5. After commit, reacquire the admission lock and recheck the owner and
+   session expiry. Require reauthentication for an expired session. For a live,
+   verified owner, [check for replay](#recover-a-lost-start-response) before
+   accepting new work or returning a grant denial. Only a new start requires
+   a valid product grant. Check `valid_until` when set. Metered starts also
+   require the applicable `allowance_id`, `product_id`, `metric_key`, `unit` and
    `quantity` together. Before committing job acceptance, recheck owner,
    session, both floors, snapshot and grant deadlines under the admission
    lock after any waits.
@@ -246,14 +248,24 @@ to both grant-only and metered work, including starts from history.
    idempotency key together under the verified owner. If saving fails, block
    the send. Keep credentials out of the saved request.
 2. After authentication, look up the owner's operation by key before checking
-   a new grant. Repeat the lookup under the admission lock before creating
-   work. Match the request fingerprint, including the target. For identical
-   input return the existing job or result. Reject changed input with `409`.
+   a new grant. If the key is absent, repeat the lookup under the admission
+   lock after the snapshot commit, even if the snapshot has no grants.
+   At either lookup, compare the request fingerprint, including the target.
+   Return the existing job or result on a match without reserving or debiting
+   again. Return `409` for changed input or target.
 3. If the reply is lost or the page reloads, verify the same owner and resume
    by receipt or resend the original request to the same endpoint with the
    saved key. Replace pending input with the receipt only once saved. If that
    save fails, retain the accepted response and pending key. Issue a new key
    only for an intentional new operation after resolving the previous outcome.
+
+**Example for [C47–C49](acceptance-checklist.md#common-contract).** A retry
+finds no matching key. While it fetches a snapshot, the original request
+commits a job at R=7 and its reply is lost. The retry receives an empty
+R=8 snapshot. Commit R=8, then repeat the lookup under lock and return the
+matching job to its verified owner. R=8 still blocks new starts.
+See the [refusal handler](https://github.com/gushinets/PromptTune/blob/bca4edbcdc8468c935efc5605af86f3b1f3caa78/backend/app/services/paid_improvements.py#L405-L416)
+and [concurrent retry test](https://github.com/gushinets/PromptTune/blob/bca4edbcdc8468c935efc5605af86f3b1f3caa78/backend/tests/test_paid_improvements.py#L930-L961).
 
 ## Metered packages only
 

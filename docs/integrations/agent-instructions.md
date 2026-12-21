@@ -72,9 +72,12 @@ The example links to `main` work once the guides are published there.
 >    verification fails.
 > 4. For both grant-only and metered execution, persist the owner-bound
 >    request, target and idempotency key before sending. Block the send if
->    persistence fails. Check for replay before fresh admission and again
->    under lock. Reuse the job or result for the same key and input. Reject
->    changed input with `409`. Drop the response after acceptance, reload
+>    persistence fails. Look up the owner's key before fetching a snapshot.
+>    After committing the snapshot, recheck the live session, owner, key and
+>    request fingerprint under the admission lock before creating work or
+>    returning a grant denial. Reuse a matching job or result without another
+>    reservation or debit. Return `409` for changed input or target under the
+>    same key. Drop the response after acceptance, reload
 >    and retry as the same owner with the saved request and key. Verify
 >    one job and one result on each start path, including history.
 > 5. For metered packages only, commit reservation with job acceptance.
