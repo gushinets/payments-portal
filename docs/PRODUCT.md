@@ -1,7 +1,7 @@
 # Product Scope
 
 Status: authoritative
-Last updated: 2026-12-18
+Last updated: 2026-12-21
 
 AnyToolAI Portal combines public product discovery, direct account entry, and
 identity/legal-consent flows for AnyToolAI products, deployed as one contour
@@ -12,26 +12,45 @@ selects deployment or contour.
 
 ## Planned portal redesign
 
-[DEV-1041](https://linear.app/paveldik/issue/DEV-1041) defines the target.
-Use [DEV-1042](https://linear.app/paveldik/issue/DEV-1042) for delivery order
-and dependencies and the [design guide](DESIGN.md#planned-visual-direction)
-for the mockups. Apply this section to redesign work only. The
+[DEV-1041](https://linear.app/paveldik/issue/DEV-1041) defines the scope.
+[DEV-1042](https://linear.app/paveldik/issue/DEV-1042) records delivery order,
+dependencies and the decisions from the [19 December mockups](DESIGN.md#planned-visual-direction).
+These decisions update the home page, workshop interactions and sign-in
+journey. Apply this section to redesign work only. The
 [current routes](product/ru-mvp.md#current-routes) remain the compatibility
 baseline as each screen changes.
 
 | Surface | Implemented today | Target for DEV-1041 |
 | --- | --- | --- |
-| Home and menu | Catalog preview, Products and Pricing links | Open either workshop from home and navigation, including on mobile. Keep the catalog and product links working. Link Blog to the separate app at `/ru/blog` from every locale. |
-| Discovery | Catalog and a shared product detail route | Each workshop has a task picker that recommends tools. All six cards open their own real product details. |
-| Public `/[locale]/pricing` | Localized placeholder | Show Subscriptions with current individual offers for the two AI specialist tools. |
+| Home and menu | Catalog preview, Products and Pricing links | Use variant C with the full catalog on the locale home page. The logo returns home. Keep both workshops, Subscriptions, account and language selection reachable on mobile. Link Blog to the separate app at `/ru/blog` in every locale. |
+| Discovery | Catalog and a shared product detail route | Link each tool to its workshop and product details. Offer one task per tool inside each workshop. |
+| Guest account | Header dialog and direct account entry | Use the localized account page for sign-in and registration. Return to the original Portal action after authentication. |
+| Public `/[locale]/pricing` | Localized placeholder | Show Subscriptions with current individual offers for the two AI Workshop tools. |
 | Authenticated `/[locale]/account` | Purchase cards, access, usage and a shared billing Widget | Provide navigable Overview, Subscriptions, History and Profile sections for the signed-in user. |
+
+### Catalog and workshops
+
+- Show the six tools from both workshops on the home page. Combine search
+  with a task filter for analysis and review, client writing, documents or
+  prompts. Keep the category in the URL (e.g. `?category=prompts`) so a
+  shared link restores the filter. Distinguish no matches
+  from an incomplete or unavailable catalog. Keep `/[locale]/products` and
+  existing product URLs working. The A/B/C switcher is for design review only.
+- Each compact card has a short description, a result example and one primary
+  action linking to that product's Portal details. Show prices and remaining
+  usage only when applicable and backed by real data. Above each home card,
+  link to its workshop. List both workshops in the main menu.
+- Selecting a workshop task scrolls to its card, highlights it and moves
+  keyboard focus there. Provide four tasks in the Freelancer workshop and two
+  in the AI Workshop. Users choose a mode inside the tool. Workshop tasks
+  and cards require no direct mode links or Kernel changes.
 
 ### Products and actions
 
 - **Freelancer workshop** — Brief Decoder, ProposalAI, Client Update Writer
   and Acceptance Builder stay visible. Omit new purchase actions across the
   Portal, including product details. Preserve existing grants and launches.
-- **AI specialist workshop** — offer only Document Summary and Prompt Optimizer
+- **AI Workshop** — offer only Document Summary and Prompt Optimizer
   for individual purchase. Each requires its own current LBX offer and
   purchase flow. Do not show multi-selection, combined prices, bundles,
   discounts for buying together, demo prices, free runs or unlimited usage.
@@ -56,9 +75,24 @@ baseline as each screen changes.
 - **Profile** shows actual account data and available account actions.
 
 Handle loading, empty and error states separately. Preserve unknown states
-when a source is unavailable. Apply shared components to sign-in, registration
-and password recovery while keeping authentication, sessions, existing links,
-all seven locales, canonical legal text and acceptance behavior intact.
+when a source is unavailable. Direct links to a new task in a specific mode
+are optional for the cabinet. Confirm the need in steps 4.1–4.2 before
+requesting step 2.3 from Kernel. Reopening a saved result stays in step 5.
+
+For guests, route the header and subscription sign-in actions to
+`/[locale]/account`. Use the shared sign-in and registration tabs with
+password visibility controls and field errors. Keep optional name fields,
+generated RU consent text and links, both initially unchecked agreements,
+sessions and all seven locales. Follow the existing [password policy](../apps/api/app/domains/identity/passwords.py)
+for registration and password replacement (12–128 characters). Omit the
+demo's extra character requirements. Preserve login validation and the
+existing forgot-password, reset-password and email verification routes.
+
+After a successful sign-in or registration, restore the originating Portal
+page, locale and selected product when available. Use the account as the fallback
+for missing or invalid destinations. Returning from sign-in never submits
+a purchase, opens the payment Widget or launches a tool automatically.
+Preserve the [existing purchase continuation rules](product/ru-mvp.md#primary-journey-and-account-states).
 
 ## Current scope and billing authority
 

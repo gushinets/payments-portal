@@ -1,7 +1,7 @@
 # Design System
 
 Status: authoritative entry point
-Last updated: 2026-12-18
+Last updated: 2026-12-21
 
 Bundle 3 is the Portal's single design system. For a DEV-1041 delivery ticket,
 use the planned direction below on the affected screens. For maintenance of
@@ -9,17 +9,26 @@ unchanged screens, follow the [current baseline](#current-baseline).
 
 ## Planned visual direction
 
-Open [DEV-1041](https://linear.app/paveldik/issue/DEV-1041), download
-`anytoolai-vse-stranicy.zip` from Resources, extract the entire archive and
-open `pages.html` in a browser. Paths below are relative to the extracted
-archive. The [planned product scope](PRODUCT.md#planned-portal-redesign)
-determines which controls to build and which data to show.
+Download `anytoolai-2026-12-19 (2).zip` from the
+[19 December update in DEV-1039](https://linear.app/paveldik/issue/DEV-1039/fidbek-po-dizajnu-klientskogo-portala#comment-6fc24e20-9aec-424e-bfc8-10e38aa6a692).
+This edition supersedes the original DEV-1041 archive. Extract it, read
+`anytoolai-2026-12-19/changes-2026-12-19.md` and open
+`anytoolai-2026-12-19/anytoolai-html/pages.html` in a browser. All paths
+below start in `anytoolai-html/`. Select **C** explicitly because the demo
+defaults to A and remembers the last selection.
+
+The [planned product scope](PRODUCT.md#planned-portal-redesign) determines
+behavior, routes and data. For visual details use the rendered screens and
+the dated change notes. Some UI Kit descriptions still mention mode links
+on cards. The revised cards have one action and no mode links.
 
 | Reference | Use it for |
 | --- | --- |
 | `ui-kit/index.html` and `assets/css/tokens.css` | Shared components, states, typography, palette, spacing and motion |
-| `index.html`, `tools/index.html` and `tools/ai/index.html` | Workshop choice, navigation, task selection and tool cards |
+| `index.html?home=c` and `tools/catalog/index.html` | Home catalog, search, task filters and workshop links. The separate catalog illustrates the same grid. |
+| `tools/index.html` and `tools/ai/index.html` | Task navigation, card focus and highlight, compact result examples and aligned actions |
 | `tools/products/*/about/` | Six product detail layouts |
+| `tools/account/index.html?guest=1` | Sign-in, registration (`#register`) and password reset request (`#reset`). These hashes select demo states only. |
 | `tools/pricing/index.html` and `tools/account/index.html` | Individual subscriptions and the four account sections |
 
 The kit uses dark indigo, indigo and teal accents, layered surfaces and
@@ -36,19 +45,37 @@ Stage 0 leaves the UI, tokens, generated CSS and UI tests unchanged. Update
 these expectations with the corresponding implementation, retaining coverage.
 
 - **1.1 — shared styles.** Update [Bundle 3](design-system/bundle3/README.md),
-  its tokens and shared components together. Recheck the rendered font in
+  its tokens and shared components together. Review search and filter controls
+  on home C. Compare `product-card`, `task-nav`, `password-field`, segmented
+  tabs and `auth-card` in `ui-kit/stories.js`.
+  Check focus, errors and narrow layouts. Recheck the rendered font in
   [portal-font.spec.ts](../apps/web/e2e/portal-font.spec.ts) and update the
   visual review guidance in [portal-ru.spec.ts](../apps/web/e2e/portal-ru.spec.ts)
   and [public-routes.spec.ts](../apps/web/e2e/public-routes.spec.ts).
-- **2.1 — navigation.** Replace the two-link expectation in
+- **1.3.1–1.3.2 — forms and return after sign-in.** Check the shared forms in
+  [AuthForm.test.tsx](../apps/web/tests/components/AuthForm.test.tsx), then
+  update dialog expectations in [HeaderAccount.test.tsx](../apps/web/tests/components/HeaderAccount.test.tsx)
+  and the [keyboard](../apps/web/e2e/auth-keyboard.spec.ts) and
+  [legal link](../apps/web/e2e/auth-legal-links.spec.ts) journeys. Preserve
+  [password recovery](../apps/web/e2e/password-reset.spec.ts) and
+  [verification](../apps/web/e2e/email-verification.spec.ts) coverage.
+- **2.1.1 — navigation.** Replace the two-link expectation in
   [HeaderNavigation.test.tsx](../apps/web/tests/components/HeaderNavigation.test.tsx)
   and the old menu checks in `public-routes.spec.ts`. Check keyboard access,
-  narrow layouts, locale-aware destinations and the fixed Blog link.
+  [narrow layouts](../apps/web/e2e/header-responsive.spec.ts), locale-aware
+  destinations and the fixed Blog link.
+- **2.1.2, 2.4 and 3.3 — discovery.** Update home actions in `portal-ru.spec.ts`
+  and catalog expectations in [catalog-preview.spec.ts](../apps/web/e2e/catalog-preview.spec.ts).
+  Cover combined search and filtering, shared category links, empty and partial
+  results, navigation to both workshops, and task focus on all six cards.
+  Check that a task selection stays on the page and that each card opens
+  the correct product details.
 - **3.5 — Subscriptions.** Replace `public-routes.spec.ts` assertions for the
   placeholder and absence of offers with checks for eligible individual offers
   and unavailable states. Update placeholder keys in
   [i18n-contract.test.mjs](../apps/web/tests/i18n-contract.test.mjs) across
-  all seven locales.
+  all seven locales. Verify the selected product survives sign-in without
+  starting payment.
 
 ## Current baseline
 
