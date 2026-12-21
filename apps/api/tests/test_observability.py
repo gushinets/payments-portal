@@ -539,3 +539,14 @@ def test_tracestate_combined_header_length_boundary() -> None:
         span = get_current_span(context).get_span_context()
         assert span.is_valid
         assert span.trace_state.to_header() == expected
+
+
+def test_future_version_traceparent_length_boundary() -> None:
+    from opentelemetry.trace import get_current_span
+    from opentelemetry.trace.propagation.tracecontext import TraceContextTextMapPropagator
+
+    propagator = TraceContextTextMapPropagator()
+    prefix = "01-1234567890abcdef1234567890abcdef-1234567890abcdef-01-"
+    for length, expected_valid in [(512, True), (513, False)]:
+        context = propagator.extract({"traceparent": prefix.ljust(length, "a")})
+        assert get_current_span(context).get_span_context().is_valid is expected_valid
