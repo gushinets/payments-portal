@@ -21,6 +21,7 @@ import { portalFontVariables } from "../fonts";
 import "../account.css";
 import "../catalog.css";
 import "../globals.css";
+import "../buttons.css";
 import "../legal-and-footer.css";
 import "../responsive.css";
 
