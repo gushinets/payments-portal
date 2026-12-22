@@ -67,6 +67,11 @@
   gap: 20px;
 }
 
+/* Keep consent links above 4.5:1 even over the brightest part of the page gradient. */
+.account-auth-panel:has(.checkbox-label) {
+  background: var(--surface-raised);
+}
+
 .account-auth-panel > .legal-title,
 .account-auth-panel > .card-copy {
   margin: 0;
@@ -315,6 +320,16 @@
 
 .inline-link:hover {
   text-decoration: underline;
+}
+
+.checkbox-label .inline-link {
+  color: var(--acc);
+  text-decoration: underline;
+  text-underline-offset: 3px;
+}
+
+.checkbox-label .inline-link:hover {
+  color: var(--focus);
 }
 
 .notice {

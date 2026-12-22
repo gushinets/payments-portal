@@ -7,13 +7,16 @@ const legalPaths = [
   "/ru/offer"
 ];
 
-async function expectLegalLinksOpenInNewTab(
+async function expectRegistrationLinks(
   scope: Locator,
   paths = legalPaths
 ) {
   for (const path of paths) {
     const link = scope.locator(`a[href="${path}"]`).first();
     await expect(link).toBeVisible();
+    await expect(link).toHaveCSS("text-decoration-line", "underline");
+    await expect(link).toHaveCSS("text-underline-offset", "3px");
+    await expect(link).toHaveCSS("color", "rgb(129, 140, 248)");
     await expect(link).toHaveAttribute("target", "_blank");
     await expect(link).toHaveAttribute("rel", /noopener/);
     await expect(link).toHaveAttribute("rel", /noreferrer/);
@@ -34,7 +37,7 @@ test("account registration asks to repeat password and opens legal docs in new t
   await accountMain.getByRole("button", { name: "Регистрация" }).click();
   await expect(accountMain.getByLabel("Повторите пароль")).toBeVisible();
   await expect(accountMain.locator("label span[lang=ru]")).toHaveCount(2);
-  await expectLegalLinksOpenInNewTab(accountMain);
+  await expectRegistrationLinks(accountMain);
 
   await accountMain.getByLabel("Email").fill("audit-user@example.com");
   await accountMain.getByLabel("Пароль", { exact: true }).fill("Synthetic-password-123!");
@@ -53,7 +56,7 @@ test("header registration legal docs open in new tabs", async ({ page }) => {
   await dialog.getByRole("button", { name: "Регистрация" }).click();
 
   await expect(dialog.getByLabel("Повторите пароль")).toBeVisible();
-  await expectLegalLinksOpenInNewTab(dialog);
+  await expectRegistrationLinks(dialog);
 });
 
 test("account registration validation rejects invalid inputs before submitting", async ({ page }) => {
