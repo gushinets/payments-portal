@@ -1,7 +1,13 @@
 # RU AnyToolAI Portal — As-Built 4F Handoff
 
 Status: authoritative implemented-product specification and deferred-step handoff
-Last updated: 2026-11-23
+Last updated: 2026-12-18
+
+This is the current implementation and its 4F history. For DEV-1041 work,
+follow the [planned product changes](../PRODUCT.md#planned-portal-redesign)
+and [new visual direction](../DESIGN.md#planned-visual-direction). The current
+catalog layout, pricing placeholder and purchase-led cabinet can change in
+those tickets. Preserve existing links, payment entry and access decisions.
 
 The surface established by ANY-636 4F is a product-centric AnyToolAI Portal:
 public product-first home, catalog/discovery, per-product pages,
@@ -21,7 +27,8 @@ current/historical usage in the cabinet. Steps 16/17
 supply focused local acceptance and build/install preparation. The
 [active plan](../exec-plans/active/ANY-766-implementation-plan.md) records that scope.
 ANY-664's v1 publication/DB-only catalog is historical. Current listing discovers
-enabled Kernel products; details/review read selected live LBX offers.
+enabled products from configured technical sources. Details and review read
+selected live LBX offers.
 PostgreSQL retains immutable links and accepted purchases. The cabinet lists
 owned held purchases independently of catalog availability, including unfinished
 purchases for continuation. Real Kernel conformance/production enablement remain
@@ -49,10 +56,11 @@ confirmation through the separate Region Resolver remains planned.
 | Route | Implemented purpose |
 | --- | --- |
 | `/[locale]` | Product-first home with account entry, collection and current-product discovery |
-| `/[locale]/products` | Enabled Kernel products through the Portal catalog API |
-| `/[locale]/products/[product_id]` | Current LBX offer, authenticated review and preparation, and payment entry for a prepared purchase |
+| `/[locale]/products` | Enabled products from configured sources through the Portal catalog API |
+| `/[locale]/products/[product_id]` | Product details, current LBX offer when available, authenticated review and preparation, and payment entry for a prepared purchase |
 | `/[locale]/pricing` | Localized presentation-only not-ready state and home/products navigation |
 | `/[locale]/account` | Direct sign-in/registration entry and product-centric authenticated cabinet |
+| `/[locale]/backend/authorize` | Sign-in and verified-email authorization for configured backend callbacks |
 | `/[locale]/forgot-password` | Password-reset email request |
 | `/[locale]/reset-password` | Password replacement from emailed reset link |
 | `/[locale]/verify-email` | Authenticated email-verification flow |
@@ -88,7 +96,7 @@ from the Portal API; the Bundle 3 visual authority and cabinet slots remain.
 
 The approved ANY-539 RU Portal mockup was supplied and directly inspected as a
 local input-only product/visual reference for the corrected 4F surface and its
-final human comparison. It defines product hierarchy,
+final human comparison. It defined the 4F product hierarchy,
 composition, density, palette direction, typography, surface treatment and
 dashboard/card feel. It is not repository, commercial, runtime or legal
 authority.
@@ -106,8 +114,8 @@ U+0400–U+045F. Canonical tokens remain in
 shared rules remain the implementation authority, without a parallel theme or
 the mockup's remote CSS import.
 
-- Home leads with customer product value, account entry and discovery of the
-  two current tools. The collection and product cards replace the earlier
+- The 4F home led with customer product value, account entry and discovery of
+  two tools. The collection and product cards replaced the earlier
   readiness/system-fact composition.
 - Catalog cards show product name, type, tagline and description, with a
   neutral detail action. Product type is presentation metadata, not proof of
@@ -216,8 +224,8 @@ names and ownership decisions.
 | Email and authenticated identity | Portal; generated `SessionUserResponse` from `/api/auth/session` and auth responses | Render the returned facts now |
 | Registration, sign-in, logout, verification, recovery | Portal; existing generated auth contracts and shared auth transport/forms | Reuse now; no billing/access inference |
 | Legal pages, links, registration acceptance | Portal identity/legal boundary and canonical RU legal source; existing legal runtime and generated legal assets | Preserve now; legal documents remain drafts |
-| Product discovery and detail content | Portal API discovers enabled Kernel products and reads selected live LBX offers; PostgreSQL retains links/history | Kernel owns `product_id`; locale catalogs own surrounding UI copy |
-| Technical capability manifest and commercial catalog, tariffs, prices, periods, sellability | Kernel owns technical identity/capabilities; External Billing owns commercial truth; Portal stores immutable approved bindings/terms | ANY-664 delivered historical v1 source reads/publication. ANY-709 Step 1 adds direct links, enabled-product discovery and live selected offers; genuine Kernel enablement remains gated; ANY-709 now supplies purchase admission |
+| Product discovery and detail content | Portal API discovers enabled products and reads selected live LBX offers. PostgreSQL retains links and history. | The configured technical source owns `product_id`. Locale catalogs own surrounding UI copy. |
+| Technical capability manifest and commercial catalog, tariffs, prices, periods, sellability | Each backend owns its technical capabilities. External Billing owns commercial truth. Portal stores immutable approved bindings and terms. | ANY-664 delivered historical v1 source reads/publication. ANY-709 Step 1 adds direct links, enabled-product discovery and live selected offers; genuine Kernel enablement remains gated; ANY-709 now supplies purchase admission |
 | Purchase/payment Widget entry | External Billing with Portal orchestration and generated contracts | The product page handles review and consent. The cabinet verifies the selected purchase before opening payment |
 | Subscription/billing state | Step 7 preparation/history plus ANY-715 authoritative normalized observations with finite source trust | Preparation establishes purchase readiness. Reconciliation supplies subscription facts for paid-access derivation |
 | Provider reconciliation/recovery | ANY-715 embedded polling, GET-only recovery/inventory and provider-free deadlines over authoritative External Billing reads | Step 8 implemented; polling-only; webhook receiver removed; verification scope/results are in the [completed ANY-715 plan](../exec-plans/completed/ANY-715-mvp-rebuild-plan.md#stage-6-verification-and-handoff--2026-11-06) |
@@ -227,7 +235,7 @@ names and ownership decisions.
 The Portal owns identity/legal, the billing anti-corruption, observation/projection,
 reconciliation/recovery, local paid-access projection and revisioned Kernel
 invalidation delivery. External Billing
-owns commercial truth and lifecycle. Platform Kernel owns technical product and
+owns commercial truth and lifecycle. Each product backend owns technical product and
 metric identity, durable actual usage, and quota enforcement. Workflow
 execution and artifacts also remain outside this repository.
 
@@ -256,9 +264,9 @@ business facts. Their owning steps must supply authoritative data/actions:
 1. **Step 6 — commercial facts:** ANY-664 implements live source validation,
    restricted immutable mapping publication and DB-only catalog browsing.
    That is the historical Step 6 baseline. ANY-709 replaces file approval and
-   DB-only browsing with direct links/current offers. Kernel owns product IDs;
-   genuine conformance/enablement remain gated. Pricing
-   remains a placeholder; commercial truth stays with External Billing.
+   DB-only browsing with direct links/current offers. Kernel owns its product IDs.
+   Genuine conformance/enablement remain gated. The current Pricing page
+   is a placeholder. External Billing owns commercial truth throughout the redesign.
 2. **Step 7 — purchase/Widget:** populate the existing per-product action areas
    and relevant offer presentation with approved purchase entry and Widget
    orchestration. ANY-709 implements these controls with original-intent
@@ -294,11 +302,17 @@ plan or `0/N` usage.
 
 The former `document-summary` and `prompt-optimizer` slugs and
 `productPresentation` belong to historical 4F, where they were presentation
-identifiers only. Current product routes use Kernel `product_id` through the
-Portal catalog API and approved immutable mapping. Technical identity comes
-from Kernel; commercial offers come from External Billing.
-No authoritative product-execution target exists in the current Portal, so
-navigation stays on the local product/account surfaces.
+identifiers only. Current routes use the `product_id` of the configured
+[technical source](../contracts/product-backend-api/README.md#implemented-step-11-technical-sources-and-history)
+through the Portal catalog API. External Billing supplies commercial offers.
+
+The cabinet's [paid access control](../../apps/web/src/features/billing/PaidProductAccess.tsx)
+offers a launch for a confirmed grant when the
+[Kernel launch helper](../../apps/web/src/shared/config/kernel-web.ts) has a
+valid web host and recognizes the product. It supports `brief_decoder`,
+`proposal_ai`, `client_update_writer` and `acceptance_builder`. Other products
+need their own verified launch destinations. A catalog entry alone supplies
+neither a launch nor permission to execute.
 
 ANY-636 required no new Portal HTTP API. Its authoritative server facts
 were available through existing generated auth contracts and canonical legal
@@ -349,9 +363,8 @@ schema or feature-local JSON cast authority.
 
 ## Final verification and intent/DoD evidence
 
-The first final-review question is: **does the system now look and behave like
-the RU AnyToolAI Portal expected by ANY-539/ANY-504 4F, not merely pass technical
-route/boundary checks?**
+The ANY-636 final review used ANY-539/ANY-504 4F as its visual and behavioral
+reference. For redesigned screens use the [DEV-1041 verification handoff](../DESIGN.md#implementation-and-test-handoff).
 
 The manual verification commands and human acceptance checklist are retained
 in the completed [ANY-636 Step 13](../exec-plans/completed/ANY-636-implementation-plan.md#step-13--correct-the-4f-handoff-re-run-final-review-and-close-any-636)
@@ -382,10 +395,9 @@ representative screenshots and aligned this documentation; that pass ran no
 verification or formatting commands. The plan and all steps were subsequently
 marked `done` at the user's instruction. See the completion record for checks
 performed during archival; it does not assert new browser results or an
-undocumented human screenshot comparison. For future visual regression review,
-compare `/ru`, `/ru/products`, both product pages and
-authenticated `/ru/account` with the input-only mockup; confirm the evolved
-navy/amber/flat/compact language, honest facts and durable integration slots.
+undocumented human screenshot comparison. The 4F checklist called for comparing
+`/ru`, `/ru/products`, both product pages and authenticated `/ru/account`
+against the navy and amber reference.
 
 The subsequent 2026-10-08 final-review fix pass completed fresh local
 verification: `npm run check:fast`, `RUN_E2E=true npm run check` (including 57

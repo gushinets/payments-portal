@@ -35,6 +35,7 @@ from scripts.repo import (
         "## Linear issue\nhttps://linear.app/paveldik/issue/ANY-337/add-validation\n",
         "## Linear issue\n[Ticket](https://linear.app/paveldik/issue/ANY-337)\n",
         "## Linear issue\n<https://linear.app/paveldik/issue/ANY-337>\n",
+        "  ## Linear issue\nhttps://linear.app/paveldik/issue/ANY-337\n",
         "## Summary\nhttps://example.com\n## Linear issue\n"
         "https://linear.app/paveldik/issue/ANY-337\n## Debt\n"
         "https://linear.app/paveldik/issue/ANY-999/other\n",
@@ -56,6 +57,9 @@ def test_pr_metadata_accepts_matching_issue(body: str) -> None:
         "ANY-337 -  summary",
         "ANY-abc - Add validation",
         "ANY-0337 - Add validation",
+        "DEV-0 - Add validation",
+        "DEV-0337 - Add validation",
+        "OTHER-337 - Add validation",
         "ANY-337: Add validation",
         "ANY-337 - summary\n",
     ],
@@ -72,6 +76,8 @@ def test_pr_metadata_rejects_invalid_title(title: str) -> None:
         "## Summary\nhttps://linear.app/paveldik/issue/ANY-337",
         "## Linear issue\n## Linear issue\n",
         "```md\n## Linear issue\nhttps://linear.app/paveldik/issue/ANY-337\n```",
+        "<!--\n## Linear issue\nhttps://linear.app/paveldik/issue/ANY-337\n-->",
+        "## Linear issue\nhttps://linear.app/paveldik/issue/ANY-337\n  ## Linear issue",
     ],
 )
 def test_pr_metadata_requires_one_rendered_section(body: str) -> None:
@@ -90,8 +96,10 @@ def test_pr_metadata_requires_one_rendered_section(body: str) -> None:
         "https://linear.app.evil.test/paveldik/issue/ANY-337",
         "https://linear.app/paveldik/issue/ANY-337oops",
         "[Ticket](https://linear.app/paveldik/issue/ANY-337(extra))",
+        "[One](https://linear.app/paveldik/issue/ANY-337/slug)[Two](https://linear.app/paveldik/issue/DEV-337)",
         "https://linear.app/paveldik/issue/ANY-0",
         "https://linear.app/paveldik/issue/ANY-337\nhttps://linear.app/paveldik/issue/ANY-338",
+        "https://linear.app/paveldik/issue/ANY-337\nhttps://linear.app/paveldik/issue/DEV-337",
         "https://linear.app/paveldik/issue/ANY-337\nhttps://linear.app/paveldik/issue/ANY-337",
         "https://linear.app/paveldik/issue/ANY-337\nhttps://linear.app/other/issue/ANY-338",
         "## Summary\nhttps://linear.app/paveldik/issue/ANY-337",
@@ -101,6 +109,53 @@ def test_pr_metadata_requires_one_rendered_section(body: str) -> None:
 def test_pr_metadata_requires_one_full_linear_url(content: str) -> None:
     with pytest.raises(repo.HarnessError, match="exactly one full Linear issue URL"):
         repo.validate_pr_metadata("ANY-337 - Add validation", "## Linear issue\n" + content)
+
+
+@pytest.mark.parametrize(
+    "content",
+    [
+        "- [Ticket]({url})",
+        "1. <{url}>",
+        "<!--\n## Linear issue\n{url}\n-->\n{url}",
+        "- ```md\n  ## Linear issue\n  {url}\n  ```\n\n{url}",
+        "Example: `start\n{url}\nend`\n{url}",
+        "[{url}]({url})",
+    ],
+)
+def test_pr_metadata_accepts_direct_link(content: str) -> None:
+    body = "## Linear issue\n\n" + content.format(url="https://linear.app/paveldik/issue/DEV-1043")
+    repo.validate_pr_metadata("DEV-1043 - Check", body.replace("\n", "\r\n"))
+
+
+@pytest.mark.parametrize(
+    "content",
+    [
+        "<!-- {url} -->",
+        "    {url}",
+        "`{url}`",
+        "Example: `start\n{url}\nend`",
+        "1. ~~~\n   {url}\n   ~~~",
+        "[Ticket][ref]\n\n[ref]: {url}",
+        "[ref]:\n  <{url}>",
+        "![Image]({url})",
+        "[Ticket]({url})[Docs](https://example.org)",
+        "- {url}\n\n    - [Other](https://linear.app/paveldik/issue/ANY-1043)",
+        "{url}\n\n`Related`\n    [Other](https://linear.app/paveldik/issue/ANY-1043)",
+    ],
+)
+def test_pr_metadata_requires_one_direct_link(content: str) -> None:
+    body = "## Linear issue\n\n" + content.format(url="https://linear.app/paveldik/issue/DEV-1043")
+    with pytest.raises(repo.HarnessError, match="exactly one full Linear issue URL"):
+        repo.validate_pr_metadata("DEV-1043 - Check", body)
+
+
+def test_pr_metadata_checks_destination_instead_of_label() -> None:
+    body = (
+        "## Linear issue\n[https://linear.app/paveldik/issue/DEV-1043/slug]"
+        "(https://linear.app/paveldik/issue/ANY-1043/other)"
+    )
+    with pytest.raises(repo.HarnessError, match="DEV-1043 does not match Linear URL issue ANY-1043"):
+        repo.validate_pr_metadata("DEV-1043 - Check", body)
 
 
 @pytest.mark.parametrize("fence", ["```", "~~~", "````", "~~~~"])
@@ -140,6 +195,18 @@ def test_pr_metadata_does_not_close_fence_with_invalid_marker(closing: str) -> N
             "## Linear issue\nhttps://linear.app/paveldik/issue/ANY-337",
             0,
             "PR metadata is valid.",
+        ),
+        (
+            "DEV-1043 - Update PR validation",
+            "## Linear issue\nhttps://linear.app/paveldik/issue/DEV-1043/update-pr-validation",
+            0,
+            "PR metadata is valid.",
+        ),
+        (
+            "DEV-337 - Mismatch",
+            "## Linear issue\nhttps://linear.app/paveldik/issue/ANY-337",
+            1,
+            "DEV-337 does not match Linear URL issue ANY-337",
         ),
         ("ANY-0 - Invalid", "", 1, "Invalid PR title"),
         ("ANY-337 - Missing section", "", 1, "exactly one rendered"),

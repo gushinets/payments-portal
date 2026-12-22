@@ -59,6 +59,9 @@ API_TEST_PATH = "apps/api/tests"
 LEGAL_DOCS_ROOT = ROOT / "docs" / "legal" / "ru"
 LOCAL_INSTANCE_TENANT_ID = "anytoolai"
 LOCAL_INSTANCE_REGION = "ru"
+LINEAR_ISSUE_KEY = r"(?:DEV|ANY)-[1-9][0-9]*"
+PR_LINE_PREFIX = re.compile(r"^ {0,3}(?:(?:[-+*]|[0-9]{1,9}[.)]) {1,4})?")
+PR_FENCE = re.compile(r"(?:> ?)?(`{3,}+|~{3,}+)(.*)")
 
 REMOVED_LEGACY_PERSISTED_ENUM_NAMES = frozenset(
     {
@@ -3745,38 +3748,72 @@ def cmd_harness_smoke(_: argparse.Namespace) -> None:
     print("Harness smoke check passed.")
 
 
-def without_fenced_code_blocks(markdown: str) -> str:
-    rendered_lines: list[str] = []
+def _without_pr_comments(line: str, in_comment: bool) -> tuple[str, bool]:
+    parts = []
+    while line:
+        text, marker, line = line.partition("-->" if in_comment else "<!--")
+        if not in_comment:
+            parts.append(text)
+        if marker:
+            in_comment = not in_comment
+    return " ".join(parts), in_comment
+
+
+def _visible_pr_markdown(markdown: str) -> str:
+    """Keep headings and link lines outside comments and fenced examples."""
+    lines = []
     fence = ""
-    for line in markdown.splitlines():
-        marker = re.fullmatch(r" {0,3}(`{3,}|~{3,})(.*)", line)
+    in_comment = False
+    for raw in markdown.splitlines(keepends=True):
+        line = raw.rstrip("\r\n")
+        if not fence:
+            line, in_comment = _without_pr_comments(line, in_comment)
+        marker = PR_FENCE.fullmatch(PR_LINE_PREFIX.sub("", line))
         if fence:
-            if (
-                marker
-                and marker[1][0] == fence[0]
-                and len(marker[1]) >= len(fence)
-                and not marker[2].strip()
-            ):
+            if marker and marker[1].startswith(fence) and not marker[2].strip():
                 fence = ""
-            rendered_lines.append("")
+            line = ""
         elif marker and (marker[1][0] != "`" or "`" not in marker[2]):
             fence = marker[1]
-            rendered_lines.append("")
-        else:
-            rendered_lines.append(line)
-    return "\n".join(rendered_lines)
+            line = ""
+        lines.append(line + ("\n" if raw.endswith("\n") else ""))
+    return "".join(lines)
+
+
+def _pr_issue_url(section: str) -> str:
+    """Read one standalone URL, autolink or inline link from the template."""
+    # Mask paired backticks, including code that wraps within a paragraph.
+    section = "\n\n".join(
+        re.sub(r"(?<!`)(`++)[^`]++\1(?!`)", " ", part) for part in section.split("\n\n")
+    )
+    if re.search(r"(?m)^[ \t]*\[[^\]\n]+\]:", section):
+        return ""  # Reference definitions are not direct links.
+    lines = [
+        line for line in section.splitlines() if re.search(r"https?://linear\.app\b", line, re.I)
+    ]
+    if len(lines) != 1:
+        return ""
+    value = PR_LINE_PREFIX.sub("", lines[0].rstrip())
+    link = re.fullmatch(r"\[[^\[\]]+\]\(([^()\s]+)\)", value)
+    if link:
+        return link[1]
+    if value.startswith("<") and value.endswith(">"):
+        return value[1:-1]
+    return value
 
 
 def validate_pr_metadata(title: str, body: str) -> None:
-    title_match = re.fullmatch(r"(ANY-[1-9][0-9]*) - \S.*", title)
+    title_match = re.fullmatch(rf"({LINEAR_ISSUE_KEY}) - \S.*", title)
     if title_match is None:
         raise HarnessError(
-            'Invalid PR title. Required format: "ANY-<number> - <summary>"'
+            'Invalid PR title. Required format: "DEV-<number> - <summary>" '
+            'or "ANY-<number> - <summary>".'
         )
 
+    visible = _visible_pr_markdown(body)
     sections = re.findall(
-        r"^## Linear issue[ \t]*(?:\n|$)(.*?)(?=^#{1,2}(?:[ \t]|$)|\Z)",
-        without_fenced_code_blocks(body),
+        r"^ {0,3}## Linear issue[ \t]*(?:\n|\Z)(.*?)(?=(?:^ {0,3}#{1,2}(?:[ \t]|$))|\Z)",
+        visible,
         re.MULTILINE | re.DOTALL,
     )
     if len(sections) != 1:
@@ -3784,23 +3821,16 @@ def validate_pr_metadata(title: str, body: str) -> None:
             "The PR body must contain exactly one rendered '## Linear issue' section."
         )
 
-    urls = re.findall(r"https?://[^\s<>]+", sections[0])
-    linear_urls = [
-        url.rstrip(")") for url in urls
-        if re.match(r"https?://linear\.app(?:/|:|$)", url, re.IGNORECASE)
-    ]
-    issue = (
-        re.fullmatch(
-            r"https://linear\.app/paveldik/issue/(ANY-[1-9][0-9]*)(?:/[A-Za-z0-9_-]+)?/?",
-            linear_urls[0],
-        )
-        if len(linear_urls) == 1 else None
+    issue = re.fullmatch(
+        rf"https://linear\.app/paveldik/issue/({LINEAR_ISSUE_KEY})(?:/[A-Za-z0-9_-]+)?/?",
+        _pr_issue_url(sections[0]),
     )
     if issue is None:
         raise HarnessError(
             "The PR body must contain exactly one full Linear issue URL in "
-            "the '## Linear issue' section: https://linear.app/paveldik/issue/ANY-<number> "
-            "(optional /slug)."
+            "the '## Linear issue' section: https://linear.app/paveldik/issue/<key> "
+            "with DEV-<number> or ANY-<number> and an optional /slug. "
+            "Put the direct link on its own line."
         )
     if title_match[1] != issue[1]:
         raise HarnessError(

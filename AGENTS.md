@@ -29,7 +29,8 @@ document that applies to the current task.
      The baseline bodies are preserved; ADR 0005 links the later ANY-709
      decisions. Subscription trust and AccessSnapshot
      remain unchanged; see [the runbook](docs/engineering/ANY-709-billing-runbook.md).
-- [docs/PRODUCT.md](docs/PRODUCT.md) — current product scope.
+- [docs/PRODUCT.md](docs/PRODUCT.md) — current scope and the
+  [planned DEV-1041 redesign](docs/PRODUCT.md#planned-portal-redesign).
 - [docs/architecture/contours.md](docs/architecture/contours.md) — contour
   isolation and country membership.
 - [docs/architecture/region-resolver-contract.md](docs/architecture/region-resolver-contract.md)
@@ -45,7 +46,8 @@ document that applies to the current task.
   migration references only. They do not define new target behavior.
 - [docs/product/ru-mvp.md](docs/product/ru-mvp.md) — implemented `ru` journey
   and pages.
-- [docs/DESIGN.md](docs/DESIGN.md) — Bundle 3 UI rules.
+- [docs/DESIGN.md](docs/DESIGN.md) — Bundle 3 rules and
+  [redesign mockups and UI Kit](docs/DESIGN.md#planned-visual-direction).
 - [docs/SECURITY.md](docs/SECURITY.md) and
   [docs/RELIABILITY.md](docs/RELIABILITY.md) — operational constraints.
 - [docs/engineering/AGENT_WORKFLOW.md](docs/engineering/AGENT_WORKFLOW.md) —
@@ -98,7 +100,9 @@ cross-repository change workflow under the sources of truth above.
   or trial authority.
 - Legacy documents cannot override ADR 0005, the accepted design baselines,
   the live-source amendment or the precise ticket decisions linked by ADR 0005.
-  Do not add periodic source-catalog mirrors or catalog-age admission; ANY-709 browsing discovers enabled Kernel products and reads selected current LBX offers; immutable history stays in PostgreSQL.
+  Do not add periodic source-catalog mirrors or catalog-age admission.
+  Discover enabled products through [configured sources](docs/contracts/product-backend-api/README.md#implemented-step-11-technical-sources-and-history)
+  and read selected current LBX offers. Immutable history stays in PostgreSQL.
 - Provider-independent clean pre-production cleanup may precede Phase 0.
   Provider-dependent LBX production semantics, paid-access derivation, Widget
   behavior, and launch remain gated on Phase 0 PASS under `ANY-504`.
@@ -108,7 +112,8 @@ cross-repository change workflow under the sources of truth above.
 - Never collect card data or log secrets, authorization headers, raw tokens, or
   unredacted payment fields.
 - Legal pages are drafts; do not present them as legally approved.
-- Preserve Bundle 3 for frontend changes.
+- Preserve Bundle 3 as the design system. For DEV-1041 work follow the planned
+  product and design sections above. ANY-539 describes the existing UI.
 - Add tests when behavior changes and use PostgreSQL tests for migration logic.
 - Apply the [internal-contract rules](docs/engineering/CODING_CONVENTIONS.md#internal-contracts)
   to new/materially changed contracts and affected producers/consumers: concrete
@@ -137,11 +142,13 @@ four-process defaults, serial diagnosis and browser scope.
 
 ## Pull requests
 
-Every PR title must match `ANY-<number> - <summary>`, for example:
+Use `DEV-<number> - <summary>` or `ANY-<number> - <summary>` for every PR.
 
 ```text
-ANY-71 - Implement Payment Portal data model
+DEV-1043 - Align Portal documentation and PR validation
 ```
 
-Agents must use an existing Linear ticket, include its URL in the PR body, and
-prepare evidence for human merge approval.
+Use an existing ticket. In the [PR template](.github/pull_request_template.md),
+include exactly one full Linear URL in a single visible `## Linear issue`
+section. Match the title's prefix and number. Prepare evidence for human merge
+approval.

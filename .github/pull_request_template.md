@@ -1,14 +1,15 @@
 <!--
-Required PR title format: ANY-<number> - <summary>
-Example: ANY-115 - Clarify PR title validation
-Pattern: ^ANY-[1-9][0-9]* - \S.*$
+Required PR title format: DEV-<number> - <summary> or ANY-<number> - <summary>
+Example: DEV-1043 - Align Portal documentation and PR validation
+Pattern: ^(?:DEV|ANY)-[1-9][0-9]* - \S.*$
 -->
 
 ## Linear issue
 
-<!-- Exactly one full Linear issue URL is required and must match the PR title issue. Do not invent a ticket number. -->
+<!-- Replace the placeholder with one real Linear URL on its own line.
+Use URL, <URL> or [label](URL). Match the title's prefix and number. -->
 
-https://linear.app/paveldik/issue/ANY-000/replace-with-real-issue
+https://linear.app/paveldik/issue/DEV-000/replace-with-real-issue
 
 ## Outcome and acceptance criteria
 
