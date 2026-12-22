@@ -34,12 +34,6 @@
   font-weight: 700;
 }
 
-.product-hero .product-detail-title {
-  font-size: 32px;
-  line-height: 1.08;
-  overflow-wrap: anywhere;
-}
-
 .product-value {
   margin: 14px 0 0;
   color: var(--txt);

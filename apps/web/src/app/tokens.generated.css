@@ -5,11 +5,14 @@
   --bg3: #0a1a3a;
   --surface-nav: #0f0c29;
   --surface-control: rgba(8, 6, 28, 0.45);
+  --surface-preview: rgba(10, 8, 32, 0.78);
   --surface-raised: #1c1846;
   --surf1: rgba(255, 255, 255, 0.07);
   --surf2: rgba(255, 255, 255, 0.11);
   --surf3: rgba(255, 255, 255, 0.16);
   --border: rgba(255, 255, 255, 0.10);
+  --border-decorative: rgba(255, 255, 255, 0.18);
+  --border-control: rgba(255, 255, 255, 0.48);
   --border2: #a5aed6;
   --txt: #f0eff8;
   --txt2: #c8c8df;
@@ -26,9 +29,10 @@
   --green-bg: rgba(52, 211, 153, 0.15);
   --green-bdr: rgba(52, 211, 153, 0.25);
   --red: #f87171;
-  --red-text: #ffbaba;
-  --red-bg: rgba(248, 113, 113, 0.15);
-  --red-hover: rgba(248, 113, 113, 0.24);
+  --red-text: color-mix(in srgb, var(--red) 84%, white);
+  --red-bg: color-mix(in srgb, var(--red) 15%, var(--surface-raised));
+  --red-hover: color-mix(in srgb, var(--red) 24%, var(--surface-raised));
+  --red-control-border: color-mix(in srgb, var(--red) 90%, transparent);
   --red-bdr: rgba(248, 113, 113, 0.35);
   --amber: #fbbf24;
   --amber-bg: rgba(251, 191, 36, 0.14);
@@ -89,14 +93,16 @@
   --space-12: 48px;
   --space-16: 64px;
   --shadow-card: inset 0 1px 0 rgba(255, 255, 255, 0.04), 0 12px 32px rgba(5, 3, 20, 0.35);
+  --shadow-preview: 0 -8px 32px rgba(5, 3, 20, 0.35);
   --shadow-raised: 0 24px 64px rgba(5, 3, 20, 0.55);
   --shadow-hover: 0 6px 18px rgba(5, 3, 20, 0.45);
-  --shadow-tab: inset 0 1px 0 var(--border2), 0 2px 8px rgba(5, 3, 20, 0.35);
+  --shadow-tab: inset 0 1px 0 rgba(255, 255, 255, 0.06), 0 2px 8px rgba(5, 3, 20, 0.35);
   --shadow-focus: 0 0 0 2px var(--bg), 0 0 0 4px var(--focus);
   --duration-fast: 120ms;
   --duration-base: 200ms;
   --duration-slow: 320ms;
   --duration-spin: 700ms;
+  --duration-highlight: 1.8s;
   --ease-standard: cubic-bezier(0.2, 0, 0, 1);
   --ease-exit: cubic-bezier(0.4, 0, 1, 1);
 }
