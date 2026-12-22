@@ -21,10 +21,16 @@ mockup stylesheets out of Portal.
   page. Check contrast on the resulting background, including nested panels.
 - Use opaque `surfaceRaised` and raised elevation for dialogs, the locale
   menu and cookie banner. Keep sticky navigation opaque.
-- Reserve `border` for grouping. Use `borderStrong` for essential boundaries,
-  `focus` for keyboard outlines, `accentSecondaryText` for small accented
-  labels and `errorText` on error fills. Use the six product accents for
-  product identity. Pair status colors with explicit labels or icons.
+- Reserve `border` for decorative grouping. Use translucent `borderControl`
+  for shared fields, search and secondary buttons. Use opaque `borderStrong`
+  for selected tabs, existing form inputs and other boundaries that need
+  stronger contrast. Keep `focus` for keyboard outlines.
+- Use `error` for invalid field borders and icons, and for text on
+  `errorBackground` in error notices and resting danger buttons. Use
+  `errorText` for field error messages and for shared danger buttons on
+  `errorHover`. Danger buttons use `errorControlBorder`.
+- Use `accentSecondaryText` for small accented labels and the six product
+  accents for product identity. Pair status colors with explicit labels or icons.
 - Use the four-pixel spacing scale, shared radii, elevation and motion tokens.
   Keep hover changes restrained and respect reduced motion.
 
@@ -36,7 +42,7 @@ mockup stylesheets out of Portal.
   covers Cyrillic. Use DM Mono at 400 or 500 for technical values.
 - Use the generated type scale from label to display. Retain readable
   fallbacks, all seven locales and basic Cyrillic U+0400 through U+045F.
-  Follow the [font delivery rules](../../DESIGN.md#current-baseline).
+  Follow the [font delivery rules](../../DESIGN.md#font-delivery).
 
 ## Components
 

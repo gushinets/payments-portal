@@ -6,7 +6,7 @@ Portal exposes a single updated Bundle 3 theme and reusable, accessible componen
 
 Reviewers can inspect the components at 1280×600 and 390×844, use the keyboard to operate mounted controls and verify actual Latin and Cyrillic rendering. Two adjacent cards with different text lengths keep their actions aligned. Each card has one product-details link, an example and no empty commercial placeholder. The interface stays readable when Fontshare is unavailable.
 
-**Readiness on 21 December 2026.** Ready for implementation on the agreed Portal base. The remaining Cabinet Grotesk distribution question has an approved temporary solution. Live CDN behavior in Portal still needs verification.
+**Readiness on 21 December 2026.** The agreed Portal base and temporary Cabinet Grotesk exception allowed implementation to start. Live CDN verification was still pending at that point.
 
 ## Current State, Scope and Dependencies
 
@@ -154,19 +154,7 @@ These prompts alone do not authorize installs, external requests beyond the user
 
 ## Final Verification & Review
 
-### Step 4 evidence, 22 December 2026
-
-- The [component review](../../../apps/web/e2e/shared-ui.spec.ts) renders the [static fixture](../../../apps/web/e2e/shared-ui-fixture.tsx) inside a localized test document. No showcase route ships. Password visibility and category scrolling are visual projections of the states verified by the mounted component tests. Keep the existing route checks separate.
-- At 1280×600 and 390×844, RU and EN passed the layout, focus, target size, reduced motion and axe checks. Adjacent actions aligned, and the highlighted card cleared the sticky header by at least 16px. Axe left the primary gradients for review. The darkest stop measured 4.70:1 against black text. The screenshots and JSON results are in the local review package under `.harness/dev1068/step4/`.
-- The [font checks](../../../apps/web/e2e/portal-font.spec.ts) passed eight combinations of locale, viewport and font outcome. The offline success uses a Noto Sans double. The failure path confirms the failed Cabinet request and local fallback via Chromium glyph counts. The separate step 1 browser run verified the live CDN response, CORS, hash, Cabinet Black and Cyrillic Noto Sans. It was not repeated.
-- The accessibility follow-up reproduced a missing selected-tab border and an exposed example caption. The selected tab now has a 1px border and retains its 44px height. Across the four form captures, the border's minimum sampled contrast was 4.54:1 against the fill and 7.65:1 against the surrounding track. The visible decorative example and its caption are absent from the card's accessibility snapshot. The heading and localized link remain accessible.
-- Reran the 10 mounted form and discovery tests and all four shared UI browser cases after the fixes. Reused the prior results for unchanged surfaces, including the four React runtime checks, mobile navigation and pricing. The full repository and browser suites were not repeated for these scoped changes.
-
-### Evidence available before implementation
-
-- The design ZIP, OFL archive and original Cabinet reference match the hashes above. Offline Chromium rendered the 11 reference WOFF2 files and all 96 basic Cyrillic characters using Noto Sans. Blocking Fontshare in the mockup switched Latin display text to Noto Sans without overflow.
-- The RU and EN reference screens were reviewed at both target sizes. Home C has six cards. The two workshop references have four and two cards. Keyboard task selection focused the matching card and the first card fit on mobile. These observations describe the mockups.
-- On the DEV-1043 baseline, the i18n contract and 43 component tests across AuthForm and CatalogPreview passed. The isolated font-loader probe confirmed the need for subset declarations. The production build, final Portal rendering and live CDN integration remain to be tested after implementation.
+See the [DEV-1068 verification report](../../engineering/evidence/DEV-1068/review.md) for baseline observations, measured results, reused evidence and limitations.
 
 ### Verification sequence
 

@@ -1,7 +1,7 @@
 # Product Scope
 
 Status: authoritative
-Last updated: 2026-12-21
+Last updated: 2026-12-22
 
 AnyToolAI Portal combines public product discovery, direct account entry, and
 identity/legal-consent flows for AnyToolAI products, deployed as one contour
@@ -187,11 +187,11 @@ only their source-read/admission strategy.
   or usage reads, even if the purchase list is empty or temporarily unavailable.
   Development quantities are explicitly SIMULATED and excluded from production usage reads.
   Configured-source usage shows actual counters/read time independently of access.
-- The ANY-539 visual direction encoded by Bundle 3
-  and applied across the active Portal: navy/amber, flat dark panels, thin
-  borders, compact radii/spacing and Manrope (the ANY-636 basic Cyrillic coverage
-  correction). Demo business, metrics,
-  availability and legal/privacy claims remain excluded from authority.
+- Existing screens use the [DEV-1068 Bundle 3 theme and typography](DESIGN.md#current-baseline).
+  Shared form controls, compact product cards, task navigation, search and
+  category filters are available for the [planned screen migrations](#planned-portal-redesign).
+  The current catalog and sign-in pages retain their existing layouts and behavior.
+  Demo business, metrics, availability and legal/privacy claims remain excluded from authority.
 - Password-based registration, sessions, logout, and the existing
   `/[locale]/forgot-password`, `/[locale]/reset-password`, and
   `/[locale]/verify-email` flows. Region Resolver confirmation is not implemented.

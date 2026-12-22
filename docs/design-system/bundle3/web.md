@@ -50,9 +50,9 @@ page composition and commercial behavior until their assigned stages.
   mockup's tertiary color maps to `textDisabled` for disabled/decorative uses;
   it is not permission for low-contrast ordinary text.
 - Keep WCAG AA text/control contrast and pair state colors with text/icons.
-  Essential control boundaries can use `borderStrong`; subtle card borders are
-  decorative grouping, not the sole state or interaction cue.
+  Follow the [control and error token rules](SKILL.md#visual-identity-and-surfaces)
+  and check each state against its rendered background.
 - Use the [shared font loaders](../../../apps/web/src/app/fonts/index.ts)
-  and [font delivery rules](../../DESIGN.md#current-baseline). Verify
+  and [font delivery rules](../../DESIGN.md#font-delivery). Verify
   Latin and Cyrillic rendering in the browser. Keep remote CSS imports
   out of the application.
