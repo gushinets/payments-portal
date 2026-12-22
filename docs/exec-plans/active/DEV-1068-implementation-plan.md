@@ -25,6 +25,8 @@ Checked on 21 December 2026 against the [19 December design update in DEV-1039](
 
 **Step 3 check, 21 December 2026.** The local [19 December design archive](https://linear.app/paveldik/issue/DEV-1039/fidbek-po-dizajnu-klientskogo-portala#comment-6fc24e20-9aec-424e-bfc8-10e38aa6a692) matches the recorded SHA-256. Reviewed home C and both workshops at both target widths. Retain one details action per compact card and caller-owned discovery state. Rechecked DEV-1039, DEV-1041, DEV-1042 and DEV-1068, including comments and attachments. The proposal for public product pages and demos is still open and does not change this step.
 
+**Step 4 check, 22 December 2026.** Rechecked DEV-1039, DEV-1041, DEV-1042 and DEV-1068 for decisions, attachments and comments. The [19 December archive](https://linear.app/paveldik/issue/DEV-1039/fidbek-po-dizajnu-klientskogo-portala#comment-6fc24e20-9aec-424e-bfc8-10e38aa6a692) still matches the SHA-256 above. No change to the visual checks or the approved temporary Fontshare exception.
+
 At implementation start, repeat the check required by [docs/DESIGN.md](../../DESIGN.md#check-for-updates-before-each-step). Record the date, link, version and impact in the plan or ticket. Mark inaccessible evidence as unverified. Compare content if the ZIP differs. Resolve any material conflict before changing the affected part and continue independent work.
 
 Read the change notes (`anytoolai-2026-12-19/changes-2026-12-19.md`), then open pages.html (`anytoolai-2026-12-19/anytoolai-html/pages.html`). Use these paths under `anytoolai-2026-12-19/anytoolai-html/`.
@@ -151,6 +153,14 @@ These prompts alone do not authorize installs, external requests beyond the user
 `DEV-1068 - Verify responsive shared UI, accessibility and external font fallback`
 
 ## Final Verification & Review
+
+### Step 4 evidence, 22 December 2026
+
+- The [component review](../../../apps/web/e2e/shared-ui.spec.ts) renders the [static fixture](../../../apps/web/e2e/shared-ui-fixture.tsx) inside a localized test document. No showcase route ships. Password visibility and category scrolling are visual projections of the states verified by the mounted component tests. Keep the existing route checks separate.
+- At 1280×600 and 390×844, RU and EN passed the layout, focus, target size, reduced motion and axe checks. Adjacent actions aligned, and the highlighted card cleared the sticky header by at least 16px. Axe left the primary gradients for review. The darkest stop measured 4.70:1 against black text. The screenshots and JSON results are in the local review package under `.harness/dev1068/step4/`.
+- The [font checks](../../../apps/web/e2e/portal-font.spec.ts) passed eight combinations of locale, viewport and font outcome. The offline success uses a Noto Sans double. The failure path confirms the failed Cabinet request and local fallback via Chromium glyph counts. The separate step 1 browser run verified the live CDN response, CORS, hash, Cabinet Black and Cyrillic Noto Sans. It was not repeated.
+- The accessibility follow-up reproduced a missing selected-tab border and an exposed example caption. The selected tab now has a 1px border and retains its 44px height. Across the four form captures, the border's minimum sampled contrast was 4.54:1 against the fill and 7.65:1 against the surrounding track. The visible decorative example and its caption are absent from the card's accessibility snapshot. The heading and localized link remain accessible.
+- Reran the 10 mounted form and discovery tests and all four shared UI browser cases after the fixes. Reused the prior results for unchanged surfaces, including the four React runtime checks, mobile navigation and pricing. The full repository and browser suites were not repeated for these scoped changes.
 
 ### Evidence available before implementation
 

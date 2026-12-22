@@ -1,5 +1,6 @@
 import AxeBuilder from "@axe-core/playwright";
 import { expect, test } from "./portal-test";
+import { capturePortalScreenshot } from "./visual-review";
 
 import ruMessages from "../src/messages/ru.json";
 import { simulatedProduct } from "../tests/fixtures/catalog";
@@ -163,29 +164,8 @@ for (const route of routes) {
       Math.max(document.documentElement.scrollWidth, document.body.scrollWidth) -
       document.documentElement.clientWidth
     )).toBeLessThanOrEqual(0);
-    await page.evaluate(async () => {
-      await document.fonts.ready;
-      window.scrollTo(0, 0);
-    });
     const screenshotName = `${testInfo.project.name}${safeRouteName}`;
-    const screenshotPath = testInfo.outputPath(`${screenshotName}.png`);
-    await page.screenshot({
-      path: screenshotPath,
-      animations: "disabled",
-      caret: "hide",
-      scale: "css",
-      fullPage: true
-    });
-    await testInfo.attach(screenshotName, { path: screenshotPath, contentType: "image/png" });
-    await testInfo.attach("visual-review-context", {
-      body: JSON.stringify({
-        route,
-        viewport: page.viewportSize(),
-        reference: "ANY-539 portal-ru-anytools.html (input-only local reference, not committed)",
-        review: "Compare composition and navy background, flat dark surfaces, thin borders, amber accent, compact radii/spacing, typography and dashboard/cards. Purple/indigo glass and bento must not dominate. Human review only; no pixel baseline."
-      }, null, 2),
-      contentType: "application/json"
-    });
+    await capturePortalScreenshot(page, testInfo, screenshotName);
 
     expect(consoleErrors).toEqual([]);
     expect(pageErrors).toEqual([]);

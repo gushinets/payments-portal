@@ -54,7 +54,7 @@ export function ProductCard({
         </div>
       </div>
       <p>{description}</p>
-      <div className="product-example">
+      <div className="product-example" aria-hidden="true">
         <span>{previewLabel}</span>
         <div className="product-card-preview" inert>
           <div>{preview}</div>

@@ -257,8 +257,8 @@
 
 .segmented-list [role="tab"] {
   min-height: 44px;
-  padding: 10px 14px;
-  border: 0;
+  padding: 9px 13px;
+  border: 1px solid transparent;
   border-radius: var(--radius-input);
   background: transparent;
   color: var(--txt2);
@@ -277,6 +277,7 @@
 
 .segmented-list [aria-selected="true"] {
   background: var(--surf3);
+  border-color: var(--border2);
   box-shadow: var(--shadow-tab);
   color: var(--txt);
 }
