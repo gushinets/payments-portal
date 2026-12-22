@@ -165,6 +165,8 @@ the existing local read. This step can ship with provider polling alone.
   Select a two-second background cadence only for paid access during this wait.
   Coalesce immediate visible/focus/close reads with an in-flight request and
   preserve the current session fences, finite expiry, and ready-state behavior.
+  During a regular refresh, keep a still-current package visible through
+  popup return until the response replaces it or the access deadline expires.
   Suspend new fast reads while hidden and read immediately on return. Leave
   usage, Widget bootstrap, purchase status, and ordinary 30-second paid reads
   on their existing paths. Use the exact DEV-951 wording in `ru.json` and keep
@@ -354,8 +356,14 @@ the Step 4 B14 result and its own operator approval.
   proof still required. A negative or incomplete source read begun before the
   newest distinct relevant trigger can leave one pending follow-up on the same
   key after the current lease releases. An authoritative read begun after the
-  newest trigger, even if still waiting, has covered the check. It relies on
-  normal scheduled recovery until further distinct evidence arrives. Consume
+  newest trigger, even if still waiting, covers that queued check. Coverage
+  is evaluated against signals attached to the queue when the read commits.
+  A delivery delayed before taking the user lock can cause an extra read
+  if the worker has already committed. Do not scan observation history on
+  webhook ingress. At [worker pickup](../../../apps/api/app/domains/billing/activation_pickup.py),
+  reuse a matching live inventory attempt and recheck coverage before taking
+  the subscription lease. Keep the cabinet's bounded checking status for
+  a pending immediate follow-up on the same Widget window. Consume
   redundant hints using the saved ordinary schedule. If ordinary work became
   due, retain it and keep its cadence. Preserve ANY-897 Widget slots and normal
   workload scheduling. Keep REST and access writes in existing worker paths.

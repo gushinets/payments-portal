@@ -19,6 +19,15 @@ function renderCabinet(userId = purchaseUser.user_id, emailVerified = true) {
   return renderWithIntl(<AccountBilling userId={userId} emailVerified={emailVerified} />, { locale: "ru", messages: ru });
 }
 const refresh = () => fireEvent.click(screen.getByRole("button", { name: a.refresh }));
+function expectPackageStatus(message: string) {
+  const card = within(screen.getByRole("article"));
+  expect(card.getByText(message)).toBeVisible();
+  const announcements = screen.getAllByRole("status").filter((node) => node.textContent?.includes(message));
+  expect(announcements).toHaveLength(1);
+  expect(screen.getByRole("region", { name: ru.Billing.title })).toContainElement(announcements[0]);
+  expect(announcements[0]).toBeVisible();
+}
+
 function eligibleWidget() {
   const originalFetch = fetcher.getMockImplementation()!;
   fetcher.mockImplementation((input, init) => new URL(String(input)).pathname === "/api/billing/widget-bootstrap"
@@ -93,7 +102,7 @@ it("starts a local two-second read after eligible Widget READY and completes onl
   await act(async () => {});
   expect(screen.queryByText(pending)).not.toBeInTheDocument();
   act(() => ready());
-  expect(screen.getAllByText(pending)).toHaveLength(1);
+  expectPackageStatus(pending);
   const reads = paid.mock.calls.length;
   await act(async () => vi.advanceTimersByTimeAsync(1_999));
   expect(paid).toHaveBeenCalledTimes(reads);
@@ -112,6 +121,7 @@ it("starts a local two-second read after eligible Widget READY and completes onl
   paid.mockImplementation(async () => Response.json(committed(purchase.purchase_intent_id)));
   await act(async () => vi.advanceTimersByTimeAsync(2_000));
   expect(summary.getByText("Приобретённый лимит: 100 generation")).toBeVisible();
+  expectPackageStatus(a.confirmed);
   expect(screen.queryByText(pending)).not.toBeInTheDocument();
   await act(async () => vi.advanceTimersByTimeAsync(2_000));
   expect(paid).toHaveBeenCalledTimes(reads + 3);
@@ -139,18 +149,18 @@ it("keeps the saved wait through close, a busy read and one late hidden return",
   const reads = paid.mock.calls.length;
   fireEvent.click(screen.getByRole("button", { name: ru.Billing.close }));
   fireEvent.focus(window);
-  expect(screen.getByText(a.checkingPackage)).toBeVisible();
+  expectPackageStatus(a.checkingPackage);
   expect(paid).toHaveBeenCalledTimes(reads);
   await act(async () => finish(Response.json({ detail: { code: "paid_access_busy" } }, { status: 503 })));
   expect(paid).toHaveBeenCalledTimes(reads + 1);
-  expect(screen.getByText(a.checkingPackage)).toBeVisible();
+  expectPackageStatus(a.checkingPackage);
 
   changeVisibility("hidden");
   await advance(300_000);
   expect(paid).toHaveBeenCalledTimes(reads + 1);
-  expect(screen.getByText(a.unconfirmed)).toBeVisible();
+  expectPackageStatus(a.unconfirmed);
   changeVisibility("visible");
-  expect(screen.getByText(a.checkingPackage)).toBeVisible();
+  expectPackageStatus(a.checkingPackage);
   await advance(1);
   expect(paid).toHaveBeenCalledTimes(reads + 2);
   await advance(29_998);
@@ -159,7 +169,7 @@ it("keeps the saved wait through close, a busy read and one late hidden return",
   changeVisibility("visible");
   fireEvent.focus(window);
   await advance(1);
-  expect(screen.getByText(a.unconfirmed)).toBeVisible();
+  expectPackageStatus(a.unconfirmed);
   const ordinaryReads = paid.mock.calls.length;
   await advance(2_000);
   expect(paid).toHaveBeenCalledTimes(ordinaryReads);
@@ -167,7 +177,7 @@ it("keeps the saved wait through close, a busy read and one late hidden return",
   expect(paid).toHaveBeenCalledTimes(ordinaryReads + 1);
   fireEvent.click(screen.getByRole("button", { name: ru.Billing.pay }));
   await advance(1);
-  expect(screen.getByText(a.checkingPackage)).toBeVisible();
+  expectPackageStatus(a.checkingPackage);
   fireEvent.change(screen.getByRole("combobox"), { target: { value: "" } });
   expect(screen.queryByText(a.checkingPackage)).not.toBeInTheDocument();
   const clearedReads = paid.mock.calls.length;
@@ -202,6 +212,41 @@ it("shows the exact package on return when an in-flight read finished while hidd
   expect(summary.getByText("Приобретённый лимит: 100 generation")).toBeVisible();
 });
 
+it("keeps the confirmed package at popup return during the ordinary refresh", async () => {
+  vi.useFakeTimers();
+  eligibleWidget();
+  mount.mockImplementation((_node, _response, _title, _current, _failure, ready: () => void) => { ready(); return () => {}; });
+  paid.mockImplementation(async () => Response.json(emptyPaidState()));
+  const advance = (ms: number) => act(async () => vi.advanceTimersByTimeAsync(ms));
+  renderCabinet();
+  await advance(1);
+  fireEvent.click(screen.getByRole("button", { name: ru.Billing.pay }));
+  await advance(1);
+
+  const focus = vi.spyOn(document, "hasFocus").mockReturnValue(false);
+  fireEvent.blur(window);
+  const committed = paidState();
+  committed.products[0].purchase_progress = { status: "confirmed_package", purchase_intent_id: purchase.purchase_intent_id };
+  paid.mockResolvedValueOnce(Response.json(committed));
+  await advance(2_000);
+  const summary = within(screen.getByRole("region", { name: ru.Billing.title }));
+  const quantity = "Приобретённый лимит: 100 generation";
+  expect(summary.getByText(quantity)).toBeVisible();
+
+  const reads = paid.mock.calls.length;
+  paid.mockImplementation(() => new Promise<Response>((resolve) => {
+    setTimeout(() => resolve(Response.json(committed)), 300);
+  }));
+  await advance(paidAccessRefreshMs - 2_002);
+  expect(paid).toHaveBeenCalledTimes(reads + 1);
+  await advance(100);
+  focus.mockReturnValue(true);
+  fireEvent.focus(window);
+  expect(summary.getByText(quantity)).toBeVisible();
+  await advance(600);
+  expect(summary.getByText(quantity)).toBeVisible();
+});
+
 it.each(["session refused", "different current purchase"])("ends the fast wait when %s is observed", async (reason) => {
   vi.useFakeTimers();
   eligibleWidget();
@@ -212,7 +257,7 @@ it.each(["session refused", "different current purchase"])("ends the fast wait w
   await advance(1);
   fireEvent.click(screen.getByRole("button", { name: ru.Billing.pay }));
   await advance(1);
-  expect(screen.getByText(a.checkingPackage)).toBeVisible();
+  expectPackageStatus(a.checkingPackage);
   const next = emptyPaidState();
   next.products = [{
     product_id: purchase.product_id, status: "no_paid_access", observed_at: null, effective_until: null,

@@ -132,10 +132,13 @@ async def test_coalesced_widget_retry_preserves_ordinary_due(
     reads = len(polling.transport.requests)
     if contention == "source-lease":
         # Leave a real source claim in place until it expires before the regular slot.
-        orchestration.claim_reconciliation(
+        subject = orchestration.claim_reconciliation(
             polling.factory, polling.worker.configuration, subscription_id, io_timeout_seconds=1
         )
         assert await polling.tick(21, WorkLane.URGENT)
+        assert await cabinet_status(cabinet) == ("checking", 0)
+        polling.now = subject.lease_expires_at
+        assert await cabinet_status(cabinet) == ("unconfirmed", 0)
         error = "subscription_reconciliation_busy"
     else:
         with polling.factory() as locker, locker.begin():
@@ -308,6 +311,9 @@ async def test_both_orders_join_existing_work(
         elif stage != "due":
             assert signal is None and row.next_attempt_at > polling.now
 
+    if stage in ("running_waiting", "running_incomplete"):
+        monkeypatch.setattr(paid_read, "database_now", lambda db: polling.now)
+        assert await cabinet_status(cabinet) == ("checking", 0)
     if stage in ("due", "running_waiting", "running_incomplete", "running_independent_hint"):
         assert await polling.tick(21, WorkLane.URGENT)
     assert await polling.tick(22, WorkLane.URGENT)

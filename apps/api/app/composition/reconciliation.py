@@ -28,6 +28,7 @@ from app.domains.billing.paid_policy import MeteringPolicy
 from app.domains.billing.reconciliation import apply_reconciliation, claim_reconciliation, read_source_time
 from app.domains.billing.reconciliation_evidence import retain_canonical_point
 from app.domains.billing.reconciliation_contracts import (
+    SUBSCRIPTION_RECONCILIATION_BUSY,
     CommercialProof,
     IdentityProof,
     ReconciliationClaimBusy,
@@ -158,7 +159,7 @@ async def reconcile_subscription(
             work_claim=work_claim,
         )
     except BillingRefused as error:
-        if work_claim is not None and error.code in ("billing_busy", "subscription_reconciliation_busy"):
+        if work_claim is not None and error.code in ("billing_busy", SUBSCRIPTION_RECONCILIATION_BUSY):
             raise ReconciliationClaimBusy(error.code, error.status) from error
         raise
     if expected is not None:
@@ -344,7 +345,7 @@ async def reconcile_bound_purchase(
         )
     except BillingRefused as error:
         if error.code in {
-            "subscription_reconciliation_busy",
+            SUBSCRIPTION_RECONCILIATION_BUSY,
             "subscription_reconciliation_stale",
             "subscription_provenance_changed",
             "billing_busy",

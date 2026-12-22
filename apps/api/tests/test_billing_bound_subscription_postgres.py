@@ -9,10 +9,12 @@ from datetime import UTC, datetime, timedelta
 from time import monotonic
 from types import SimpleNamespace
 from typing import Any
+from unittest.mock import patch
 from uuid import UUID
 
 import httpx
 import pytest
+from pydantic import SecretStr
 from alembic import command
 from fastapi import BackgroundTasks, FastAPI
 from sqlalchemy import func, select
@@ -57,7 +59,7 @@ from app.domains.purchases.widget_activation_window import (
 from app.infrastructure.persistence.billing_work import coalesce
 from app.infrastructure import preflight
 from app.infrastructure.preflight import PreflightBudget, PreflightDeadlineExceeded
-from app.infrastructure.queries import billing_reconciliation
+from app.infrastructure.queries import billing_reconciliation, billing_work
 from app.domains.purchases import financial
 from app.integrations.lbx.dto import LbxRead, LbxTariff
 from app.integrations.lbx.errors import LbxScopeMismatch, LbxUnavailable
@@ -641,20 +643,45 @@ async def test_any897_widget_restores_ordinary_due_after_first_grant_with_busy_s
     assert await polling.tick(60, WorkLane.URGENT)
 
 
+def enable_activation_webhook(polling: ActivationPolling, monkeypatch: pytest.MonkeyPatch) -> str:
+    secret = "synthetic-activation-test"
+    configuration = polling.worker.configuration.model_copy(
+        update={"lbx_webhook_enabled": True, "lbx_webhook_secret": SecretStr(secret)}
+    )
+    monkeypatch.setattr(polling.worker, "configuration", configuration)
+    monkeypatch.setattr(billing_routes, "settings", configuration)
+    return secret
+
+
 @pytest.mark.parametrize("scenario", [True], indirect=True)
 @pytest.mark.parametrize("activation_polling", [{"prepared_at": PERIOD_TEST_PREPARED_AT}], indirect=True)
 @pytest.mark.parametrize(
-    "proof_order", ["active", "waiting-after-park", "waiting-before-claim", "waiting-between-claims"]
+    "proof_order",
+    [
+        "active",
+        "waiting-after-park",
+        "waiting-before-claim",
+        "waiting-between-claims",
+        "active-combined",
+        "active-combined-receipt",
+        "active-combined-between-claims",
+        "active-combined-receipt-between-claims",
+        "waiting-combined-between-claims",
+    ],
 )
 async def test_any897_widget_waits_for_inventory_before_target_read(
     activation_polling: ActivationPolling,
+    cabinet: httpx.AsyncClient,
     scenario: tuple[PurchaseTransport, SourceResources, Purchase],
     monkeypatch: pytest.MonkeyPatch,
     proof_order: str,
 ) -> None:
     polling = activation_polling
     factory = polling.factory
-    inventory_waiting = proof_order != "active"
+    inventory_waiting = proof_order.startswith("waiting")
+    combined = "combined" in proof_order
+    between_claims = proof_order.endswith("between-claims")
+    secret = enable_activation_webhook(polling, monkeypatch) if combined else None
     regular_id, original_due, _ = reconciliation_schedule(factory)
     prepared_at = polling.window.prepared_at
     template = scenario[2]
@@ -715,10 +742,11 @@ async def test_any897_widget_waits_for_inventory_before_target_read(
 
     if inventory_waiting:
         monkeypatch.setattr(orchestration, "read_subscription_proof", pause_before_waiting_apply)
-        monkeypatch.setattr(polling.worker.client, "discover_subscriptions", pause_discovery)
     else:
         monkeypatch.setattr(purchase_inventory, "reconcile_subscription", pause_before_read)
-    if proof_order == "waiting-between-claims":
+    if inventory_waiting or between_claims:
+        monkeypatch.setattr(polling.worker.client, "discover_subscriptions", pause_discovery)
+    if between_claims:
         monkeypatch.setattr(billing_jobs, "reconcile_subscription", pause_before_source_claim)
 
     pickup = None
@@ -727,10 +755,20 @@ async def test_any897_widget_waits_for_inventory_before_target_read(
         await asyncio.wait_for(entered.wait(), 5)
         polling.transport.subscriptions[0]["state"] = 2
         assert await polling.tick(20)
+        if "receipt" in proof_order:
+            response = await cabinet.post(
+                "/api/billing/lbx/webhook",
+                params={"api_key": secret},
+                json={"event": "create_subscription", "parameters": {"agreement_id": 456, "subscription_id": 567}},
+            )
+            assert response.status_code == 204
         requests_before = len(polling.transport.requests)
         with factory() as db:
             regular = db.get(BillingWorkItem, regular_id)
             assert regular.next_attempt_at == polling.now
+            if "receipt" in proof_order:
+                signal = ReconciliationQueuePayload.from_job(regular).activation_wakeup
+                assert signal is not None and signal.receipt_id is not None
             signal_generation = regular.enqueue_generation
             inventory = db.scalars(
                 select(BillingWorkItem).where(BillingWorkItem.work_kind == BillingWorkKind.CUSTOMER_INVENTORY)
@@ -738,19 +776,22 @@ async def test_any897_widget_waits_for_inventory_before_target_read(
             subscription = db.scalars(
                 select(ExternalSubscription).where(ExternalSubscription.product_id == "proposal_ai")
             ).one()
-        if proof_order == "waiting-between-claims":
+        if between_claims:
             pickup = asyncio.create_task(polling.tick(21, WorkLane.URGENT))
             await asyncio.wait_for(claimed.wait(), 5)
         elif proof_order != "waiting-before-claim":
             assert await polling.tick(21, WorkLane.URGENT)
             assert not await polling.tick(21.5, WorkLane.URGENT)
             assert len(polling.transport.requests) == requests_before
-        if inventory_waiting:
-            # Apply the waiting proof collected before the positive Widget read while inventory still owns discovery.
+        if inventory_waiting or between_claims:
+            # Let inventory commit its point reads while it still owns discovery.
             polling.now = prepared_at + timedelta(seconds=22)
             release.set()
             await asyncio.wait_for(discovering.wait(), 5)
             requests_before = len(polling.transport.requests)
+            if combined:
+                with factory() as db:
+                    subscription = db.get(ExternalSubscription, subscription.subscription_id)
             if pickup is not None:
                 release_claim.set()
                 assert await pickup
@@ -791,7 +832,7 @@ async def test_any897_widget_waits_for_inventory_before_target_read(
     if inventory_waiting:
         return
     requests_before = len(polling.transport.requests)
-    assert await polling.tick(23, WorkLane.URGENT)
+    assert await polling.tick(23, WorkLane.URGENT) is not combined
     assert len(polling.transport.requests) == requests_before
     with factory() as db:
         regular = db.get(BillingWorkItem, regular_id)
@@ -951,15 +992,36 @@ async def test_any897_http_waiting_preserves_live_inventory_after_widget_signal(
 
 @pytest.mark.parametrize("scenario", [True], indirect=True)
 @pytest.mark.parametrize("activation_polling", [{"prepared_at": PERIOD_TEST_PREPARED_AT}], indirect=True)
+async def test_waiting_widget_bootstrap_locks_reconciliation_once(
+    activation_polling: ActivationPolling,
+    scenario: tuple[PurchaseTransport, SourceResources, Purchase],
+    cabinet: httpx.AsyncClient,
+) -> None:
+    # Reopening an unpaid purchase recalculates the urgent schedule without a worker claim.
+    original_id, original_due, _ = reconciliation_schedule(activation_polling.factory)
+    with patch.object(billing_work, "by_key", wraps=billing_work.by_key) as lookup:
+        assert (await payment(cabinet, scenario[2].id)).status_code == 200
+    locks = [call for call in lookup.call_args_list if call.args[1] == work.RECONCILIATION and call.kwargs.get("lock")]
+    assert len(locks) == 1
+    work_id, due, _ = reconciliation_schedule(activation_polling.factory)
+    assert work_id == original_id and due <= original_due
+
+
+@pytest.mark.parametrize("scenario", [True], indirect=True)
+@pytest.mark.parametrize("activation_polling", [{"prepared_at": PERIOD_TEST_PREPARED_AT}], indirect=True)
 @pytest.mark.parametrize("release_first", [False, True], ids=["worker-parks", "http-finishes-first"])
+@pytest.mark.parametrize("coalesce_signals", [False, True], ids=["widget-only", "webhook-enabled"])
 async def test_any897_widget_resumes_when_http_releases_subscription_lease(
     activation_polling: ActivationPolling,
     scenario: tuple[PurchaseTransport, SourceResources, Purchase],
     cabinet: httpx.AsyncClient,
     monkeypatch: pytest.MonkeyPatch,
     release_first: bool,
+    coalesce_signals: bool,
 ) -> None:
     polling = activation_polling
+    if coalesce_signals:
+        enable_activation_webhook(polling, monkeypatch)
     factory = polling.factory
     prepared_at = polling.window.prepared_at
     monkeypatch.setattr(paid_read, "database_now", lambda db: polling.now)
@@ -995,7 +1057,12 @@ async def test_any897_widget_resumes_when_http_releases_subscription_lease(
         release.set()
         assert (await task).status_code == 200
 
-    assert reconciliation_schedule(factory)[1] == signal_schedule[1]
+    retry_due = reconciliation_schedule(factory)[1]
+    if coalesce_signals:
+        assert retry_due <= polling.now
+        assert await cabinet_status(cabinet) == ("checking", 0)
+    else:
+        assert retry_due == signal_schedule[1]
     assert await polling.tick(23, WorkLane.URGENT)
     assert await polling.tick(24, WorkLane.URGENT)
     assert await cabinet_status(cabinet) == (None, 1)

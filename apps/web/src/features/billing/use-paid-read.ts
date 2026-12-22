@@ -117,7 +117,7 @@ export function usePaidRead<T>(
   }, [begin, cancel, enabled, expiry, onReady, onSessionRefused, read]);
 
   const regularRefresh = useEffectEvent(() => {
-    if (fastUntil === undefined || Date.now() >= fastUntil) void refresh();
+    if (fastUntil === undefined || Date.now() >= fastUntil) void refresh({ background: preserveReady });
   });
   const onVisibility = useEffectEvent(() => {
     if (isVisible()) void refresh(visibility?.onReturn() ?? { afterCurrent: true });

@@ -4,13 +4,13 @@ from datetime import timedelta
 from uuid import UUID, uuid4
 
 from app.core.settings import Settings
+from app.domains.billing.activation_pickup import handle_activation_wakeup
 from app.domains.billing.contracts import BillingRefused, CustomerOpen
 from app.domains.billing.one_time_settlement import retain_one_time_settlement
 from app.domains.billing.first_activation import (
     InventoryAttempt,
     ReconciliationAttempt,
     ReconciliationQueuePayload,
-    handle_widget_wakeup,
     record_first_activation_inventory,
 )
 from app.domains.billing.late_purchase_cases import require_clear_late_scope
@@ -21,6 +21,7 @@ from app.domains.billing.paid_policy import MeteringPolicy, PaidDecision, paid_d
 from app.domains.billing.customers import lock_customer, lock_user, mark_customer_identity_conflict
 from app.domains.billing.customer_scope import connection_account
 from app.domains.billing.reconciliation_contracts import (
+    SUBSCRIPTION_RECONCILIATION_BUSY,
     RECONCILIATION_SCHEMA,
     CommercialProof,
     IdentityProof,
@@ -159,14 +160,14 @@ def claim_reconciliation(
             and work_claim.kind == RECONCILIATION
             and purchase.state == PurchaseIntentState.LINKED
         ):
-            outcome = handle_widget_wakeup(db, current, scope, work_claim, source_busy=source_busy)
+            outcome = handle_activation_wakeup(db, current, scope, work_claim, source_busy=source_busy)
             if outcome is not None:
                 db.commit()
                 raise ReconciliationWakeupHandled(outcome)
             if not source_busy:
                 now = as_utc(queries.database_now(db))
         if source_busy:
-            raise BillingRefused("subscription_reconciliation_busy", 409)
+            raise BillingRefused(SUBSCRIPTION_RECONCILIATION_BUSY, 409)
         current.reconciliation_lease_owner = str(uuid4())
         current.reconciliation_lease_expires_at = now + timedelta(seconds=io_timeout_seconds + APPLY_SAFETY_SECONDS)
         current.reconciliation_fencing_token += 1

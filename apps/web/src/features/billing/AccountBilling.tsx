@@ -431,7 +431,11 @@ function Cabinet({ userId, emailVerified, initialPurchaseId }: AccountBillingPro
           {!item.checking && <p className="card-copy">{item.state === "linked"
             ? item.one_time_payment_ready === false ? p("oneTimePackage") : t("prepared")
             : t("pending")}</p>}
-          {emailVerified && <PaidProductAccess productId={item.product_id} paid={paid} summarized={!!packageStatus && summaryWait?.purchaseId === item.purchase_intent_id} />}
+          {emailVerified && <PaidProductAccess
+            productId={item.product_id}
+            paid={paid}
+            packageStatus={summaryWait?.purchaseId === item.purchase_intent_id ? packageStatus : undefined}
+          />}
           {emailVerified && <PaidProductUsage productId={item.product_id} usage={usage} />}
           <div className="account-product-actions">
             <Link className="btn-secondary" href={`/products/${encodeURIComponent(item.product_id)}`}>{t("detailAction")}</Link>

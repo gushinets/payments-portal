@@ -8,10 +8,14 @@ import type { usePaidAccess } from "./use-paid-access";
 import { kernelLaunchUrl } from "@/shared/config/kernel-web";
 import { FirstPackageStatus } from "./use-first-package-wait";
 
-export function PaidProductAccess({ productId, paid, summarized = false }: {
+function packageStatusKey(status: FirstPackageStatus) {
+  return status === FirstPackageStatus.Waiting ? "checkingPackage" : status;
+}
+
+export function PaidProductAccess({ productId, paid, packageStatus }: {
   productId: string;
   paid: ReturnType<typeof usePaidAccess>;
-  summarized?: boolean;
+  packageStatus?: FirstPackageStatus;
 }) {
   const t = useTranslations("Account.products.paid");
   const { state } = paid;
@@ -24,7 +28,9 @@ export function PaidProductAccess({ productId, paid, summarized = false }: {
   const allowances = data?.allowances.filter((item) => item.product_id === productId) ?? [];
   const launchUrl = granted ? kernelLaunchUrl(productId) : null;
   return <div className="paid-product-access">
-    {!summarized && <p className={status === "loading" ? "card-copy" : undefined} role="status">{t(status)}</p>}
+    {packageStatus
+      ? <p>{t(packageStatusKey(packageStatus))}</p>
+      : <p className={status === "loading" ? "card-copy" : undefined} role="status">{t(status)}</p>}
     {granted && <>
       {allowances.map((item) => <div key={item.allowance_id}>
         <p>{t("quantity", { quantity: item.quantity, unit: item.unit })}</p>
@@ -50,10 +56,9 @@ export function FirstPackageSummary({ ref, status, productId, allowances }: {
   const t = useTranslations("Account.products.paid");
   return <div ref={ref} className="billing-package-summary" role="status" aria-atomic="true">
     {status && <div className="billing-package-content">
-      {status === FirstPackageStatus.Confirmed ? <>
-        <p><strong>{productId}</strong> · {t("confirmed")}</p>
-        {allowances.map((item) => <p key={item.allowance_id}>{t("quantity", { quantity: item.quantity, unit: item.unit })}</p>)}
-      </> : <p>{t(status === FirstPackageStatus.Waiting ? "checkingPackage" : "unconfirmed")}</p>}
+      <p>{status === FirstPackageStatus.Confirmed && <><strong>{productId}</strong> · </>}{t(packageStatusKey(status))}</p>
+      {status === FirstPackageStatus.Confirmed && allowances.map((item) =>
+        <p key={item.allowance_id}>{t("quantity", { quantity: item.quantity, unit: item.unit })}</p>)}
     </div>}
   </div>;
 }

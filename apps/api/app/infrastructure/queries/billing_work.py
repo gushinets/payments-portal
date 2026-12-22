@@ -61,10 +61,15 @@ def item(db: Session, identity: UUID) -> BillingWorkItem | None:
     )
 
 
-def _widget_wait_is_live(db: Session, now: datetime) -> ColumnElement[bool]:
+def _activation_wait_is_live(db: Session, now: datetime) -> ColumnElement[bool]:
     wakeup = BillingWorkItem.payload_document["widget_wakeup"]
-    inventory_wait = wakeup["inventory_wait"]
-    original_due = wakeup["original_due_at"].as_string()
+    signal = BillingWorkItem.payload_document["activation_wakeup"]
+    generation = func.coalesce(signal["generation"].as_string(), wakeup["generation"].as_string())
+    original_due = func.coalesce(signal["ordinary_due_at"].as_string(), wakeup["original_due_at"].as_string())
+
+    def wait_field(name: str) -> ColumnElement[str]:
+        return func.coalesce(signal["inventory_wait"][name].as_string(), wakeup["inventory_wait"][name].as_string())
+
     subscription_id = BillingWorkItem.scope_reference
     window_id = wakeup["window"]["work_item_id"].as_string()
     if db.get_bind().dialect.name == "sqlite":
@@ -78,9 +83,9 @@ def _widget_wait_is_live(db: Session, now: datetime) -> ColumnElement[bool]:
     inventory = aliased(BillingWorkItem)
     live_inventory = exists().where(
         inventory.work_kind == BillingWorkKind.CUSTOMER_INVENTORY,
-        inventory.coalescing_key == inventory_wait["key"].as_string(),
-        inventory.lease_owner == inventory_wait["owner"].as_string(),
-        inventory.enqueue_generation.cast(Text) == inventory_wait["generation"].as_string().cast(Text),
+        inventory.coalescing_key == wait_field("key"),
+        inventory.lease_owner == wait_field("owner"),
+        inventory.enqueue_generation.cast(Text) == wait_field("generation").cast(Text),
         inventory.work_state == BillingWorkState.RUNNING,
         inventory.lease_expires_at > now,
     )
@@ -90,16 +95,17 @@ def _widget_wait_is_live(db: Session, now: datetime) -> ColumnElement[bool]:
         == wakeup["source_wait_fence"].as_string().cast(Text),
         ExternalSubscription.reconciliation_lease_expires_at > now,
     )
+    same_window = exists().where(
+        widget.work_kind == BillingWorkKind.WIDGET_ACTIVATION_CHECK,
+        widget.coalescing_key == BillingWorkItem.coalescing_key,
+        widget.work_item_id.cast(Text) == window_id,
+        widget.enqueue_generation.cast(Text) == wakeup["window"]["generation"].as_string().cast(Text),
+    )
     still_owned = (
         (BillingWorkItem.work_kind == BillingWorkKind.SUBSCRIPTION_RECONCILIATION)
-        & (BillingWorkItem.enqueue_generation.cast(Text) == wakeup["generation"].as_string().cast(Text))
+        & (BillingWorkItem.enqueue_generation.cast(Text) == generation.cast(Text))
         & (live_inventory | live_subscription)
-        & exists().where(
-            widget.work_kind == BillingWorkKind.WIDGET_ACTIVATION_CHECK,
-            widget.coalescing_key == BillingWorkItem.coalescing_key,
-            widget.work_item_id.cast(Text) == window_id,
-            widget.enqueue_generation.cast(Text) == wakeup["window"]["generation"].as_string().cast(Text),
-        )
+        & (signal["generation"].as_string().is_not(None) | same_window)
     )
     # With no separate ordinary schedule, only a new hint or a released lease can wake this signal.
     return case((still_owned, or_(original_due.is_(None), original_due_is_future)), else_=false())
@@ -237,7 +243,7 @@ def claimable(
             is_urgent if urgent else ~is_urgent,
             or_(~activation_check, BillingWorkItem.coalescing_key == account + ":" + BillingWorkItem.scope_reference),
         )
-        query = query.where(~_widget_wait_is_live(db, now))
+        query = query.where(~_activation_wait_is_live(db, now))
     return db.scalar(
         query.where(due)
         .order_by(activation_check, BillingWorkItem.next_attempt_at, BillingWorkItem.work_item_id)

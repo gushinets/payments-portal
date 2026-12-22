@@ -12,7 +12,12 @@ from app.core.backend_consumers import BackendConsumer
 from app.core.settings import Settings
 from app.domains.billing.contracts import BillingRefused
 from app.domains.billing.customers import authenticate
-from app.domains.billing.first_activation import ActivationWindowKey, ReconciliationQueuePayload, inventory_key
+from app.domains.billing.first_activation import (
+    ActivationWindowKey,
+    ReconciliationQueuePayload,
+    handoff_in_progress,
+    inventory_key,
+)
 from app.domains.billing.paid_contracts import EffectiveState
 from app.domains.billing.paid_deadlines import effective_deadline
 from app.domains.billing.paid_policy import MeteringPolicy
@@ -246,15 +251,6 @@ def _negative(proof: _RetainedProof | None, now: datetime) -> bool:
     )
 
 
-def _handoff_in_progress(job: BillingWorkItem | None, due_at: datetime | None, now: datetime) -> bool:
-    # A finished attempt moves the due time past the original hint.
-    if job is None or due_at is None or as_utc(job.next_attempt_at) > due_at:
-        return False
-    if job.work_state == BillingWorkState.RUNNING:
-        return job.lease_expires_at is not None and now < as_utc(job.lease_expires_at)
-    return job.work_state == BillingWorkState.PENDING and now < due_at + HANDOFF_PICKUP_GRACE
-
-
 def _activation_status(
     job: BillingWorkItem | None,
     purchase_id: UUID,
@@ -262,6 +258,7 @@ def _activation_status(
     now: datetime,
     *,
     reconciliation: BillingWorkItem | None,
+    source_expires_at: datetime | None,
     inventory: BillingWorkItem | None,
 ) -> ActivationCheckStatus | None:
     if (
@@ -293,23 +290,27 @@ def _activation_status(
                 if now < window.deadline_at + CLOSING_GRACE:
                     return ActivationCheckStatus.CHECKING
             elif completion.reason == WidgetActivationCompletionReason.ACTIVATION_DETECTED:
-                handoff_window, ordinary_due = (
-                    reconciliation_payload.activation_schedule(reconciliation.enqueue_generation)
-                    if reconciliation is not None
-                    else (None, None)
-                )
+                if handoff_in_progress(inventory, completion.inventory_due_at, now):
+                    return ActivationCheckStatus.CHECKING
+                if reconciliation is None or reconciliation_payload.was_reclaimed_since(completion.at):
+                    return ActivationCheckStatus.UNCONFIRMED
+                generation = reconciliation.enqueue_generation
+                handoff_window, ordinary_due = reconciliation_payload.activation_schedule(generation)
+                signal = reconciliation_payload.signal_for_generation(generation)
+                handoff_at = signal.followup_due_at if signal and signal.followup_due_at else completion.at
                 # A pending job would be picked up at the current time.
                 pickup_at = (
                     reconciliation.last_attempt_started_at
-                    if reconciliation is not None and reconciliation.work_state == BillingWorkState.RUNNING
+                    if reconciliation.work_state == BillingWorkState.RUNNING
                     else now
                 )
                 if (
                     handoff_window == window_key
                     and (ordinary_due is None or pickup_at is None or as_utc(pickup_at) < ordinary_due)
-                    and not reconciliation_payload.was_reclaimed_since(completion.at)
-                    and _handoff_in_progress(reconciliation, completion.at, now)
-                ) or _handoff_in_progress(inventory, completion.inventory_due_at, now):
+                    and handoff_in_progress(
+                        reconciliation, handoff_at, now, source_expires_at=source_expires_at if signal else None
+                    )
+                ):
                     return ActivationCheckStatus.CHECKING
             return ActivationCheckStatus.UNCONFIRMED
     if (
@@ -444,6 +445,7 @@ def read_paid_access(factory: SessionFactory, configuration: Settings, token: st
                         purchase_id,
                         proof,
                         now,
+                        source_expires_at=pending.reconciliation_lease_expires_at,
                         reconciliation=jobs.get((BillingWorkKind.SUBSCRIPTION_RECONCILIATION, subscription_key)),
                         inventory=jobs.get((BillingWorkKind.CUSTOMER_INVENTORY, inventory_key(pending))),
                     )

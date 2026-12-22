@@ -151,6 +151,9 @@ class ActivationWakeup(BaseModel):
     widget_window: ActivationWindowKey | None
     ordinary_due_at: AwareDatetime | None
     ordinary_priority: int
+    covered_through: AwareDatetime | None = Field(default=None, exclude_if=lambda value: value is None)
+    followup_due_at: AwareDatetime | None = Field(default=None, exclude_if=lambda value: value is None)
+    inventory_wait: WidgetInventoryWait | None = Field(default=None, exclude_if=lambda value: value is None)
 
     def covered(self, read_started_at: datetime | None, first_primary_proof: bool) -> bool:
         return first_primary_proof or (read_started_at is not None and read_started_at >= self.latest_signal_at)
@@ -171,9 +174,13 @@ class ReconciliationQueuePayload(BaseModel):
         wakeup = self.widget_wakeup
         return wakeup if wakeup is not None and wakeup.generation == generation else None
 
-    def activation_schedule(self, generation: int) -> tuple[ActivationWindowKey | None, datetime | None]:
+    def signal_for_generation(self, generation: int) -> ActivationWakeup | None:
         signal = self.activation_wakeup
-        if signal is not None and signal.generation == generation:
+        return signal if signal is not None and signal.generation == generation else None
+
+    def activation_schedule(self, generation: int) -> tuple[ActivationWindowKey | None, datetime | None]:
+        signal = self.signal_for_generation(generation)
+        if signal is not None:
             return signal.widget_window, signal.ordinary_due_at
         wakeup = self.wakeup_for_generation(generation)
         return (wakeup.window, wakeup.original_due_at) if wakeup is not None else (None, None)

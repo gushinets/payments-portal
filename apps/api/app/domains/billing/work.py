@@ -7,14 +7,15 @@ from uuid import UUID, uuid4
 from sqlalchemy.orm import Session
 
 from app.core.settings import Settings
+from app.domains.billing.activation_pickup import retain_widget_schedule
 from app.domains.billing.contracts import BillingRefused
 from app.domains.billing.first_activation import (
     ActivationWindowKey,
     ReconciliationAttempt,
     ReconciliationQueuePayload,
     hint_reconciliation,
-    retain_widget_schedule,
     settle_activation_wakeup,
+    settle_concurrent_read,
 )
 from app.domains.billing.paid_policy import MeteringPolicy
 from app.domains.billing.customers import lock_user
@@ -341,19 +342,17 @@ def schedule_reconciliation(
         payload = ReconciliationQueuePayload.from_job(row)
         signal = payload.activation_wakeup
         if signal is not None and row is not None:
-            if not can_retry_activation or signal.covered(attempt_started_at, first_primary_proof):
-                row.payload_document = payload.model_copy(update={"activation_wakeup": None}).model_dump(mode="json")
-                if (
-                    row.work_state == BillingWorkState.PENDING
-                    and row.enqueue_generation == signal.generation
-                    and signal.ordinary_due_at is not None
-                ):
-                    row.next_attempt_at = min(due, signal.ordinary_due_at)
-                    row.priority = max(int(urgent), signal.ordinary_priority)
-            elif row.work_state == BillingWorkState.PENDING:
-                row.next_attempt_at = min(now, as_utc(row.next_attempt_at))
+            settle_concurrent_read(
+                row,
+                payload,
+                signal,
+                now=now,
+                due=due,
+                priority=int(urgent),
+                covered=not can_retry_activation or signal.covered(attempt_started_at, first_primary_proof),
+            )
         else:
-            hint = urgent and not retain_widget_schedule(db, sub, key(sub), inventory_claim, due)
+            hint = urgent and not retain_widget_schedule(db, sub, row, payload, inventory_claim, due)
             coalesce(
                 db,
                 kind=RECONCILIATION,

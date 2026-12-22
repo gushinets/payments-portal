@@ -5,7 +5,6 @@ from uuid import UUID
 
 from sqlalchemy.orm import Session
 
-from app.domains.billing.contracts import BillingRefused
 from app.domains.billing.first_activation_contracts import (
     ActivationDecision,
     ActivationWindowKey,
@@ -16,23 +15,21 @@ from app.domains.billing.first_activation_contracts import (
     ReconciliationQueuePayload,
     ActivationWakeup,
     WidgetInventoryCoverage,
-    WidgetInventoryWait,
     WidgetReconciliationWakeup,
     inventory_is_running,
     inventory_key as inventory_key,
 )
-from app.domains.billing.paid_contracts import EffectiveState
-from app.domains.billing.paid_deadlines import effective_deadline
-from app.domains.billing.work_contracts import WorkAttemptOutcome, WorkClaim
+from app.domains.billing.reconciliation_contracts import SUBSCRIPTION_RECONCILIATION_BUSY
+from app.domains.billing.work_contracts import WorkClaim
 from app.domains.identity.services.auth import as_utc
 from app.domains.purchases.widget_activation_window import (
     CLOSING_GRACE,
+    HANDOFF_PICKUP_GRACE,
     WidgetActivationCompletionReason,
     WidgetActivationWindow,
 )
 from app.infrastructure.queries import billing_reconciliation, billing_work
 from app.models import (
-    BillingProductAccessScope,
     BillingWorkItem,
     BillingWorkKind,
     BillingWorkState,
@@ -89,13 +86,14 @@ def hint_reconciliation(
         generation = row.enqueue_generation + int(not join) if row is not None else 0
         signal_at = received_at or now
         if signal is None:
-            widget_at = _widget_signal_at(db, sub, work.key(sub), legacy.window) if legacy else None
+            widget_at = widget_signal_at(db, sub, work.key(sub), legacy.window) if legacy else None
             signal = ActivationWakeup(
                 receipt_id=receipt_id,
                 received_at=received_at,
                 generation=generation,
                 latest_signal_at=max(signal_at, widget_at) if widget_at is not None else signal_at,
                 widget_window=legacy.window if legacy else window,
+                inventory_wait=legacy.inventory_wait if legacy else None,
                 ordinary_due_at=legacy.original_due_at if legacy else ordinary_due if advance else None,
                 ordinary_priority=legacy.original_priority if legacy else row.priority if row else 1,
             )
@@ -173,11 +171,50 @@ def settle_activation_wakeup(
             priority = max(priority, signal.ordinary_priority)
         row.next_attempt_at, row.priority = (due, priority) if covered else (now, 1)
         if not covered:
-            signal = signal.model_copy(update={"ordinary_due_at": due, "ordinary_priority": priority})
+            signal = signal.model_copy(
+                update={"ordinary_due_at": due, "ordinary_priority": priority, "followup_due_at": now}
+            )
     # A newer independent enrollment owns the due time and priority.
     row.payload_document = payload.model_copy(update={"activation_wakeup": None if covered else signal}).model_dump(
         mode="json"
     )
+
+
+def settle_concurrent_read(
+    row: BillingWorkItem,
+    payload: ReconciliationQueuePayload,
+    signal: ActivationWakeup,
+    *,
+    now: datetime,
+    due: datetime,
+    priority: int,
+    covered: bool,
+) -> None:
+    """Apply HTTP or inventory evidence without taking over the queue owner's claim."""
+    same_generation = row.enqueue_generation == signal.generation
+    if not covered:
+        if same_generation and row.work_state == BillingWorkState.PENDING:
+            row.next_attempt_at = min(now, as_utc(row.next_attempt_at))
+            signal = signal.model_copy(update={"followup_due_at": row.next_attempt_at})
+            row.payload_document = payload.model_copy(update={"activation_wakeup": signal}).model_dump(mode="json")
+        return
+
+    remaining = None
+    if same_generation and signal.ordinary_due_at is not None:
+        due = min(due, signal.ordinary_due_at)
+        priority = max(priority, signal.ordinary_priority)
+        if row.work_state == BillingWorkState.PENDING:
+            row.next_attempt_at, row.priority = due, priority
+        elif row.work_state == BillingWorkState.RUNNING:
+            # The owner may have picked up the job but not yet claimed the subscription.
+            remaining = signal.model_copy(
+                update={
+                    "ordinary_due_at": due,
+                    "ordinary_priority": priority,
+                    "covered_through": signal.latest_signal_at,
+                }
+            )
+    row.payload_document = payload.model_copy(update={"activation_wakeup": remaining}).model_dump(mode="json")
 
 
 def reusable_first_primary(
@@ -244,7 +281,7 @@ def widget_wakeup_is_covered(
     )
 
 
-def _widget_signal_at(
+def widget_signal_at(
     db: Session, sub: ExternalSubscription, subscription_key: str, window_key: ActivationWindowKey
 ) -> datetime | None:
     widget = billing_work.by_key(db, BillingWorkKind.WIDGET_ACTIVATION_CHECK, subscription_key)
@@ -264,131 +301,25 @@ def _widget_signal_at(
     return completion.at
 
 
-def _live_inventory_wait(
-    inventory: BillingWorkItem | None, now: datetime, signal_at: datetime
-) -> WidgetInventoryWait | None:
-    if (
-        inventory is None
-        or not inventory_is_running(inventory, now)
-        or inventory.coalescing_key is None
-        or inventory.lease_owner is None
-        or as_utc(inventory.next_attempt_at) > signal_at
-    ):
-        return None
-    return WidgetInventoryWait(
-        key=inventory.coalescing_key, owner=inventory.lease_owner, generation=inventory.enqueue_generation
-    )
-
-
-def handle_widget_wakeup(
-    db: Session,
-    sub: ExternalSubscription,
-    scope: BillingProductAccessScope,
-    claim: WorkClaim,
-    *,
-    source_busy: bool,
-) -> WorkAttemptOutcome | None:
-    from app.domains.billing import work
-
-    if source_busy:
-        # A busy ordinary attempt keeps its source refusal without locking the queue.
-        queued = ReconciliationQueuePayload.from_job(db.get(BillingWorkItem, claim.id))
-        if queued.wakeup_for_generation(claim.generation) is None:
-            return None
-    row = work.verify_claim(db, claim)
-    subscription_key = work.key(sub)
-    if claim.kind != work.RECONCILIATION or row.coalescing_key != subscription_key:
-        raise BillingRefused("billing_work_stale", 409)
-    payload = ReconciliationQueuePayload.from_job(row)
-    wakeup = payload.wakeup_for_generation(row.enqueue_generation)
-    if wakeup is None or row.enqueue_generation != claim.generation:
-        return None
-    now = as_utc(billing_reconciliation.database_now(db))
-    if wakeup.ordinary_check_due(now):
-        row.payload_document = payload.model_copy(update={"widget_wakeup": None}).model_dump(mode="json")
-        return None
-    signal_at = _widget_signal_at(db, sub, subscription_key, wakeup.window)
-    if signal_at is None:
-        return None
-
-    covered = False
-    if scope.primary_subscription_id is None:
-        covered = not source_busy and widget_wakeup_is_covered(db, sub, wakeup, payload.first_primary, now)
-    elif scope.primary_subscription_id == sub.subscription_id and wakeup.original_due_at is not None:
-        # A committed first grant covers the wakeup independently of the source lease.
-        deadline = effective_deadline(scope)
-        covered = (
-            deadline is not None
-            and deadline > now
-            and any(
-                grant.product_id == scope.product_id
-                for grant in EffectiveState.model_validate(scope.effective_access_document).grants
-            )
-        )
-    if not covered:
-        if scope.primary_subscription_id is not None:
-            return None
-        live_inventory = billing_work.by_key(db, BillingWorkKind.CUSTOMER_INVENTORY, inventory_key(sub))
-        current_wait = _live_inventory_wait(live_inventory, now, signal_at)
-        inventory_busy = current_wait is not None and wakeup.inventory_wait in (None, current_wait)
-        if not source_busy and not inventory_busy:
-            return None
-        wakeup = wakeup.model_copy(
-            update={
-                "inventory_wait": current_wait if inventory_busy else wakeup.inventory_wait,
-                "source_wait_fence": sub.reconciliation_fencing_token if source_busy else None,
-            }
-        )
-        row.payload_document = payload.model_copy(update={"widget_wakeup": wakeup}).model_dump(mode="json")
-        work.finish(db, row, claim, due=row.next_attempt_at, error=row.last_error_classification)
-        return WorkAttemptOutcome.PARKED
-
-    if wakeup.original_due_at is None:
-        work.schedule_reconciliation(db, sub, claim, complete=True)
-    else:
-        work.finish(db, row, claim, due=wakeup.original_due_at, error=row.last_error_classification)
-        row.priority = wakeup.original_priority
-        row.payload_document = payload.model_copy(update={"widget_wakeup": None}).model_dump(mode="json")
-    return WorkAttemptOutcome.COMPLETED
-
-
-def retain_widget_schedule(
-    db: Session, sub: ExternalSubscription, subscription_key: str, inventory_claim: WorkClaim | None, due: datetime
+def handoff_in_progress(
+    job: BillingWorkItem | None, due_at: datetime | None, now: datetime, *, source_expires_at: datetime | None = None
 ) -> bool:
-    """Merge a future follow-up into the schedule suspended by a Widget wakeup."""
-    # The locked read refreshes the ORM row, so flush any pending schedule updates first.
-    db.flush()
-    row = billing_work.by_key(db, BillingWorkKind.SUBSCRIPTION_RECONCILIATION, subscription_key, lock=True)
-    if row is None or row.work_state not in (BillingWorkState.PENDING, BillingWorkState.RUNNING):
+    if job is None or due_at is None:
         return False
-    payload = ReconciliationQueuePayload.from_job(row)
-    wakeup = payload.wakeup_for_generation(row.enqueue_generation)
-    if wakeup is None:
-        return False
-    signal_at = _widget_signal_at(db, sub, subscription_key, wakeup.window)
-    now = as_utc(billing_reconciliation.database_now(db))
-    if signal_at is None or wakeup.ordinary_check_due(now):
-        return False
-    inventory_wait = wakeup.inventory_wait
-    if inventory_claim is not None:
-        # Only the verified inventory claim can establish an inventory wait before worker pickup.
-        observed = _live_inventory_wait(db.get(BillingWorkItem, inventory_claim.id), now, signal_at)
-        expected = WidgetInventoryWait(
-            key=inventory_key(sub), owner=inventory_claim.owner, generation=inventory_claim.generation
+    if job.work_state == BillingWorkState.RUNNING:
+        return (
+            as_utc(job.next_attempt_at) <= due_at
+            and job.lease_expires_at is not None
+            and now < as_utc(job.lease_expires_at)
         )
-        if observed == expected and inventory_wait in (None, observed):
-            inventory_wait = observed
-    regular_due, regular_priority = wakeup.ordinary_schedule(due, 1)
-    wakeup = wakeup.model_copy(
-        update={
-            "original_due_at": regular_due,
-            "original_priority": regular_priority,
-            "inventory_wait": inventory_wait,
-        }
+    if job.work_state != BillingWorkState.PENDING or now >= due_at + HANDOFF_PICKUP_GRACE:
+        return False
+    # A busy retry can be scheduled later while an HTTP read still owns this subscription.
+    return as_utc(job.next_attempt_at) <= due_at or (
+        job.last_error_classification == SUBSCRIPTION_RECONCILIATION_BUSY
+        and source_expires_at is not None
+        and now < as_utc(source_expires_at)
     )
-    row.next_attempt_at = min(as_utc(row.next_attempt_at), regular_due)
-    row.payload_document = payload.model_copy(update={"widget_wakeup": wakeup}).model_dump(mode="json")
-    return True
 
 
 def _cabinet_inventory_link(

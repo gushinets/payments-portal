@@ -176,6 +176,34 @@ test("embedded checkout keeps pending and the exact full package in the viewport
   await page.screenshot({ path: testInfo.outputPath("embedded-confirmed.png") });
 });
 
+test("the selected card keeps its activation status after closing the Widget and timing out", async ({ page }) => {
+  const state = await syntheticPaidCabinet(page, true);
+  state.paid = pendingPackage();
+  await page.addInitScript(() => localStorage.setItem("anytoolai_cookie_notice_v1", "accepted"));
+  await syntheticWidget(page, state, "");
+  await page.clock.install();
+  await page.goto("/ru/account");
+  const card = page.getByRole("article").filter({ hasText: "proposal_ai" });
+  const sibling = page.getByRole("article").filter({ hasText: "brief_decoder" });
+  await card.getByRole("button", { name: ru.Purchase.manage }).click();
+  const summary = page.getByRole("region", { name: ru.Billing.title }).getByRole("status");
+  await expect(summary.filter({ hasText: a.checkingPackage })).toBeVisible();
+  await page.getByRole("button", { name: ru.Billing.close, exact: true }).click();
+  await page.evaluate(() => document.fonts.ready.then(() => undefined));
+  await card.evaluate((element) => element.scrollIntoView({ block: "center", behavior: "instant" }));
+  await expectInViewport(card.getByText(a.checkingPackage));
+  await expect(sibling.getByText(a.unavailable)).toBeVisible();
+
+  await page.clock.fastForward(300_001);
+  await expect(summary.filter({ hasText: a.unconfirmed })).toBeVisible();
+  await expectInViewport(card.getByText(a.unconfirmed));
+  await expect(sibling.getByText(a.unavailable)).toBeVisible();
+  state.paid = confirmedPackage();
+  await page.clock.runFor(30_000);
+  await expectInViewport(card.getByText(a.confirmed));
+  await expectInViewport(card.getByText("Приобретённый лимит: 100 generation"));
+});
+
 test("payment popup return refreshes the exact package before the next poll", async ({ page }, testInfo) => {
   const state = await syntheticPaidCabinet(page, true);
   await page.addInitScript(() => localStorage.setItem("anytoolai_cookie_notice_v1", "accepted"));

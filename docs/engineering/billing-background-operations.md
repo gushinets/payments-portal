@@ -617,6 +617,20 @@ ordinary due time and priority. Worker attempts and authoritative observations
 record the application reads. Keep independent QA observer requests in a
 separate client log.
 
+For an early activation check, `inventory_wait` identifies the live customer
+inventory by key, lease owner and generation. The queue can resume when that
+attempt releases its lease, expires or is superseded, or when ordinary work
+becomes due. If a concurrent read covers the signal after queue pickup but
+before the subscription claim, `covered_through` records which signal it
+satisfied. The worker restores the saved schedule only if that coverage still
+includes the latest signal and the ordinary check is still in the future.
+
+The cabinet uses `followup_due_at` for the pending check after an earlier
+read returned waiting or incomplete evidence. A retry blocked by an HTTP
+subscription read can also show `checking` while that source lease is live,
+within the existing pickup grace. A retry timestamp alone does not extend
+the wait. Neither status grants access.
+
 To roll back webhook delivery, turn off the LBX delivery rule and set
 `LBX_WEBHOOK_ENABLED=false` in the deployment environment. In Compose, recreate
 the API service with the updated environment using the existing project,
