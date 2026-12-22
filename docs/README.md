@@ -1,7 +1,7 @@
 # Documentation Index
 
 Status: authoritative index
-Last updated: 2026-11-23
+Last updated: 2026-12-18
 
 Start with the smallest document that matches the task.
 
@@ -37,6 +37,8 @@ Start with the smallest document that matches the task.
 
 ## Product and design
 
+- DEV-1041 (planned) — [product changes](PRODUCT.md#planned-portal-redesign)
+  and [mockups, UI Kit and test handoff](DESIGN.md#planned-visual-direction)
 - [AnyToolAI Portal product scope](PRODUCT.md)
 - [As-built RU Portal 4F handoff and ANY-504 Steps 6–10 ownership](product/ru-mvp.md)
 - [Design entry point](DESIGN.md)

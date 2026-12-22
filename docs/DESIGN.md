@@ -1,61 +1,128 @@
 # Design System
 
 Status: authoritative entry point
-Last updated: 2026-11-09
+Last updated: 2026-12-21
 
-AnyToolAI Portal UI follows AnyToolAI Bundle 3, the single canonical
-implementation design system. The approved ANY-539 RU Portal mockup, supplied
-and directly inspected as a local input-only visual reference, is the product
-and visual target; Bundle 3 encodes its deep navy background,
-opaque dark-blue surfaces, thin blue borders, amber primary actions, compact
-radii/spacing and Manrope typography. Public discovery, product details and the
-account/auth cabinet share this language. Indigo is a restrained secondary
-accent. Shadows are minimal; subtle navigation blur is optional.
+Bundle 3 is the Portal's single design system. For a DEV-1041 delivery ticket,
+use the planned direction below on the affected screens. For maintenance of
+unchanged screens, follow the [current baseline](#current-baseline).
 
-ANY-636 Step 10 supersedes the older mandatory indigo gradients, radial glows,
-glass/bento cards, large radii and blur-heavy surfaces. Flat backgrounds,
-opaque panels and flat amber actions are normal Bundle 3 styling. This step
-recalibrated the canonical design system. Step 11 applied it across the active
-Portal with Plus Jakarta Sans through `next/font/google`. The subsequent
-ANY-636 Cyrillic coverage correction replaces that family with Manrope for
-headlines and body text across all seven locales: Plus Jakarta Sans lacks
-basic Cyrillic U+0400–U+045F. Loading still uses `next/font/google`, without
-the mockup's remote CSS import or a parallel token authority.
+## Planned visual direction
 
-The current composition is product-first home/catalog, substantial two-column
-product screens with labeled schematic illustrations and supporting content,
-a presentation-only pricing placeholder, direct auth entry, and a
-product-centric cabinet with compact identity context. Per-product
-commercial/access/usage/action slots are the durable presentation surface owned
-by parent ANY-504 Steps 6–10; missing business sources remain honest
-not-ready/unknown/unavailable states. Mobile layouts stack the content while
-preserving discovery, auth and product navigation.
+### Check for updates before each step
 
-Before UI work, read:
+Before drafting any [DEV-1042](https://linear.app/paveldik/issue/DEV-1042)
+step or substep, including work for other services, check new attachments,
+comments and decisions in [DEV-1039](https://linear.app/paveldik/issue/DEV-1039),
+[DEV-1041](https://linear.app/paveldik/issue/DEV-1041), DEV-1042 and the working
+ticket. Repeat the check if implementation starts later.
 
-1. [Bundle 3 overview](design-system/bundle3/README.md)
-2. [Full rules](design-system/bundle3/SKILL.md)
-3. [Web layout rules](design-system/bundle3/web.md)
-4. [Machine-readable tokens](design-system/bundle3/tokens.json)
+Compare the local ZIP with the latest agreed version. If the checksums differ,
+compare the files, change notes, UI Kit and affected desktop and mobile screens.
+Repacking alone changes no requirements. Check decisions even if the ZIP matches.
+On mobile, check that the first workshop card and the selected offer's price
+are visible without scrolling on their respective screens. All four account
+tabs must be reachable without horizontal scrolling.
 
-The machine-readable tokens are canonical for values consumed by the app.
-The existing repository generator produces
-[web token CSS](../apps/web/src/app/tokens.generated.css); never edit that output
-by hand. Preserve visible keyboard focus, semantic controls, sufficient text
-and control contrast, usable touch targets, responsive single-column layouts
-and state meaning beyond color. UI changes must include desktop and mobile
-screenshots plus accessibility results.
+Record the date, source link, version and impact in the step's ticket or plan,
+even when nothing changed. Mark inaccessible sources as unverified. Resolve
+conflicts and update affected requirements, dependencies, acceptance criteria
+and documentation before implementing the affected part. Independent work can
+continue.
 
-The mockup is visual/product evidence only. Its provider names, tariffs,
-subscription/access states, usage/quota values, metrics, unsupported product
-availability, roadmap products and legal/privacy claims are not business or
-runtime authority. Pricing navigation does not authorize commercial offers or
-purchase controls; those remain parent ANY-504 Steps 6 and 7 respectively.
+### Reference version as of 21 December 2026
 
-Ordinary Portal-owned copy follows the active route locale (`en`, `fr`, `it`,
-`de`, `es`, `ru`, or `pt`) within the implemented `ru` contour. Locale does not
-select a contour or data plane. Canonical RU legal content and acceptance text
-remain source-owned and Russian. When billing, paid-access or usage/quota
-evidence is unavailable, panels must show that uncertainty without implying no
-subscription, no access or zero usage/quota. See the
-[as-built RU Portal 4F handoff](product/ru-mvp.md).
+Download `anytoolai-2026-12-19 (2).zip` from the
+[19 December update in DEV-1039](https://linear.app/paveldik/issue/DEV-1039/fidbek-po-dizajnu-klientskogo-portala#comment-6fc24e20-9aec-424e-bfc8-10e38aa6a692).
+SHA-256 `40603c8179a4c4966a3477a685d9f8dfa3e0e26eace7e5c33282d3943bb954f1`.
+This edition supersedes the original DEV-1041 archive. Extract it, read
+`anytoolai-2026-12-19/changes-2026-12-19.md` and open
+`anytoolai-2026-12-19/anytoolai-html/pages.html` in a browser. All paths
+below start in `anytoolai-html/`. Select **C** explicitly because the demo
+defaults to A and remembers the last selection.
+
+The [planned product scope](PRODUCT.md#planned-portal-redesign) determines
+behavior, routes and data. For visual details use the rendered screens and
+the dated change notes. Some UI Kit descriptions still mention mode links
+on cards. The revised cards have one action and no mode links.
+
+| Reference | Use it for |
+| --- | --- |
+| `ui-kit/index.html` and `assets/css/tokens.css` | Shared components, states, typography, palette, spacing and motion |
+| `index.html?home=c` and `tools/catalog/index.html` | Home catalog, search, task filters and workshop links. The separate catalog illustrates the same grid. |
+| `tools/index.html` and `tools/ai/index.html` | Task navigation, card focus and highlight, compact result examples and aligned actions |
+| `tools/products/*/about/` | Six product detail layouts |
+| `tools/account/index.html?guest=1` | Sign-in, registration (`#register`) and password reset request (`#reset`). These hashes select demo states only. |
+| `tools/pricing/index.html` and `tools/account/index.html` | Individual subscriptions and the four account sections |
+
+The kit uses dark indigo, indigo and teal accents, layered surfaces and
+product-specific highlights. Its display and body examples use Cabinet Grotesk
+and DM Sans with Noto Sans fallbacks. Check actual Latin and Cyrillic rendering
+before adopting fonts. Apply the same components to the existing auth forms.
+Treat the archive as visual guidance only. Keep demo offers, access claims,
+usage, history, account details and legal copy out of the implementation.
+
+### Implementation and test handoff
+
+Follow the stages in [DEV-1042](https://linear.app/paveldik/issue/DEV-1042).
+Stage 0 leaves the UI, tokens, generated CSS and UI tests unchanged. Update
+these expectations with the corresponding implementation, retaining coverage.
+
+- **1.1 — shared styles.** Update [Bundle 3](design-system/bundle3/README.md),
+  its tokens and shared components together. Review search and filter controls
+  on home C. Compare `product-card`, `task-nav`, `password-field`, segmented
+  tabs and `auth-card` in `ui-kit/stories.js`.
+  Check focus, errors and narrow layouts. Recheck the rendered font in
+  [portal-font.spec.ts](../apps/web/e2e/portal-font.spec.ts) and update the
+  visual review guidance in [portal-ru.spec.ts](../apps/web/e2e/portal-ru.spec.ts)
+  and [public-routes.spec.ts](../apps/web/e2e/public-routes.spec.ts).
+- **1.3.1–1.3.2 — forms and return after sign-in.** Check the shared forms in
+  [AuthForm.test.tsx](../apps/web/tests/components/AuthForm.test.tsx), then
+  update dialog expectations in [HeaderAccount.test.tsx](../apps/web/tests/components/HeaderAccount.test.tsx)
+  and the [keyboard](../apps/web/e2e/auth-keyboard.spec.ts) and
+  [legal link](../apps/web/e2e/auth-legal-links.spec.ts) journeys. Preserve
+  [password recovery](../apps/web/e2e/password-reset.spec.ts) and
+  [verification](../apps/web/e2e/email-verification.spec.ts) coverage.
+- **2.1.1 — navigation.** Replace the two-link expectation in
+  [HeaderNavigation.test.tsx](../apps/web/tests/components/HeaderNavigation.test.tsx)
+  and the old menu checks in `public-routes.spec.ts`. Check keyboard access,
+  [narrow layouts](../apps/web/e2e/header-responsive.spec.ts), locale-aware
+  destinations and the fixed Blog link.
+- **2.1.2, 2.4 and 3.3 — discovery.** Update home actions in `portal-ru.spec.ts`
+  and catalog expectations in [catalog-preview.spec.ts](../apps/web/e2e/catalog-preview.spec.ts).
+  Cover combined search and filtering, shared category links, empty and partial
+  results, navigation to both workshops, and task focus on all six cards.
+  Check that a task selection stays on the page and that each card opens
+  the correct product details.
+- **3.5 — Subscriptions.** Replace `public-routes.spec.ts` assertions for the
+  placeholder and absence of offers with checks for eligible individual offers
+  and unavailable states. Update placeholder keys in
+  [i18n-contract.test.mjs](../apps/web/tests/i18n-contract.test.mjs) across
+  all seven locales. Verify the selected product survives sign-in without
+  starting payment.
+
+## Current baseline
+
+ANY-539 informed the existing navy surfaces, amber actions and compact layout.
+The ANY-636 Cyrillic correction introduced Manrope. Current screens include a
+catalog-led home, a pricing placeholder and a purchase-led cabinet. See the
+[as-built handoff](product/ru-mvp.md) for existing interactions and data sources.
+These visual and layout choices apply only until each surface is redesigned.
+
+## Rules for all screens
+
+- Use [Bundle 3 rules](design-system/bundle3/SKILL.md) and
+  [web guidance](design-system/bundle3/web.md).
+  [tokens.json](design-system/bundle3/tokens.json) is the only implementation
+  source for token values. Run `npm run generate` to refresh
+  [token CSS](../apps/web/src/app/tokens.generated.css). Never edit generated
+  output by hand, import mockup CSS or add a parallel palette.
+- Use the repository font loader with readable fallbacks. Retain basic Cyrillic
+  (U+0400–U+045F) and all seven [route locales](../apps/web/AGENTS.md#locale-routing).
+  Keep canonical RU legal text and acceptance copy source-owned.
+- Preserve semantic controls, visible focus, keyboard and touch access, WCAG AA
+  contrast, reduced motion, explicit state labels and responsive layouts.
+  Include desktop and mobile screenshots and accessibility results with UI changes.
+- Keep billing and access authority under [ADR 0005](architecture/decisions/0005-external-billing-boundary.md).
+  Show missing evidence as unknown or unavailable. Never infer zero usage,
+  absence of a subscription or denial of access from a failed read.

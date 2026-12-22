@@ -1,7 +1,7 @@
 # Product Scope
 
 Status: authoritative
-Last updated: 2026-11-23
+Last updated: 2026-12-21
 
 AnyToolAI Portal combines public product discovery, direct account entry, and
 identity/legal-consent flows for AnyToolAI products, deployed as one contour
@@ -10,8 +10,94 @@ per production instance. The target contour set is `ru`, `eu`, and `us`; only
 `de`, `es`, `ru`, and `pt` route locales on that same data plane. Locale never
 selects deployment or contour.
 
+## Planned portal redesign
+
+[DEV-1041](https://linear.app/paveldik/issue/DEV-1041) defines the scope.
+[DEV-1042](https://linear.app/paveldik/issue/DEV-1042) records delivery order,
+dependencies and the decisions from the [19 December mockups](DESIGN.md#planned-visual-direction).
+These decisions update the home page, workshop interactions and sign-in
+journey. Apply this section to redesign work only. The
+[current routes](product/ru-mvp.md#current-routes) remain the compatibility
+baseline as each screen changes.
+
+| Surface | Implemented today | Target for DEV-1041 |
+| --- | --- | --- |
+| Home and menu | Catalog preview, Products and Pricing links | Use variant C with the full catalog on the locale home page. The logo returns home. Keep both workshops, Subscriptions, account and language selection reachable on mobile. Link Blog to the separate app at `/ru/blog` in every locale. |
+| Discovery | Catalog and a shared product detail route | Link each tool to its workshop and product details. Offer one task per tool inside each workshop. |
+| Guest account | Header dialog and direct account entry | Use the localized account page for sign-in and registration. Return to the original Portal action after authentication. |
+| Public `/[locale]/pricing` | Localized placeholder | Show Subscriptions with current individual offers for the two AI Workshop tools. |
+| Authenticated `/[locale]/account` | Purchase cards, access, usage and a shared billing Widget | Provide navigable Overview, Subscriptions, History and Profile sections for the signed-in user. |
+
+### Catalog and workshops
+
+- Show the six tools from both workshops on the home page. Combine search
+  with a task filter for analysis and review, client writing, documents or
+  prompts. Keep the category in the URL (e.g. `?category=prompts`) so a
+  shared link restores the filter. Distinguish no matches
+  from an incomplete or unavailable catalog. Keep `/[locale]/products` and
+  existing product URLs working. The A/B/C switcher is for design review only.
+- Each compact card has a short description, a result example and one primary
+  action linking to that product's Portal details. Show prices and remaining
+  usage only when applicable and backed by real data. Above each home card,
+  link to its workshop. List both workshops in the main menu.
+- Selecting a workshop task scrolls to its card, highlights it and moves
+  keyboard focus there. Provide four tasks in the Freelancer workshop and two
+  in the AI Workshop. Users choose a mode inside the tool. Workshop tasks
+  and cards require no direct mode links or Kernel changes.
+
+### Products and actions
+
+- **Freelancer workshop** — Brief Decoder, ProposalAI, Client Update Writer
+  and Acceptance Builder stay visible. Omit new purchase actions across the
+  Portal, including product details. Preserve existing grants and launches.
+- **AI Workshop** — offer only Document Summary and Prompt Optimizer
+  for individual purchase. Each requires its own current LBX offer and
+  purchase flow. Do not show multi-selection, combined prices, bundles,
+  discounts for buying together, demo prices, free runs or unlimited usage.
+- Resolve each card through the real `product_id` and backend mapping. Mockup
+  directories are examples. Decide visibility, launch and purchase separately.
+  Verify access and the owning service's launch destination before offering a
+  launch. A missing offer must not hide a product or revoke an existing right.
+  Confirm external launches separately in DEV-1042 steps 3.1 and 3.2.
+- Keep the existing review, consent, verified purchase selection and payment
+  Widget flow. [ADR 0005](architecture/decisions/0005-external-billing-boundary.md)
+  and the billing precedence below still govern sale admission and access.
+
+### Account and forms
+
+- **Overview** shows available products, access states and supported launches.
+- **Subscriptions** shows owned purchases, their status and supported management
+  actions. Keep past purchases available independently of current offers.
+- **History** lists the user's saved results newest first. Reopen the selected
+  result in the original tool without a new run or charge. Usage counters and
+  purchase records cannot supply results. This needs the history and reopen
+  contracts with Kernel and each external service in DEV-1042 step 5.
+- **Profile** shows actual account data and available account actions.
+
+Handle loading, empty and error states separately. Preserve unknown states
+when a source is unavailable. Direct links to a new task in a specific mode
+are optional for the cabinet. Confirm the need in steps 4.1–4.2 before
+requesting step 2.3 from Kernel. Reopening a saved result stays in step 5.
+
+For guests, route the header and subscription sign-in actions to
+`/[locale]/account`. Use the shared sign-in and registration tabs with
+password visibility controls and field errors. Keep optional name fields,
+generated RU consent text and links, both initially unchecked agreements,
+sessions and all seven locales. Follow the existing [password policy](../apps/api/app/domains/identity/passwords.py)
+for registration and password replacement (12–128 characters). Omit the
+demo's extra character requirements. Preserve login validation and the
+existing forgot-password, reset-password and email verification routes.
+
+After a successful sign-in or registration, restore the originating Portal
+page, locale and selected product when available. Use the account as the fallback
+for missing or invalid destinations. Returning from sign-in never submits
+a purchase, opens the payment Widget or launches a tool automatically.
+Preserve the [existing purchase continuation rules](product/ru-mvp.md#primary-journey-and-account-states).
+
+## Current scope and billing authority
+
 The current `ru` surface is product-centric: product-first home and discovery,
-detail pages keyed by Kernel `product_id`, presentation-only pricing
+detail pages keyed by source `product_id`, presentation-only pricing
 navigation, direct auth entry, and an authenticated cabinet led by the user’s
 held accepted purchases. Brief cards link to product details and the full
 catalog remains one link away. Identity/verification/logout context supports
@@ -73,9 +159,9 @@ UI/data-ownership matrix, implemented ANY-504 Steps 6–9 and remaining Step 10 
 External Billing owns commercial billing truth and lifecycle. The Portal owns
 current identity/legal, the billing anti-corruption, subscription
 observation/projection, reconciliation/recovery and local paid-access authority.
-Portal delivers revisioned invalidations to Kernel. Platform Kernel owns technical
-product/metric identity,
-actual usage, and quota enforcement.
+Portal delivers revisioned invalidations to configured recipients. Each product
+backend owns its technical product and metric identity, actual usage and quota
+enforcement. Kernel is the first implemented consumer.
 The historically named “Payments Portal” component in the accepted ADR/design
 records maps to this Portal backend boundary; the accepted amendment changes
 only their source-read/admission strategy.
@@ -83,7 +169,7 @@ only their source-read/admission strategy.
 ## Implemented
 
 - Locale-prefixed product-first home, public catalog and detail pages at
-  `/[locale]/products/[product_id]`, using Kernel identity and live selected LBX
+  `/[locale]/products/[product_id]`, using configured technical sources and selected LBX
   offers through the Portal catalog API. Immutable links/history are in PostgreSQL.
   New purchase admission independently revalidates sources and consent.
 - `/[locale]/pricing` and localized public Pricing navigation as presentation
@@ -101,7 +187,7 @@ only their source-read/admission strategy.
   or usage reads, even if the purchase list is empty or temporarily unavailable.
   Development quantities are explicitly SIMULATED and excluded from production usage reads.
   Configured-source usage shows actual counters/read time independently of access.
-- The approved RU mockup's product/visual direction encoded by evolved Bundle 3
+- The ANY-539 visual direction encoded by Bundle 3
   and applied across the active Portal: navy/amber, flat dark panels, thin
   borders, compact radii/spacing and Manrope (the ANY-636 basic Cyrillic coverage
   correction). Demo business, metrics,
@@ -172,14 +258,14 @@ trust boundary under ANY-541.
 - Legal drafts are not represented as counsel-approved documents.
 - `document-summary` and `prompt-optimizer` were frontend presentation/route
   slugs in historical 4F, not authoritative technical IDs. Current catalog
-  routes use Kernel `product_id` through the Portal API and immutable mapping.
-  Technical product/metric identity comes from Platform Kernel;
-  commercial offers come from External Billing.
+  routes use the configured backend's `product_id` through the Portal API.
+  Commercial offers come from External Billing through approved mappings.
 - Historical 4F discovery CTAs open product detail/account surfaces. ANY-709
   adds purchase preparation and verified payment in the cabinet. Product
   execution follows the separate paid launch flow.
-- Pricing navigation and its unavailable placeholder establish presentation
-  topology only. Published offer terms use the ANY-504 Step 6 Portal path;
+- The current pricing placeholder is presentation only. The
+  [planned Subscriptions page](#planned-portal-redesign) uses the same billing
+  authority as product details. Published offer terms use the ANY-504 Step 6 Portal path;
   current sellability and genuine enablement retain the source/approval gates;
   ANY-709 implements Step 7 purchase/Widget behavior. Dated acceptance evidence
   belongs to ANY-709.
