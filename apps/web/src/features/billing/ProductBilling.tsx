@@ -72,6 +72,7 @@ function ProductSession({ productId, offerAvailable, headingLevel }: { productId
     return () => { active = false; unsubscribe(); };
   }, [attempt]);
   if (session.kind === "user") return <PurchasePanel key={session.user.user_id} productId={productId} offerAvailable={offerAvailable} user={session.user} headingLevel={headingLevel} />;
+  if (!offerAvailable && session.kind !== "failed") return null;
   return <section className="purchase-panel" aria-label={t("title")}>
     {session.kind === "loading" ? <p role="status">{t("loading")}</p> : <>
       <p role={session.kind === "failed" ? "alert" : undefined}>{t(session.kind === "guest" ? "guest" : "sessionFailed")}</p>
@@ -327,6 +328,8 @@ function PurchasePanel({ productId, offerAvailable, user, headingLevel }: { prod
     });
   }
 
+  if (!offerAvailable && (!user.email_verified || state.kind === "none")) return null;
+
   const reviewMessage = oneTime && needsRecovery
     ? purchase.reason === "one_time_payment_review" ? "paymentReview"
       : purchase.reason === "purchase_terms_changed_after_preparation" ? "preparedTermsReview" : null
@@ -350,7 +353,7 @@ function PurchasePanel({ productId, offerAvailable, user, headingLevel }: { prod
       <Link className="btn-secondary" href="/account">{t("verifyAction")}</Link>
     </> : <>
       <div className="purchase-actions">
-        {(state.kind === "none" || released) && <button ref={buyButton} className="btn-primary" type="button" disabled={working || !offerAvailable} onClick={() => void review()}>{t("buy")}</button>}
+        {offerAvailable && (state.kind === "none" || released) && <button ref={buyButton} className="btn-primary" type="button" disabled={working} onClick={() => void review()}>{t("buy")}</button>}
         {(state.kind === "unavailable" || state.kind === "review" || purchase) &&
           <button ref={refreshButton} className="btn-secondary" type="button" aria-disabled={working} onClick={() => void refresh()}>{t("refresh")}</button>}
       </div>

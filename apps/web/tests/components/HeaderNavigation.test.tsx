@@ -1,4 +1,4 @@
-import { screen } from "@testing-library/react";
+import { fireEvent, screen } from "@testing-library/react";
 import { describe, expect, it } from "vitest";
 
 import { SUPPORTED_ROUTE_LOCALES } from "@/generated/locales";
@@ -23,61 +23,38 @@ const messageCatalogs = {
 };
 
 describe("HeaderNavigation", () => {
-  it.each(SUPPORTED_ROUTE_LOCALES)(
-    "renders only localized Products and Pricing links in %s",
-    (locale) => {
-      const messages = messageCatalogs[locale];
-      globalThis.__NEXT_INTL_PATHNAME__ = "/pricing";
-      renderWithIntl(<HeaderNavigation />, {
-        locale,
-        messages: { Navigation: messages.Navigation }
-      });
-
-      expect(screen.getAllByRole("link")).toHaveLength(2);
-      const pricingLink = screen.getByRole("link", {
-        name: messages.Navigation.pricing
-      });
-      const productsLink = screen.getByRole("link", {
-        name: messages.Navigation.products
-      });
-      expect(pricingLink).toHaveAttribute("href", `/${locale}/pricing`);
-      expect(pricingLink).toHaveAttribute("aria-current", "page");
-      expect(productsLink).toHaveAttribute("href", `/${locale}/products`);
-      expect(productsLink).not.toHaveAttribute("aria-current");
-    }
-  );
-
-  it.each([
-    ["/products", "page"],
-    ["/products/document-summary", "location"],
-    ["/products/prompt-optimizer", "location"]
-  ])("keeps the product section active on %s", (pathname, current) => {
-    globalThis.__NEXT_INTL_PATHNAME__ = pathname;
-    renderWithIntl(<HeaderNavigation />, {
-      locale: "ru",
-      messages: { Navigation: ruMessages.Navigation }
+  it.each(SUPPORTED_ROUTE_LOCALES)("links only to the fixed blog and discloses actions in %s", (locale) => {
+    const { Navigation } = messageCatalogs[locale];
+    renderWithIntl(<HeaderNavigation logo="AnytoolAI"><button>Account</button></HeaderNavigation>, {
+      locale, messages: { Navigation }
     });
-
-    const productsLink = screen.getByRole("link", { name: "AI-утилиты" });
-    expect(productsLink).toHaveAttribute("href", "/ru/products");
-    expect(productsLink).toHaveAttribute("aria-current", current);
-    expect(
-      screen.getByRole("link", { name: "Тарифы" })
-    ).not.toHaveAttribute("aria-current");
+    expect(screen.getAllByRole("link")).toHaveLength(2);
+    expect(screen.getByRole("link", { name: "AnytoolAI" })).toHaveAttribute("href", `/${locale}`);
+    expect(screen.getByRole("link", { name: Navigation.blog })).toHaveAttribute("href", "https://anytoolai.ru/ru/blog");
+    const button = screen.getByRole("button", { name: Navigation.openMenu });
+    expect(button).toHaveAttribute("aria-expanded", "false");
+    fireEvent.click(button);
+    expect(button).toHaveAccessibleName(Navigation.closeMenu);
+    expect(button).toHaveAttribute("aria-expanded", "true");
+    const account = screen.getByRole("button", { name: "Account" });
+    expect(document.getElementById(button.getAttribute("aria-controls")!)).toContainElement(account);
+    account.focus();
+    fireEvent.keyDown(account, { key: "Escape" });
+    expect(button).toHaveFocus();
+    expect(button).toHaveAttribute("aria-expanded", "false");
   });
 
-  it.each(["/", "/account", "/products-archive", "/pricing-preview"])(
-    "does not highlight another section on %s",
-    (pathname) => {
-      globalThis.__NEXT_INTL_PATHNAME__ = pathname;
-      renderWithIntl(<HeaderNavigation />, {
-        locale: "ru",
-        messages: { Navigation: ruMessages.Navigation }
-      });
-
-      for (const link of screen.getAllByRole("link")) {
-        expect(link).not.toHaveAttribute("aria-current");
-      }
-    }
-  );
+  it("closes on link navigation without unmounting its controls", () => {
+    renderWithIntl(<HeaderNavigation logo="Home"><button>Account</button></HeaderNavigation>, {
+      locale: "en", messages: enMessages
+    });
+    const account = screen.getByRole("button", { name: "Account" });
+    const toggle = screen.getByRole("button", { name: enMessages.Navigation.openMenu });
+    fireEvent.click(toggle);
+    const home = screen.getByRole("link", { name: "Home" });
+    home.addEventListener("click", (event) => event.preventDefault(), { once: true });
+    fireEvent.click(home);
+    expect(toggle).toHaveAttribute("aria-expanded", "false");
+    expect(account).toBeInTheDocument();
+  });
 });

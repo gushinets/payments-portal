@@ -1,5 +1,7 @@
+import { blogUrl } from "./navigation-links";
 import Image from "next/image";
-import Link from "next/link";
+import LegalLink from "next/link";
+import { Link } from "@/i18n/navigation";
 import { getTranslations } from "next-intl/server";
 
 export type FooterContent = {
@@ -119,42 +121,49 @@ export async function Footer({
   legalLinks,
   paymentMethods
 }: FooterContent) {
-  const t = await getTranslations("Footer");
+  const [t, nav, auth] = await Promise.all([
+    getTranslations("Footer"), getTranslations("Navigation"), getTranslations("Auth.header")
+  ]);
 
   return (
-    <footer className="footer">
-      <div className="footer-inner">
-        <div>
-          <p className="footer-text">
-            <strong lang="ru">{seller.name}</strong>
-            <br />
-            {t("registrationNumbers", {
-              inn: seller.inn,
-              ogrnip: seller.ogrnip
-            })}
-            <br />
-            {t.rich("legalAddress", {
-              address: seller.address,
-              addressValue: (chunks) => <span lang="ru">{chunks}</span>
-            })}
-            <br />
-            {t.rich("supportEmail", {
-              supportEmail,
-              email: (chunks) => (
-                <a className="inline-link" href={`mailto:${supportEmail}`}>
-                  {chunks}
-                </a>
-              )
-            })}
-          </p>
-          <div className="footer-links" aria-label={t("legalLinksAriaLabel")}>
-            {legalLinks.map((link) => (
-              <Link href={link.href} key={link.href} lang="ru">
-                {link.label}
-              </Link>
-            ))}
-          </div>
+    <footer className="site-footer">
+      <div className="container site-footer__grid">
+        <div className="site-footer__brand">
+          <strong>{t("brand")}</strong>
+          <p>{t("description")}</p>
         </div>
+        <nav aria-label={t("service")}>
+          <p className="site-footer__title">{t("service")}</p>
+          <ul className="site-footer__links">
+            <li><Link href="/">{t("home")}</Link></li>
+            <li><Link href="/products">{t("catalog")}</Link></li>
+            <li><a href={blogUrl}>{nav("blog")}</a></li>
+            <li><Link href="/account">{auth("account")}</Link></li>
+            <li><Link href="/welcome">{t("about")}</Link></li>
+          </ul>
+        </nav>
+        <nav aria-label={t("legalLinksAriaLabel")}>
+          <p className="site-footer__title">{t("documents")}</p>
+          <ul className="site-footer__links footer-links">
+            {legalLinks.map((link) => (
+              <li key={link.href}>
+                <LegalLink href={link.href} lang="ru" hrefLang="ru">{link.label}</LegalLink>
+              </li>
+            ))}
+          </ul>
+        </nav>
+      </div>
+      <div className="container site-footer__seller">
+        <p><strong lang="ru">{seller.name}</strong></p>
+        <p>{t("registrationNumbers", { inn: seller.inn, ogrnip: seller.ogrnip })}</p>
+        <p>{t.rich("legalAddress", {
+          address: seller.address,
+          addressValue: (chunks) => <span lang="ru">{chunks}</span>
+        })}</p>
+        <p>{t.rich("supportEmail", {
+          supportEmail,
+          email: (chunks) => <a href={`mailto:${supportEmail}`}>{chunks}</a>
+        })}</p>
         {paymentMethods.length > 0 ? (
           <div className="footer-payments">
             <p className="footer-text">{t("paymentMethodsTitle")}</p>

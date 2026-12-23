@@ -18,14 +18,19 @@ page composition and commercial behavior until their assigned stages.
 
 ## Home, catalog and product detail
 
-- Keep the current centered hero, actions and catalog preview. Use the
-  32–48px display scale at weight 900 with the display line height.
-  Home C composition, search and live filtering belong to later stages.
-- Use translucent cards with the shared card radius and 16px grid gap.
-  Keep existing semantic links and actions. The compact shared card and
-  workshop navigation belong to DEV-1068 step 3.
-- Keep the desktop product-detail preview beside its content and stack
-  on mobile. Preserve real product facts, availability and destinations.
+- Home C uses a centered 32–56px display heading at weight 900. The
+  dedicated catalog uses a 32–64px heading and a shorter introduction. Both share search, task
+  filters, a result count and the six compact cards.
+- Keep each plain workshop label above its card. Align Open actions across
+  each row and stack the two columns at 860px. Show the full example in
+  details alongside available commercial information. Use the same formatted
+  sample for each tool in the compact and expanded views. Keep the cookie
+  notice in the document flow above discovery pages and known tool details.
+- At 1100px and below, group Blog, language and account actions under the
+  menu button. Keep the linked logo visible. Separate working destinations
+  from the legal links in the footer and stack the columns at 760px. About
+  includes a static Brief Decoder input and result, three numbered steps
+  and four project cards that lead to the existing product details.
 
 ## Account and authentication
 

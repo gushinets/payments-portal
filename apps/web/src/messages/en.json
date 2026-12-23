@@ -6,7 +6,11 @@
     "localeSwitcher": {
       "summaryAriaLabel": "Choose language. Current language: {language}",
       "menuAriaLabel": "Choose language"
-    }
+    },
+    "blog": "Blog",
+    "openMenu": "Open menu",
+    "closeMenu": "Close menu",
+    "skip": "Skip to content"
   },
   "Pricing": {
     "title": "Pricing",
@@ -262,25 +266,18 @@
     "settingsAction": "Settings"
   },
   "Home": {
-    "eyebrow": "AI tools",
+    "eyebrow": "AI-powered web tools",
     "hero": {
-      "heading": "AI tools for <em>everyday work</em>",
-      "description": "Explore enabled AI tools and open details for current terms. Choose a tool for your task.",
-      "primaryAction": "Open account",
-      "secondaryAction": "Explore tools"
-    },
-    "products": {
-      "eyebrow": "Collection",
-      "title": "AI utilities",
-      "description": "Published AI tools and their terms in one place.",
-      "action": "View all tools"
+      "heading": "Work texts in a minute, not an evening",
+      "description": "Decode a brief, reply to a client, condense a long document, polish a prompt: each task has its own tool, right in your browser.",
+      "note": "Free runs in every tool, no card needed."
     }
   },
   "CatalogPreview": {
-    "partial": "Part of the catalog is temporarily unavailable.",
-    "loading": "Loading products…",
+    "partial": "Some purchase terms are temporarily unavailable.",
+    "loading": "Loading purchase terms…",
     "empty": "No enabled products are available.",
-    "failed": "Products or current offers are unavailable. Try again.",
+    "failed": "Could not load purchase terms. Try again.",
     "retry": "Try again",
     "notFound": "This product is unavailable.",
     "ambiguous": "Unavailable: more than one approved offer exists for this product.",
@@ -326,8 +323,8 @@
   "Catalog": {
     "page": {
       "eyebrow": "Catalog",
-      "title": "AI utilities",
-      "description": "Explore enabled products and open details for current billing values."
+      "title": "All AnytoolAI tools",
+      "description": "Tools from both workshops on one page. Pick a task or find a tool by name."
     },
     "signInAction": "Open account",
     "backToCatalog": "Back to products",
@@ -356,8 +353,8 @@
       "documentSummary": {
         "name": "Document Summary",
         "type": "Chrome extension",
-        "tagline": "Instant summaries of any document",
-        "description": "The extension quickly summarizes documents and web pages without unnecessary manual steps.",
+        "tagline": "Document summary",
+        "description": "Pulls the gist, figures, dates and owned action items out of a long document.",
         "detail": {
           "previewCaption": "Documents and their summaries",
           "focus": {
@@ -372,13 +369,18 @@
             "title": "Fewer manual steps",
             "description": "Helps you get a summary without unnecessary manual steps."
           }
-        }
+        },
+        "example": "The pilot worked: 61% of conversations closed without an agent, replies in 20 seconds.",
+        "bar": "Summary",
+        "update": "Update the knowledge base by March 20",
+        "decision": "Decide on email by March 25",
+        "summary": "6 figures · 3 action items"
       },
       "promptOptimizer": {
         "name": "Prompt Optimizer",
         "type": "Chrome extension",
-        "tagline": "Improve AI prompts in one click",
-        "description": "The extension improves prompts in the interface you already use and shows exactly what changed.",
+        "tagline": "Prompt improvement",
+        "description": "Adds a role, facts, requirements and an output format to a prompt, and shows what changed.",
         "detail": {
           "previewCaption": "Prompts and their improvement",
           "focus": {
@@ -393,10 +395,64 @@
             "title": "Visible changes",
             "description": "The extension shows exactly what improved in your prompt."
           }
-        }
+        },
+        "example": "You are the SMM editor of an online school.",
+        "bar": "Improved prompt",
+        "changes": "4 changes",
+        "task": "Task: an Instagram post about the course start.",
+        "format": "Output format: the post text only."
+      },
+      "briefDecoder": {
+        "name": "Brief Decoder",
+        "bar": "Decoded brief",
+        "tagline": "Brief analysis",
+        "description": "Finds what the brief is missing and drafts questions for the client.",
+        "example": "4 clarifying questions",
+        "goal": "Goal",
+        "goalValue": "Bakery website",
+        "deadline": "Deadline",
+        "deadlineValue": "“before the holidays”",
+        "budget": "Budget",
+        "budgetValue": "Not provided"
+      },
+      "proposalAi": {
+        "name": "ProposalAI",
+        "tagline": "Client proposal",
+        "description": "Writes a ready-to-send proposal from the brief and your experience.",
+        "example": "Hi Dana, I’d love to help with your landing page redesign. Two revision rounds, delivered in three weeks. Let’s set up a quick call to confirm scope.",
+        "bar": "Proposal",
+        "tone": "Tone: warm"
+      },
+      "clientUpdateWriter": {
+        "name": "Client Update Writer",
+        "tagline": "Client messages",
+        "description": "Drafts a project message to your client in the tone you choose.",
+        "example": "Happy to add a blog. It is outside the agreed scope, so I will send an estimate today…",
+        "update": "Update",
+        "replyDraft": "Reply Draft",
+        "prepaidRequest": "Prepaid Request",
+        "incoming": "Could we also add a blog? And finish a week earlier?"
+      },
+      "acceptanceBuilder": {
+        "name": "Acceptance Builder",
+        "tagline": "Acceptance criteria",
+        "description": "Pins down how the client will accept the work and checks the result against it.",
+        "example": "Partially meets expectations",
+        "bar": "Deliverable check",
+        "scope": "Scope",
+        "scopeValue": "match",
+        "requirements": "Requirements",
+        "requirementsValue": "partial",
+        "completeness": "Completeness",
+        "completenessValue": "partial"
       }
     },
-    "detailsAction": "Learn more"
+    "detailsAction": "Learn more",
+    "example": "Sample result",
+    "workshops": {
+      "freelancer": "Freelancer’s Workshop",
+      "ai": "AI Workshop"
+    }
   },
   "Footer": {
     "registrationNumbers": "INN (ИНН): {inn} · OGRNIP (ОГРНИП): {ogrnip}",
@@ -404,7 +460,14 @@
     "supportEmail": "Support email: <email>{supportEmail}</email>",
     "legalLinksAriaLabel": "Legal documents in Russian",
     "paymentMethodsTitle": "Supported payment methods",
-    "paymentMethodsAriaLabel": "Payment methods"
+    "paymentMethodsAriaLabel": "Payment methods",
+    "brand": "AnytoolAI",
+    "about": "About",
+    "service": "Sections",
+    "catalog": "All tools",
+    "description": "Freelancer’s Workshop and AI Workshop: fast and in one place, from the client brief to delivery, from a document to a ready prompt.",
+    "home": "Home",
+    "documents": "Documents"
   },
   "Metadata": {
     "title": "AnytoolAI — Digital services",
@@ -518,5 +581,69 @@
     "loading": "Authorizing…",
     "failed": "Could not authorize. Check your session and try again.",
     "rateLimited": "Too many authorization requests. Please try again later."
+  },
+  "Discovery": {
+    "title": "Catalog",
+    "search": "Find a tool",
+    "clear": "Clear search",
+    "task": "Task",
+    "categories": {
+      "all": "All",
+      "analysis": "Analysis and checks",
+      "client_texts": "Texts for clients",
+      "documents": "Documents",
+      "prompts": "Prompts"
+    },
+    "open": "Open",
+    "openTool": "Open {title}",
+    "count": "Tools found — {count}",
+    "empty": "Nothing found",
+    "emptyHint": "Try another word or choose “All”."
+  },
+  "Welcome": {
+    "heading": "All your client work, fast and in one place",
+    "intro": "AnytoolAI has two workshops. One helps you manage projects and communicate with clients. The other helps you read documents and give AI clearer instructions.",
+    "action": "Explore the catalog",
+    "audienceTitle": "Who it is for",
+    "audience": "Freelancers, small studios and anyone who works with text and uses AI for everyday tasks.",
+    "tasks": "What we take over",
+    "workflow": "How it works",
+    "choose": "Choose a task in the catalog and open a tool.",
+    "prepare": "Prepare the source text, such as a client email or your notes.",
+    "review": "Check the result against the source and edit it before sharing.",
+    "demo": "What you get",
+    "input": "What you enter",
+    "brief": "We need a new website for our bakery. Something modern, like our competitors have. We want it live before the holiday season. Please send your price.",
+    "briefLabel": "Client brief",
+    "chooseTitle": "Choose a tool",
+    "prepareTitle": "Prepare your text",
+    "reviewTitle": "Check the result",
+    "note": "No card. Every tool has a one-click example.",
+    "output": "What you get",
+    "collection": "From brief to delivery",
+    "collectionLead": "Four tools cover the whole project. Use them in order or on their own.",
+    "step": "Step {n}",
+    "briefDecoder": {
+      "title": "A vague brief",
+      "text": "We show what is missing and prepare questions for the client.",
+      "step": "Decode the brief and ask the client before you start."
+    },
+    "proposalAi": {
+      "title": "Replying to a project",
+      "text": "We build a proposal from the brief and your real experience.",
+      "step": "Send a proposal based on your real experience."
+    },
+    "clientUpdateWriter": {
+      "title": "Messages",
+      "text": "We write updates, replies to change requests and prepayment requests in the right tone.",
+      "step": "Keep the client posted, answer change requests and ask for prepayment."
+    },
+    "acceptanceBuilder": {
+      "title": "Delivery",
+      "text": "We draft acceptance criteria and check the result against them.",
+      "step": "Agree on acceptance criteria and check the work before delivery."
+    },
+    "ai": "Find deadlines and owners in a report or turn a rough idea into a precise prompt.",
+    "freelancer": "Analyze a brief, write a proposal, share progress and check the work before delivery."
   }
 }

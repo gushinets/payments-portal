@@ -1,4 +1,4 @@
-import { expect, test } from "./portal-test";
+import { expect, openHeader, test } from "./portal-test";
 import { request as playwrightRequest } from "@playwright/test";
 import AxeBuilder from "@axe-core/playwright";
 import ruMessages from "../src/messages/ru.json";
@@ -58,7 +58,7 @@ for (const failure of ["503", "network failure", "timeout"] as const) {
 
     await expect(account.getByRole("heading", { name: ruMessages.Auth.dialogTitle })).toBeVisible();
     await expect(account.getByLabel("Email")).toBeVisible();
-    await expect(page.getByRole("banner").getByRole("button", { name: "Войти", exact: true })).toBeEnabled();
+    await expect((await openHeader(page)).getByRole("button", { name: "Войти", exact: true })).toBeEnabled();
     expect(await page.evaluate((key) => localStorage.getItem(key), sessionStorageKey)).toBeNull();
     expect(await page.evaluate(() => sessionStorage.getItem("local-sign-out-events"))).toBe("1");
     expect(await page.evaluate(() => sessionStorage.getItem("local-sign-out-event-token"))).toBe("removed");

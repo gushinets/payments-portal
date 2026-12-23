@@ -1,4 +1,4 @@
-import { expect, test } from "./portal-test";
+import { expect, openHeader, test } from "./portal-test";
 
 import ruMessages from "../src/messages/ru.json";
 
@@ -36,7 +36,7 @@ for (const entry of ["account", "header"] as const) {
       await page.goto(entry === "account" ? "/ru/account" : "/ru");
       await page.getByRole("button", { name: ruMessages.CookieBanner.acceptAction, exact: true }).click();
       if (entry === "header") {
-        await page.getByRole("banner").getByRole("button", { name: "Войти", exact: true }).click();
+        await (await openHeader(page)).getByRole("button", { name: "Войти", exact: true }).click();
       }
       const scope = entry === "account"
         ? page.getByRole("main")

@@ -20,3 +20,13 @@ export const test = base.extend({
     await provideContext(context);
   }
 });
+
+export async function openHeader(page: import("@playwright/test").Page) {
+  const banner = page.getByRole("banner");
+  const toggle = banner.locator(".menu-toggle");
+  if (await toggle.isVisible() && await toggle.getAttribute("aria-expanded") === "false") {
+    await toggle.click();
+    await base.expect(toggle).toHaveAttribute("aria-expanded", "true");
+  }
+  return banner;
+}

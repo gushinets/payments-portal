@@ -27,8 +27,11 @@ function renderEntry(entry: string) {
   });
 }
 async function login(entry: string, root = document.body, emailAddress = "old@example.com", mode: "login" | "register" = "login") {
+  if (entry === "header") {
+    fireEvent.click(await within(root).findByRole("button", { name: "Войти" }));
+    root = await screen.findByRole("dialog");
+  }
   const form = within(root);
-  if (entry === "header") fireEvent.click(await form.findByRole("button", { name: "Войти" }));
   if (mode === "register") fireEvent.click(await form.findByRole("button", { name: ruMessages.Auth.modes.register }));
   const email = await form.findByLabelText("Email");
   fireEvent.change(email, { target: { value: emailAddress } });
@@ -39,6 +42,7 @@ async function login(entry: string, root = document.body, emailAddress = "old@ex
   }
   fireEvent.submit(email.closest("form")!);
   await waitFor(() => expect(fetchMock.mock.calls.some(([url, options]) => String(url).endsWith(`/api/auth/${mode}`) && String(options?.body).includes(emailAddress))).toBe(true));
+  return root;
 }
 function changeSession(token: string | null, event: "same-tab" | "storage" = "same-tab", key: string | null = sessionStorageKey) {
   if (token) window.localStorage.setItem(sessionStorageKey, token);
@@ -177,10 +181,9 @@ describe.each(["account", "verification"])("%s and header auth ownership", (entr
     </>, { locale: "ru", messages: { Auth: ruMessages.Auth, Account: ruMessages.Account, Billing: ruMessages.Billing, Purchase: ruMessages.Purchase, CatalogPreview: ruMessages.CatalogPreview, EmailVerification: ruMessages.EmailVerification } });
     const page = screen.getByRole("main");
     const header = screen.getByRole("banner");
-    const firstRoot = first === "page" ? page : header;
-    const secondRoot = first === "page" ? header : page;
-    await login(first === "page" ? entry : "header", firstRoot);
-    await login(first === "page" ? "header" : entry, secondRoot, user.email, newerResult === "registration" ? "register" : "login");
+    const firstRoot = await login(first === "page" ? entry : "header", first === "page" ? page : header);
+    const secondRoot = await login(first === "page" ? "header" : entry, first === "page" ? header : page,
+      user.email, newerResult === "registration" ? "register" : "login");
     const listener = vi.fn();
     window.addEventListener(sessionChangedEvent, listener);
     const finishOlder = () => act(async () => older.resolve(olderResult === "failure"

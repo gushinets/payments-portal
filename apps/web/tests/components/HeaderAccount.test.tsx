@@ -90,6 +90,18 @@ describe("header account session", () => {
     vi.unstubAllGlobals();
   });
 
+  it("keeps the dialog outside the disclosure and restores focus on Escape", async () => {
+    const { container } = renderHeaderAccount();
+    const login = await screen.findByRole("button", { name: "Войти" });
+    fireEvent.click(login);
+    const dialog = screen.getByRole("dialog");
+    expect(container).not.toContainElement(dialog);
+    expect(dialog).toHaveFocus();
+    fireEvent.keyDown(dialog, { key: "Escape" });
+    expect(dialog).not.toBeInTheDocument();
+    expect(login).toHaveFocus();
+  });
+
   it.each([true, false])("submits modal login once with Enter (email verified: %s)", async (emailVerified) => {
     const user = userEvent.setup();
     fetchMock.mockImplementation(async (input) => jsonResponse(

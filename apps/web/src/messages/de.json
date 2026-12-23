@@ -6,7 +6,11 @@
     "localeSwitcher": {
       "summaryAriaLabel": "Sprache wählen. Aktuelle Sprache: {language}",
       "menuAriaLabel": "Sprache wählen"
-    }
+    },
+    "blog": "Blog",
+    "openMenu": "Menü öffnen",
+    "closeMenu": "Menü schließen",
+    "skip": "Zum Inhalt springen"
   },
   "Pricing": {
     "title": "Preise",
@@ -262,25 +266,18 @@
     "settingsAction": "Einstellungen"
   },
   "Home": {
-    "eyebrow": "KI-Tools",
+    "eyebrow": "KI-Tools im Browser",
     "hero": {
-      "heading": "KI-Werkzeuge für <em>den Arbeitsalltag</em>",
-      "description": "Entdecken Sie aktive KI-Tools und deren aktuelle Bedingungen in den Details. Wählen Sie ein Tool für Ihre Aufgabe.",
-      "primaryAction": "Konto öffnen",
-      "secondaryAction": "Werkzeuge entdecken"
-    },
-    "products": {
-      "eyebrow": "Sammlung",
-      "title": "KI-Werkzeuge",
-      "description": "Veröffentlichte KI-Tools und ihre Konditionen an einem Ort.",
-      "action": "Alle Werkzeuge"
+      "heading": "Texte für die Arbeit in einer Minute statt an einem ganzen Abend",
+      "description": "Ein Briefing prüfen, einem Kunden antworten, lange Dokumente zusammenfassen oder Prompts verbessern – für jede Aufgabe gibt es ein eigenes Tool im Browser.",
+      "note": "Jedes Tool kostenlos ausprobieren, ohne Kreditkarte."
     }
   },
   "CatalogPreview": {
-    "partial": "Ein Teil des Katalogs ist vorübergehend nicht verfügbar.",
-    "loading": "Produkte werden geladen…",
+    "partial": "Einige Kaufbedingungen sind vorübergehend nicht verfügbar.",
+    "loading": "Kaufbedingungen werden geladen…",
     "empty": "Keine aktiven Produkte verfügbar.",
-    "failed": "Produkte oder aktuelle Angebote nicht verfügbar. Erneut versuchen.",
+    "failed": "Kaufbedingungen konnten nicht geladen werden. Versuche es erneut.",
     "retry": "Erneut versuchen",
     "notFound": "Dieses Produkt ist nicht verfügbar.",
     "ambiguous": "Nicht verfügbar: Für dieses Produkt gibt es mehrere genehmigte Angebote.",
@@ -326,8 +323,8 @@
   "Catalog": {
     "page": {
       "eyebrow": "Katalog",
-      "title": "KI-Werkzeuge",
-      "description": "Entdecken Sie aktive Produkte und ihre aktuellen Abrechnungsbedingungen."
+      "title": "Alle AnytoolAI-Tools",
+      "description": "Beide Werkstätten auf einer Seite. Wähle eine Aufgabe oder suche nach einem Tool."
     },
     "signInAction": "Konto öffnen",
     "backToCatalog": "Zurück zu den Produkten",
@@ -356,8 +353,8 @@
       "documentSummary": {
         "name": "Document Summary",
         "type": "Chrome-Erweiterung",
-        "tagline": "Sofortige Zusammenfassungen für jedes Dokument",
-        "description": "Die Erweiterung fasst Dokumente und Webseiten schnell und ohne unnötige manuelle Schritte zusammen.",
+        "tagline": "Dokumentzusammenfassung",
+        "description": "Ermittelt Kernaussagen, Zahlen, Termine und Aufgaben mit Verantwortlichen im Dokument.",
         "detail": {
           "previewCaption": "Dokumente und ihre Zusammenfassungen",
           "focus": {
@@ -372,13 +369,18 @@
             "title": "Weniger manuelle Schritte",
             "description": "Hilft Ihnen, eine Zusammenfassung ohne unnötige manuelle Schritte zu erhalten."
           }
-        }
+        },
+        "example": "Pilot erfolgreich: 61 % der Anfragen ohne Agent, Antwortzeit 20 Sekunden.",
+        "bar": "Zusammenfassung",
+        "update": "Wissensdatenbank bis 20. März aktualisieren",
+        "decision": "Bis 25. März über E-Mail entscheiden",
+        "summary": "6 Zahlen · 3 Aufgaben"
       },
       "promptOptimizer": {
         "name": "Prompt Optimizer",
         "type": "Chrome-Erweiterung",
-        "tagline": "KI-Prompts mit einem Klick verbessern",
-        "description": "Die Erweiterung verbessert Prompts direkt in Ihrer gewohnten Oberfläche und zeigt genau, was geändert wurde.",
+        "tagline": "Prompt verbessern",
+        "description": "Ergänzt Rolle, Fakten, Anforderungen und Ausgabeformat und zeigt die Änderungen.",
         "detail": {
           "previewCaption": "Prompts und ihre Verbesserung",
           "focus": {
@@ -393,10 +395,64 @@
             "title": "Sichtbare Änderungen",
             "description": "Die Erweiterung zeigt genau, was an Ihrem Prompt verbessert wurde."
           }
-        }
+        },
+        "example": "Du betreust Social Media für eine Online-Schule.",
+        "bar": "Verbesserter Prompt",
+        "changes": "4 Änderungen",
+        "task": "Aufgabe: Instagram-Beitrag zum Kursstart.",
+        "format": "Format: nur der Beitragstext."
+      },
+      "briefDecoder": {
+        "name": "Brief Decoder",
+        "bar": "Analyse des Briefings",
+        "tagline": "Briefing prüfen",
+        "description": "Finde Lücken im Briefing und bereite Rückfragen an den Kunden vor.",
+        "example": "4 Rückfragen",
+        "goal": "Ziel",
+        "goalValue": "Website einer Bäckerei",
+        "deadline": "Termin",
+        "deadlineValue": "„vor den Feiertagen“",
+        "budget": "Budget",
+        "budgetValue": "Nicht angegeben"
+      },
+      "proposalAi": {
+        "name": "ProposalAI",
+        "tagline": "Angebote erstellen",
+        "description": "Erstelle ein Angebot aus dem Briefing und deiner Erfahrung.",
+        "example": "Hallo Anna, eine Landingpage für Ihr Yogastudio mit einfacher Kursbuchung passt gut zu mir. Ich gestalte in Figma Seiten für kleine Dienstleister…",
+        "bar": "Vorschlag",
+        "tone": "Ton: freundlich"
+      },
+      "clientUpdateWriter": {
+        "name": "Client Update Writer",
+        "tagline": "Kundennachrichten",
+        "description": "Formuliere einen Projektbericht im passenden Ton.",
+        "example": "Gerne. Der Blog geht über den vereinbarten Umfang hinaus. Ich sende heute eine Schätzung.",
+        "update": "Update",
+        "replyDraft": "Antwortentwurf",
+        "prepaidRequest": "Vorauszahlungsanfrage",
+        "incoming": "Können wir einen Blog ergänzen und eine Woche früher fertig werden?"
+      },
+      "acceptanceBuilder": {
+        "name": "Acceptance Builder",
+        "tagline": "Abnahmekriterien",
+        "description": "Lege Abnahmekriterien fest und prüfe das Ergebnis daran.",
+        "example": "Erwartungen teilweise erfüllt",
+        "bar": "Prüfung der Arbeit",
+        "scope": "Umfang",
+        "scopeValue": "erfüllt",
+        "requirements": "Anforderungen",
+        "requirementsValue": "teilweise",
+        "completeness": "Vollständigkeit",
+        "completenessValue": "teilweise"
       }
     },
-    "detailsAction": "Mehr erfahren"
+    "detailsAction": "Mehr erfahren",
+    "example": "Beispielergebnis",
+    "workshops": {
+      "freelancer": "Freelancer-Werkstatt",
+      "ai": "KI-Werkstatt"
+    }
   },
   "Footer": {
     "registrationNumbers": "INN (ИНН): {inn} · OGRNIP (ОГРНИП): {ogrnip}",
@@ -404,7 +460,14 @@
     "supportEmail": "Support-E-Mail: <email>{supportEmail}</email>",
     "legalLinksAriaLabel": "Rechtsdokumente auf Russisch",
     "paymentMethodsTitle": "Unterstützte Zahlungsmethoden",
-    "paymentMethodsAriaLabel": "Zahlungsmethoden"
+    "paymentMethodsAriaLabel": "Zahlungsmethoden",
+    "brand": "AnytoolAI",
+    "about": "Über den Dienst",
+    "service": "Bereiche",
+    "catalog": "Alle Tools",
+    "description": "KI für Kundenprojekte, Dokumente und Prompts.",
+    "home": "Startseite",
+    "documents": "Dokumente"
   },
   "Metadata": {
     "title": "AnytoolAI — Digitale Dienste",
@@ -518,5 +581,69 @@
     "loading": "Autorisierung…",
     "failed": "Autorisierung fehlgeschlagen. Prüfen Sie Ihre Sitzung und versuchen Sie es erneut.",
     "rateLimited": "Zu viele Autorisierungsanfragen. Bitte versuchen Sie es später erneut."
+  },
+  "Discovery": {
+    "title": "Katalog",
+    "search": "Tool suchen",
+    "clear": "Suche löschen",
+    "task": "Aufgabe",
+    "categories": {
+      "all": "Alle",
+      "analysis": "Analyse und Prüfung",
+      "client_texts": "Kundentexte",
+      "documents": "Dokumente",
+      "prompts": "Prompts"
+    },
+    "open": "Öffnen",
+    "openTool": "Öffnen {title}",
+    "count": "Gefundene Tools — {count}",
+    "empty": "Nichts gefunden",
+    "emptyHint": "Versuchen Sie ein anderes Wort oder wählen Sie „Alle“."
+  },
+  "Welcome": {
+    "heading": "Die gesamte Kundenarbeit an einem Ort",
+    "intro": "AnytoolAI hat zwei Werkstätten. Eine hilft bei Projekten und der Kommunikation mit Kunden. Die andere hilft dir, Dokumente zu verstehen und der KI klare Anweisungen zu geben.",
+    "action": "Katalog öffnen",
+    "audienceTitle": "Für wen?",
+    "audience": "Für Freelancer, kleine Agenturen und alle, die mit Texten arbeiten und KI im Alltag einsetzen.",
+    "tasks": "Wobei wir helfen",
+    "workflow": "So funktioniert es",
+    "choose": "Wähle eine Aufgabe im Katalog und öffne ein Tool.",
+    "prepare": "Bereite den Ausgangstext vor, etwa eine Kundenmail oder eigene Notizen.",
+    "review": "Gleiche das Ergebnis mit dem Original ab und überarbeite es vor dem Versand.",
+    "demo": "So sieht das Ergebnis aus",
+    "input": "Ihre Eingabe",
+    "brief": "Wir brauchen eine neue Website für unsere Bäckerei. Modern, wie bei der Konkurrenz. Wir möchten vor den Feiertagen starten. Bitte nennen Sie uns Ihren Preis.",
+    "briefLabel": "Kundenbriefing",
+    "chooseTitle": "Tool wählen",
+    "prepareTitle": "Text vorbereiten",
+    "reviewTitle": "Ergebnis prüfen",
+    "note": "Keine Karte nötig. Jedes Tool hat ein Beispiel.",
+    "output": "Ihr Ergebnis",
+    "collection": "Vom Briefing zur Abgabe",
+    "collectionLead": "Nutzen Sie die vier Tools einzeln oder der Reihe nach.",
+    "step": "Schritt {n}",
+    "briefDecoder": {
+      "title": "Unklares Briefing",
+      "text": "Finde Lücken im Briefing und bereite Rückfragen an den Kunden vor.",
+      "step": "Briefing prüfen"
+    },
+    "proposalAi": {
+      "title": "Projektangebot",
+      "text": "Erstelle ein Angebot aus dem Briefing und deiner Erfahrung.",
+      "step": "Angebote erstellen"
+    },
+    "clientUpdateWriter": {
+      "title": "Kundenkommunikation",
+      "text": "Formuliere einen Projektbericht im passenden Ton.",
+      "step": "Kundennachrichten"
+    },
+    "acceptanceBuilder": {
+      "title": "Abgabe",
+      "text": "Lege Abnahmekriterien fest und prüfe das Ergebnis daran.",
+      "step": "Abnahmekriterien"
+    },
+    "ai": "Finde Fristen und Zuständigkeiten im Bericht oder formuliere aus einer Idee einen präzisen Prompt.",
+    "freelancer": "Prüfe ein Briefing, erstelle ein Angebot, berichte über Fortschritte und prüfe das Ergebnis vor der Übergabe."
   }
 }

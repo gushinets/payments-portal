@@ -1,4 +1,4 @@
-import { expect, test } from "./portal-test";
+import { expect, openHeader, test } from "./portal-test";
 import type { Locator } from "@playwright/test";
 
 const legalPaths = [
@@ -50,7 +50,7 @@ test("account registration asks to repeat password and opens legal docs in new t
 
 test("header registration legal docs open in new tabs", async ({ page }) => {
   await page.goto("/ru");
-  await page.getByRole("button", { name: /Войти/ }).click();
+  await (await openHeader(page)).getByRole("button", { name: /Войти/ }).click();
 
   const dialog = page.getByRole("dialog", { name: "Вход в аккаунт" });
   await dialog.getByRole("button", { name: "Регистрация" }).click();

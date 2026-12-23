@@ -1,4 +1,4 @@
-import { expect, test } from "./portal-test";
+import { expect, openHeader, test } from "./portal-test";
 import type { Page, TestInfo } from "@playwright/test";
 
 import ruMessages from "../src/messages/ru.json";
@@ -49,7 +49,7 @@ test("account and header native auth forms render without runtime warnings", asy
     localStorage.removeItem(key);
     window.dispatchEvent(new Event("anytoolai_session_changed"));
   }, sessionTokenStorageKey);
-  await page.getByRole("banner").getByRole("button", { name: "Войти", exact: true }).click();
+  await (await openHeader(page)).getByRole("button", { name: "Войти", exact: true }).click();
   const dialog = page.getByRole("dialog");
   await expect(dialog.locator("form")).toHaveCount(1);
   await expect(page.locator("form form")).toHaveCount(0);
@@ -112,10 +112,15 @@ test("public portal and account cabinet render without runtime warnings", async 
     window.localStorage.setItem(storageKey, "react-runtime-session");
   }, sessionTokenStorageKey);
 
+  // Playwright hides the caret by mutating the input. Wait for catalog hydration first.
+  const catalog = page.waitForResponse((response) =>
+    new URL(response.url()).pathname === "/api/catalog/products" && response.request().method() === "GET");
   await page.goto("/ru");
+  expect((await catalog).ok()).toBe(true);
+  await expect(page.getByRole("article")).toHaveCount(6);
   await expect(
     page.getByRole("heading", {
-      name: "AI-инструменты для повседневной работы",
+      name: ruMessages.Home.hero.heading,
       exact: true
     })
   ).toBeVisible();

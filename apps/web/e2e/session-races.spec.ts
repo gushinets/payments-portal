@@ -1,4 +1,4 @@
-import { expect, test } from "./portal-test";
+import { expect, openHeader, test } from "./portal-test";
 import ruMessages from "../src/messages/ru.json";
 import { emptyPaidState } from "../tests/fixtures/paid-access";
 
@@ -44,7 +44,7 @@ for (const first of ["account", "header"] as const) {
         });
         await page.goto("/ru/account");
         await page.getByRole("button", { name: ruMessages.CookieBanner.acceptAction, exact: true }).click();
-        if (first === "header") await page.getByRole("banner").getByRole("button", { name: "Войти", exact: true }).click();
+        if (first === "header") await (await openHeader(page)).getByRole("button", { name: "Войти", exact: true }).click();
         const account = page.getByRole("main");
         const dialog = page.getByRole("dialog");
         const firstForm = first === "account" ? account : dialog;
@@ -56,7 +56,7 @@ for (const first of ["account", "header"] as const) {
           await firstForm.getByLabel("Пароль", { exact: true }).fill("Synthetic-password-123!", { force: true });
           await firstForm.locator("form").evaluate((form) => { (form as HTMLFormElement).requestSubmit(); });
           await expect.poll(() => started).toEqual(["old@example.com"]);
-          if (first === "account") await page.getByRole("banner").getByRole("button", { name: "Войти", exact: true }).click();
+          if (first === "account") await (await openHeader(page)).getByRole("button", { name: "Войти", exact: true }).click();
           if (newerResult === "registration") {
             await secondForm.getByRole("button", { name: ruMessages.Auth.modes.register, exact: true }).evaluate((button) => (button as HTMLButtonElement).click());
           }
@@ -130,11 +130,11 @@ for (const oldResult of ["success", "401", "503", "timeout"] as const) {
     // Both pages share this origin and localStorage. No custom events are sent.
     await other.route("**/api/auth/session", (route) => route.fulfill({ json: { authenticated: true, user: user("other@example.com") } }));
     await other.goto("/ru/pricing");
-    await expect(other.getByRole("banner").getByRole("button", { name: "Войти", exact: true })).toBeEnabled();
+    await expect((await openHeader(other)).getByRole("button", { name: "Войти", exact: true })).toBeEnabled();
     await other.evaluate((storageKey) => localStorage.setItem(storageKey, "old-token"), key);
     await page.goto("/ru/account");
     await expect.poll(() => oldReads).toBe(2);
-    const account = page.getByRole("main"); const header = page.getByRole("banner");
+    const account = page.getByRole("main"); const header = await openHeader(page);
     try {
       await other.evaluate((storageKey) => localStorage.setItem(storageKey, "new-token"), key);
       await expect(account.getByText("new@example.com", { exact: true })).toBeVisible();
@@ -168,7 +168,7 @@ for (const emailVerified of [true, false]) {
     await page.route("**/api/auth/session", (route) => route.fulfill({ status: 503, json: { detail: "unavailable" } }));
     await page.goto("/ru");
     await page.getByRole("button", { name: ruMessages.CookieBanner.acceptAction, exact: true }).click();
-    await page.getByRole("banner").getByRole("button", { name: "Войти", exact: true }).click();
+    await (await openHeader(page)).getByRole("button", { name: "Войти", exact: true }).click();
     const dialog = page.getByRole("dialog");
     await dialog.getByLabel("Email").fill("new@example.com");
     await dialog.getByLabel("Пароль", { exact: true }).fill("Synthetic-password-123!");
@@ -228,7 +228,7 @@ for (const entry of ["account", "verification"] as const) {
         }, key);
         await page.goto(entry === "account" ? "/ru/account" : "/ru/verify-email#token=capability");
         const main = page.getByRole("main");
-        const header = page.getByRole("banner");
+        const header = await openHeader(page);
         await expect(main.getByText("old@example.com", { exact: true })).toBeVisible();
         await expect(header.getByText("old@example.com", { exact: true })).toBeVisible();
         await page.getByRole("button", { name: ruMessages.CookieBanner.acceptAction, exact: true }).click();
@@ -246,7 +246,7 @@ for (const entry of ["account", "verification"] as const) {
           await expect(header.getByRole("button", { name: "Войти", exact: true })).toBeEnabled();
           await expect(page.getByText("old@example.com", { exact: true })).toHaveCount(0);
           if (nextAction === "unmount") {
-            await header.getByRole("link", { name: "AnyToolAI", exact: true }).click();
+            await header.getByRole("link", { name: "AnytoolAI", exact: true }).click();
             await expect(page).toHaveURL(/\/ru\/?$/);
             await expect(main.getByLabel("Email")).toHaveCount(0);
           } else {
@@ -265,6 +265,7 @@ for (const entry of ["account", "verification"] as const) {
           expect(await page.evaluate((storageKey) => localStorage.getItem(storageKey), key)).toBe(nextAction === "unmount" ? null : "token-b");
           expect(await page.evaluate(() => sessionStorage.getItem("explicit-logout-events"))).toBe(nextAction === "unmount" ? "1" : "2");
           if (nextAction === "unmount") {
+            await openHeader(page);
             await expect(header.getByRole("button", { name: "Войти", exact: true })).toBeEnabled();
           } else {
             await expect(main.getByText("new@example.com", { exact: true })).toBeVisible();

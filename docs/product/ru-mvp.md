@@ -1,7 +1,7 @@
 # RU AnyToolAI Portal — As-Built 4F Handoff
 
 Status: authoritative implemented-product specification and deferred-step handoff
-Last updated: 2026-12-18
+Last updated: 2026-12-23
 
 This is the current implementation and its 4F history. For DEV-1041 work,
 follow the [planned product changes](../PRODUCT.md#planned-portal-redesign)
@@ -55,9 +55,10 @@ confirmation through the separate Region Resolver remains planned.
 
 | Route | Implemented purpose |
 | --- | --- |
-| `/[locale]` | Product-first home with account entry, collection and current-product discovery |
-| `/[locale]/products` | Enabled products from configured sources through the Portal catalog API |
-| `/[locale]/products/[product_id]` | Product details, current LBX offer when available, authenticated review and preparation, and payment entry for a prepared purchase |
+| `/[locale]` | Home C with the six tools, search and task filters |
+| `/[locale]/products` | Short introduction and the same catalog |
+| `/[locale]/welcome` | About both workshops, static Brief Decoder example and links to the localized catalog |
+| `/[locale]/products/[product_id]` | Public details, current LBX offer when available for a confirmed identity, authenticated review, preparation and payment entry |
 | `/[locale]/pricing` | Localized presentation-only not-ready state and home/products navigation |
 | `/[locale]/account` | Direct sign-in/registration entry and product-centric authenticated cabinet |
 | `/[locale]/backend/authorize` | Sign-in and verified-email authorization for configured backend callbacks |
@@ -146,11 +147,13 @@ documents remain drafts.
 
 ## Primary journey and account states
 
-1. The user opens the product-first home or catalog. Product cards open a local
-   product detail page. The home account CTA and signed-out product purchase
-   entry open `/[locale]/account`; authenticated product pages show purchase and
-   preparation controls, with account navigation retained in the header.
-   Public Pricing navigation opens only the presentation placeholder.
+1. Guests and signed-in users open the same six cards on Home C and the
+   catalog. Each card opens local details. A current offer allows sign-in
+   or authenticated review. Previously saved purchases retain recovery.
+   The logo returns home. The header contains the fixed
+   `https://anytoolai.ru/ru/blog` destination, language and account controls
+   in a disclosure at widths up to 1100px. The footer links to About and the
+   catalog separately from the six Russian legal documents.
 2. A signed-out user signs in or registers directly on `/[locale]/account`
    through the existing `AuthForm`. The header sign-in modal remains available.
 3. Registration requires explicit, initially unchecked personal-data and offer
@@ -224,7 +227,7 @@ names and ownership decisions.
 | Email and authenticated identity | Portal; generated `SessionUserResponse` from `/api/auth/session` and auth responses | Render the returned facts now |
 | Registration, sign-in, logout, verification, recovery | Portal; existing generated auth contracts and shared auth transport/forms | Reuse now; no billing/access inference |
 | Legal pages, links, registration acceptance | Portal identity/legal boundary and canonical RU legal source; existing legal runtime and generated legal assets | Preserve now; legal documents remain drafts |
-| Product discovery and detail content | Portal API discovers enabled products and reads selected live LBX offers. PostgreSQL retains links and history. | The configured technical source owns `product_id`. Locale catalogs own surrounding UI copy. |
+| Product discovery and detail content | Portal owns the six presentations. Its API discovers enabled products and reads selected live LBX offers. PostgreSQL retains links and history. | The configured technical source owns commercial `product_id` values. Locale catalogs own the public copy and examples. |
 | Technical capability manifest and commercial catalog, tariffs, prices, periods, sellability | Each backend owns its technical capabilities. External Billing owns commercial truth. Portal stores immutable approved bindings and terms. | ANY-664 delivered historical v1 source reads/publication. ANY-709 Step 1 adds direct links, enabled-product discovery and live selected offers; genuine Kernel enablement remains gated; ANY-709 now supplies purchase admission |
 | Purchase/payment Widget entry | External Billing with Portal orchestration and generated contracts | The product page handles review and consent. The cabinet verifies the selected purchase before opening payment |
 | Subscription/billing state | Step 7 preparation/history plus ANY-715 authoritative normalized observations with finite source trust | Preparation establishes purchase readiness. Reconciliation supplies subscription facts for paid-access derivation |
@@ -300,11 +303,23 @@ plan or `0/N` usage.
 
 ## Product presentation and API boundary
 
-The former `document-summary` and `prompt-optimizer` slugs and
-`productPresentation` belong to historical 4F, where they were presentation
-identifiers only. Current routes use the `product_id` of the configured
+DEV-1070 uses the [shared registry](../../apps/web/src/features/catalog/presentation.ts)
+in this order: Brief Decoder, ProposalAI, Client Update Writer, Acceptance
+Builder, Document Summary and Prompt Optimizer. Category totals cover all
+six tools. A trimmed case-insensitive search matches the localized name,
+subtitle and description joined with spaces within the selected category. Search lasts for the current
+mount. The URL keeps `category=analysis`, `client_texts`, `documents` or
+`prompts` via history replacement, preserving other parameters and fragments.
+Missing or unknown categories show all tools. Clearing the category removes
+that parameter. Partial data, loading and retryable errors are independent of
+empty search results. The list supplies no prices or usage.
+
+Known details retain their example and catalog link on a missing product.
+A temporary failure offers retry. The provisional `document_summary` key
+cannot enter billing even if the API returns an offer. Other IDs use the
 [technical source](../contracts/product-backend-api/README.md#implemented-step-11-technical-sources-and-history)
-through the Portal catalog API. External Billing supplies commercial offers.
+and current LBX terms. Additional IDs remain accessible by direct URL.
+The former `document-summary` and `prompt-optimizer` slugs are historical.
 
 The cabinet's [paid access control](../../apps/web/src/features/billing/PaidProductAccess.tsx)
 offers a launch for a confirmed grant when the

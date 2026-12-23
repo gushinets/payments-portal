@@ -1,4 +1,6 @@
+@import "./welcome.css";
 @import "./catalog-overview.css";
 @import "./product-detail.css";
 @import "./catalog-cards.css";
 @import "./discovery.css";
+@import "./tool-example.css";

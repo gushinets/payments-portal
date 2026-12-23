@@ -69,27 +69,29 @@ test("catalog detail survives a healthy source response beyond five seconds", as
 
 for (const locale of ["ru", "pt"] as const) {
   for (const path of ["", "/products"] as const) {
-    test(`${locale}${path || "/"} displays all published products with exact localized terms`, async ({ page }, testInfo) => {
+    test(`${locale}${path || "/"} keeps the selection stable and published detail terms exact`, async ({ page }, testInfo) => {
       const messages = locale === "pt" ? pt : ru;
       const state = await mockCatalog(page, path);
       const main = page.getByRole("main");
+      state.products.push({ ...simulatedProduct, product_id: "new_published_tool" });
       await page.goto(`/${locale}${path}`);
-      await expect(main.getByText("proposal_ai", { exact: true })).toBeVisible();
-      await expect(main).not.toContainText(/Document Summary|Prompt Optimizer/);
-
-      // Simulate a subsequent CLI publication becoming visible in the same API.
-      state.products = [...state.products, { ...simulatedProduct, product_id: "new_published_tool" }];
-      await page.reload();
-      await expect(main.getByRole("article")).toHaveCount(2);
+      await expect(main.getByRole("article")).toHaveCount(6);
+      await expect(main).not.toContainText("new_published_tool");
+      await expect(main).not.toContainText("RUB");
+      await page.getByRole("button", { name: messages.CookieBanner.acceptAction, exact: true }).click();
+      const accessibility = await new AxeBuilder({ page }).analyze();
+      expect(accessibility.violations.filter(({ impact }) => impact === "critical" || impact === "serious")).toEqual([]);
+      expect(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth)).toBe(true);
+      await testInfo.attach("published-catalog", { body: await page.screenshot({ fullPage: true }), contentType: "image/png" });
       for (const product of state.products) {
-        const card = main.getByRole("article").filter({ has: page.getByText(product.product_id, { exact: true }) });
+        await page.goto(`/${locale}/products/${product.product_id}`);
+        const card = main.locator(".tool-card");
+        await expect(card.getByText(product.product_id, { exact: true })).toBeVisible();
         await expect(card.getByText(messages.CatalogPreview.simulated)).toBeVisible();
         await expect(card.getByText(locale === "ru" ? "9 007 199 254 740 993,01 RUB" : "9.007.199.254.740.993,01 RUB")).toBeVisible();
         await expect(card.getByText(locale === "ru" ? "1 месяц" : "1 mês", { exact: true })).toBeVisible();
         await expect(card.getByText(messages.CatalogPreview.periodAnchors.instance_start, { exact: true })).toBeVisible();
         await expect(card.getByText(messages.CatalogPreview.quantity).locator("..")).toContainText("1");
-        await expect(card.getByRole("link", { name: messages.CatalogPreview.details }))
-          .toHaveAttribute("href", `/${locale}/products/${product.product_id}`);
         for (const slot of ["access", "usage"] as const) {
           const status = messages.Account.products.state[slot];
           await expect(card.getByText(status.label, { exact: true })).toHaveCount(0);
@@ -97,49 +99,48 @@ for (const locale of ["ru", "pt"] as const) {
         }
         await expect(card.getByText(messages.Account.products.state.commercial.description, { exact: true })).toHaveCount(0);
       }
-      await page.getByRole("button", { name: messages.CookieBanner.acceptAction, exact: true }).click();
-      const accessibility = await new AxeBuilder({ page }).analyze();
-      expect(accessibility.violations.filter(({ impact }) => impact === "critical" || impact === "serious")).toEqual([]);
-      expect(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth)).toBe(true);
-      await testInfo.attach("published-catalog", { body: await page.screenshot({ fullPage: true }), contentType: "image/png" });
-    });
-
-    test(`${locale}${path || "/"} supports product navigation and recovers from a catalog failure`, async ({ page }) => {
-      const messages = locale === "pt" ? pt : ru;
-      const state = await mockCatalog(page, path);
-      state.products = [...state.products, { ...simulatedProduct, product_id: "new_published_tool" }];
-      const main = page.getByRole("main");
-      await page.goto(`/${locale}${path}`);
-      await expect(main.getByRole("article")).toHaveCount(2);
-      await page.getByRole("button", { name: messages.CookieBanner.acceptAction, exact: true }).click();
-      const link = main.getByRole("article").last().getByRole("link", { name: messages.CatalogPreview.details });
-      await link.click();
-      await expect(page).toHaveURL(new RegExp(`/${locale}/products/new_published_tool$`));
-      await expect(main.getByText(messages.CatalogPreview.simulated)).toBeVisible();
       await page.reload();
       await expect(main.getByText(messages.CatalogPreview.simulated)).toBeVisible();
-      // A separately published ID also works on a fresh, direct navigation.
-      await page.goto(`/${locale}/products/new_published_tool`);
-      await expect(main.getByText(messages.CatalogPreview.simulated)).toBeVisible();
-      await expect(main.locator(".account-product-statuses")).toHaveCount(0);
-      const offerCard = main.locator(".tool-card");
-      await expect(offerCard).toHaveCount(1);
-      for (const slot of ["access", "usage"] as const) {
-        await expect(offerCard.getByText(messages.Account.products.state[slot].label, { exact: true })).toHaveCount(0);
-        await expect(offerCard.getByText(messages.Account.products.state[slot].description, { exact: true })).toHaveCount(0);
-      }
+    });
 
+    test(`${locale}${path || "/"} combines filters without further requests and recovers from failure`, async ({ page }) => {
+      const messages = locale === "pt" ? pt : ru;
+      const state = await mockCatalog(page, path);
+      const main = page.getByRole("main");
+      const cards = main.getByRole("article");
+      await page.goto(`/${locale}${path}?source=mail&category=prompts#products`);
+      await page.getByRole("button", { name: messages.CookieBanner.acceptAction, exact: true }).click();
+      await expect(cards).toHaveCount(1);
+      await expect(cards).toHaveAttribute("id", "prompt_optimizer");
+      await page.reload();
+      await expect(cards).toHaveCount(1);
+      await expect(cards).toHaveAttribute("id", "prompt_optimizer");
+      await expect(main.locator(".chip__count")).toHaveText(["6", "2", "2", "1", "1"]);
+      const filters = main.getByRole("group").getByRole("button");
+      await main.getByRole("searchbox").fill(" Proposal ");
+      await expect(main.getByText(messages.Discovery.empty)).toBeVisible();
+      await filters.nth(2).click();
+      await expect(page).toHaveURL(/\?source=mail&category=client_texts#products$/);
+      await expect(cards).toHaveCount(1);
+      await expect(cards).toHaveAttribute("id", "proposal_ai");
+      await main.getByRole("button", { name: messages.Discovery.clear }).click();
+      await expect(cards).toHaveCount(2);
+      await filters.first().click();
+      await expect(page).toHaveURL(/\?source=mail#products$/);
+      await expect(cards).toHaveCount(6);
+      expect(state.catalogReads).toBe(2);
       state.unavailable = true;
       await page.goto(`/${locale}${path}`);
       await expect(main.getByText(messages.CatalogPreview.failed)).toBeVisible();
-      await expect(main.getByRole("article")).toHaveCount(0);
+      await expect(cards).toHaveCount(6);
       state.unavailable = false;
       await main.getByRole("button", { name: messages.CatalogPreview.retry }).click();
-      await expect(main.getByRole("article")).toHaveCount(2);
+      await expect(main.getByText(messages.CatalogPreview.failed)).toHaveCount(0);
+      await expect(cards).toHaveCount(6);
       state.products = [];
       await page.reload();
-      await expect(main.getByText(messages.CatalogPreview.empty)).toBeVisible();
-      await expect(main.getByRole("article")).toHaveCount(0);
+      await expect(main.getByText(messages.CatalogPreview.loading)).toHaveCount(0);
+      await expect(cards).toHaveCount(6);
     });
   }
   test(`${locale}/account lists only owned purchases despite new catalog publications`, async ({ page }, testInfo) => {
@@ -191,7 +192,7 @@ for (const locale of ["ru", "pt"] as const) {
 
 // Browser regression with a visibly simulated Portal HTTP response. Real
 // PostgreSQL/API/browser acceptance is a separate human walkthrough.
-test("anonymous list, canonical-ID direct load and hard reload work without marketing metadata", async ({ page }, testInfo) => {
+test("anonymous list, canonical-ID direct load and hard reload retain the localized presentation", async ({ page }, testInfo) => {
   const authorization: (string | undefined)[] = [];
   let details = 0;
   await page.route("**/api/catalog/products{,/*}", async (route) => {
@@ -202,14 +203,14 @@ test("anonymous list, canonical-ID direct load and hard reload work without mark
   });
   await page.goto("/ru/products/proposal_ai");
   const main = page.getByRole("main");
-  await expect(main.getByRole("heading", { level: 1, name: ru.CatalogPreview.productTitle })).toBeVisible();
-  await expect(main.getByText(ru.CatalogPreview.fallback)).toBeVisible();
+  await expect(main.getByRole("heading", { level: 1, name: ru.Catalog.products.proposalAi.name })).toBeVisible();
+  await expect(main.getByText(ru.Catalog.products.proposalAi.example)).toBeVisible();
   await expect(main.getByText(ru.CatalogPreview.simulated)).toBeVisible();
   await page.reload();
   await expect(main.getByText(ru.CatalogPreview.simulated)).toBeVisible();
   expect(details).toBeGreaterThanOrEqual(2);
   await main.getByRole("link", { name: ru.Catalog.backToCatalog }).click();
-  await main.getByRole("link", { name: ru.CatalogPreview.details }).click();
+  await main.getByRole("link", { name: /ProposalAI/ }).click();
   await expect(page).toHaveURL(/\/ru\/products\/proposal_ai$/);
   await expect(main.getByText(ru.CatalogPreview.simulated)).toBeVisible();
   await expect(main.getByText("9 007 199 254 740 993,01 RUB")).toBeVisible();
@@ -241,7 +242,7 @@ test("unknown ID and API failure remain distinct from an empty catalog", async (
     });
   });
   await page.goto("/ru/products");
-  await expect(page.getByRole("main").getByRole("status")).toHaveText(ru.CatalogPreview.empty);
+  await expect(page.getByRole("main").getByRole("article")).toHaveCount(6);
   await page.goto("/ru/products/unknown-source-id");
   await expect(page.getByRole("main").getByRole("status").filter({ hasText: ru.CatalogPreview.notFound }))
     .toHaveText(ru.CatalogPreview.notFound);
@@ -265,13 +266,13 @@ for (const [locale, viewport, messages] of [
     state.completeness = "partial";
     await page.goto(`/${locale}/products`);
     const main = page.getByRole("main");
-    await expect(main.getByRole("status")).toHaveText(messages.CatalogPreview.partial);
+    await expect(main.getByText(messages.CatalogPreview.partial)).toHaveAttribute("role", "status");
     await page.getByRole("button", { name: messages.CookieBanner.acceptAction, exact: true }).click();
     const accessibility = await new AxeBuilder({ page }).analyze();
     expect(accessibility.violations.filter(({ impact }) => impact === "critical" || impact === "serious")).toEqual([]);
     expect(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth)).toBe(true);
     await testInfo.attach(`partial-catalog-${locale}`, { body: await page.screenshot(), contentType: "image/png" });
-    await main.getByRole("link", { name: messages.CatalogPreview.details }).click();
+    await main.getByRole("link", { name: /ProposalAI/ }).click();
     await expect(page).toHaveURL(new RegExp(`/${locale}/products/proposal_ai$`));
     await expect(main.getByText(messages.CatalogPreview.simulated)).toBeVisible();
 
@@ -283,7 +284,36 @@ for (const [locale, viewport, messages] of [
     state.completeness = "complete";
     await retry.focus();
     await page.keyboard.press("Enter");
-    await expect(main.getByRole("link", { name: messages.CatalogPreview.details })).toBeVisible();
+    await expect(main.getByRole("link", { name: /ProposalAI/ })).toBeVisible();
     await expect(main.getByText(messages.CatalogPreview.partial)).toHaveCount(0);
+  });
+}
+
+test("a catalog miss after a Kernel denial returns to the localized account", async ({ page }) => {
+  await page.route("**/api/catalog/products/brief_decoder", (route) => route.fulfill({
+    status: 404, json: { detail: { code: "catalog_product_not_found" } }
+  }));
+  await page.goto("/pt/products/brief_decoder?from=paid-start-denied");
+  await expect(page).toHaveURL(/\/pt\/account\?purchaseUnavailable=1$/);
+});
+
+for (const signedIn of [false, true]) {
+  test(`Document Summary ignores even a current offer (signed in: ${signedIn})`, async ({ page }) => {
+    const state = await mockCatalog(page, signedIn ? "/account" : "/products");
+    state.products = [{ ...simulatedProduct, product_id: "document_summary" }];
+    const purchases: string[] = [];
+    page.on("request", (request) => {
+      if (new URL(request.url()).pathname.startsWith("/api/purchase")) purchases.push(request.method());
+    });
+    await page.goto("/ru/products/document_summary", { waitUntil: "networkidle" });
+    expect(state.catalogReads).toBe(1);
+    const main = page.getByRole("main");
+    await expect(main.getByRole("heading", { name: "Document Summary" })).toBeVisible();
+    await expect(main.getByText(ru.Catalog.products.documentSummary.example)).toBeVisible();
+    await expect(main.getByRole("link")).toHaveAttribute("href", "/ru/products");
+    await expect(main.getByRole("button")).toHaveCount(0);
+    await expect(main).not.toContainText("RUB");
+    await expect(main).not.toContainText(ru.Purchase.guest);
+    expect(purchases).toEqual([]);
   });
 }

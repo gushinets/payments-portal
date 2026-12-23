@@ -1,7 +1,7 @@
 # AnyToolAI Portal Architecture
 
 Status: authoritative current-state map
-Last updated: 2026-12-18
+Last updated: 2026-12-23
 
 ## System boundary
 
@@ -230,7 +230,7 @@ See the [Step 3 runbook](docs/engineering/ANY-709-billing-runbook.md#purchase-ap
   deadline reductions and `GET /api/paid-access`. Webhook inbox rows are retained
   history without a runtime writer; ANY-766 Step 7 implements claimed Kernel delivery.
 - **Current presentation** — locale-prefixed product-first home, catalog,
-  product detail pages, pricing placeholder, direct account/auth entry,
+  product detail pages, About, pricing placeholder, direct account/auth entry,
   product-centric cabinet, recovery, verification, and
   canonical RU legal pages. Ordinary Portal-owned UI and metadata are localized
   across the seven supported route locales; canonical legal authority remains
@@ -245,6 +245,7 @@ See the [Step 3 runbook](docs/engineering/ANY-709-billing-runbook.md#purchase-ap
 ```text
 /[locale]
 /[locale]/products
+/[locale]/welcome
 /[locale]/products/[product_id]
 /[locale]/pricing
 /[locale]/account
@@ -260,12 +261,20 @@ direct sign-in/registration and the product-centric authenticated cabinet; the
 header sign-in modal is retained. Product cards open local detail pages, and
 account CTAs enter `/[locale]/account`. Verified product/account controls review,
 confirm and resume the original held purchase; no product-execution URL is fabricated.
-Home, catalog and product detail read published products through the Portal
-catalog API. The cabinet instead lists the authenticated user’s held accepted
+
+The [presentation registry](apps/web/src/features/catalog/presentation.ts)
+defines the six public tools on Home C and the catalog. The browser filters
+localized content and reads list completeness once per mount, with explicit
+retry. Details fetch only the requested product. A missing source entry leaves
+known presentations intact. The provisional `document_summary` route ignores
+offers and never mounts billing. Other source IDs retain dynamic detail routes.
+The About page renders a static example from the same locale catalog.
+
+The cabinet instead lists the authenticated user’s held accepted
 purchases from PostgreSQL through bounded `GET /api/purchase-intents` pages; it
 never substitutes the public catalog for owned inventory. Listing reads enabled
 products from their configured technical sources; selected detail/review reads
-current LBX terms. Detail routes use opaque source `product_id` values;
+current LBX terms. Commercial reads use opaque source `product_id` values.
 PostgreSQL preserves immutable links and accepted purchase history. The former static
 `document-summary` and `prompt-optimizer` slugs belong to the historical 4F
 presentation and are not the current catalog identity source. Brief owned cards
