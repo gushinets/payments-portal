@@ -2,7 +2,7 @@
 
 import { useSearchParams } from "next/navigation";
 import { useTranslations } from "next-intl";
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useLayoutEffect, useRef, useState } from "react";
 
 import { Link } from "@/i18n/navigation";
 import { useIntlLocale } from "@/i18n/use-formatting-locale";
@@ -58,6 +58,17 @@ export function ToolCatalog() {
   const locale = useIntlLocale();
   const params = useSearchParams();
   const category = categories.find((id) => id === params.get("category")) ?? "all";
+  const filters = useRef<HTMLDivElement>(null);
+  useLayoutEffect(() => {
+    // Reveal a restored category without moving focus or scrolling the whole page.
+    const strip = filters.current;
+    const active = strip?.querySelector('[aria-pressed="true"]');
+    if (!strip || !active) return;
+    const bounds = strip.getBoundingClientRect();
+    const chip = active.getBoundingClientRect();
+    if (chip.left < bounds.left) strip.scrollLeft += chip.left - bounds.left;
+    else if (chip.right > bounds.right) strip.scrollLeft += chip.right - bounds.right;
+  }, [category]);
   const [query, setQuery] = useState("");
   const search = query.trim().toLocaleLowerCase(locale);
   const options = categories.map((id) => ({
@@ -81,7 +92,7 @@ export function ToolCatalog() {
         <SearchField label={t("search")} placeholder={t("search")} clearLabel={t("clear")}
           value={query} onChange={setQuery} />
       </div>
-      <div className="showcase-catalog__filters">
+      <div className="showcase-catalog__filters" ref={filters}>
         <CategoryFilter label={t("task")} categories={options} value={category} onChange={changeCategory} />
       </div>
       {results.length > 0 && (

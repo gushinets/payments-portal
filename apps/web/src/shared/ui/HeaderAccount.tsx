@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useEffectEvent, useLayoutEffect, useRef, useState } from "react";
+import { useEffect, useEffectEvent, useLayoutEffect, useRef, useState, type KeyboardEvent } from "react";
 import { createPortal } from "react-dom";
 import { UserRound } from "lucide-react";
 import { useTranslations } from "next-intl";
@@ -36,6 +36,21 @@ type HeaderModal =
 
 const closedModal: HeaderModal = { kind: HeaderModalKind.Closed };
 
+// Keep Tab inside the form even at the boundary with the browser toolbar.
+function cycleDialogFocus(event: KeyboardEvent<HTMLDialogElement>) {
+  const panel = event.currentTarget;
+  const controls = panel.querySelectorAll<HTMLElement>("button:enabled:not([tabindex='-1']), input:enabled, a[href]");
+  const first = controls[0];
+  const last = controls[controls.length - 1];
+  if (event.shiftKey && (event.target === panel || event.target === first)) {
+    event.preventDefault();
+    last.focus();
+  } else if (!event.shiftKey && event.target === last) {
+    event.preventDefault();
+    first.focus();
+  }
+}
+
 export function HeaderAccount({ languageTag }: { languageTag: string }) {
   const { beginAuth, cancel: cancelOperation } = useSessionOperation();
   const t = useTranslations("Auth");
@@ -49,18 +64,14 @@ export function HeaderAccount({ languageTag }: { languageTag: string }) {
   const [notice, setNotice] = useState("");
   const [error, setError] = useState("");
   const [loading, setLoading] = useState(false);
-  const dialog = useRef<HTMLDivElement>(null);
-  const dialogCloseButton = useRef<HTMLButtonElement>(null);
+  const dialog = useRef<HTMLDialogElement>(null);
   const accountButton = useRef<HTMLButtonElement>(null);
   const accountLink = useRef<HTMLAnchorElement>(null);
   const restoreAccountFocus = useRef(false);
 
   const closeVerificationWhen = useEffectEvent((shouldClose: (sessionToken: string) => boolean) => {
     if (modal.kind === HeaderModalKind.EmailVerification && shouldClose(modal.sessionToken)) {
-      const focused = document.activeElement;
-      restoreAccountFocus.current = focused !== null && (
-        focused === dialogCloseButton.current || dialog.current?.contains(focused) === true
-      );
+      restoreAccountFocus.current = dialog.current?.contains(document.activeElement) === true;
     }
     setModal((current) =>
       current.kind === HeaderModalKind.EmailVerification && shouldClose(current.sessionToken)
@@ -70,12 +81,16 @@ export function HeaderAccount({ languageTag }: { languageTag: string }) {
   });
 
   useLayoutEffect(() => {
-    if (modal.kind === HeaderModalKind.AuthForm) {
-      dialog.current?.focus({ preventScroll: true });
-    } else if (modal.kind === HeaderModalKind.EmailVerification && document.activeElement === document.body) {
-      dialog.current?.focus({ preventScroll: true });
+    const panel = dialog.current;
+    if (!panel) return;
+    if (!panel.open) {
+      panel.showModal();
+      panel.focus({ preventScroll: true });
+    } else if (document.activeElement === document.body) {
+      // Disabling submit or replacing the login form can remove the focused control.
+      panel.focus({ preventScroll: true });
     }
-  }, [modal.kind]);
+  }, [modal.kind, loading]);
 
   useLayoutEffect(() => {
     if (!restoreAccountFocus.current) return;
@@ -214,6 +229,7 @@ export function HeaderAccount({ languageTag }: { languageTag: string }) {
       setSessionUser(payload.user);
       setSessionLoadError(false);
       setLoaded(true);
+      restoreAccountFocus.current = payload.user.email_verified;
       setModal(payload.user.email_verified
         ? closedModal
         : { kind: HeaderModalKind.EmailVerification, sessionToken: payload.token });
@@ -262,28 +278,29 @@ export function HeaderAccount({ languageTag }: { languageTag: string }) {
       )}
 
       {modal.kind !== HeaderModalKind.Closed ? createPortal(
-        <>
+        <dialog
+          ref={dialog}
+          className="auth-header-modal"
+          aria-label={t("header.dialogAriaLabel")}
+          tabIndex={-1}
+          onCancel={closeAuthModal}
+          onKeyDown={(event) => {
+            if (event.key === "Escape") {
+              event.preventDefault();
+              closeAuthModal();
+            } else if (event.key === "Tab") {
+              cycleDialogFocus(event);
+            }
+          }}
+        >
           <button
-            ref={dialogCloseButton}
             className="auth-modal-overlay"
             type="button"
+            tabIndex={-1}
             aria-label={t("header.closeDialogAriaLabel")}
             onClick={closeAuthModal}
           />
-          <div
-            ref={dialog}
-            className="form-panel auth-modal-panel auth-header-modal"
-            role="dialog"
-            aria-modal="true"
-            aria-label={t("header.dialogAriaLabel")}
-            tabIndex={-1}
-            onKeyDown={(event) => {
-              if (event.key === "Escape") {
-                event.preventDefault();
-                closeAuthModal();
-              }
-            }}
-          >
+          <div className="form-panel auth-modal-panel">
             {modal.kind === HeaderModalKind.EmailVerification ? (
               <EmailVerificationPending languageTag={languageTag} expectedSessionToken={modal.sessionToken} />
             ) : (
@@ -310,7 +327,7 @@ export function HeaderAccount({ languageTag }: { languageTag: string }) {
               />
             )}
           </div>
-        </>,
+        </dialog>,
         document.body
       ) : null}
     </>

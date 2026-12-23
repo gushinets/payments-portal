@@ -44,27 +44,35 @@ for (const first of ["account", "header"] as const) {
         });
         await page.goto("/ru/account");
         await page.getByRole("button", { name: ruMessages.CookieBanner.acceptAction, exact: true }).click();
-        if (first === "header") await (await openHeader(page)).getByRole("button", { name: "Войти", exact: true }).click();
         const account = page.getByRole("main");
         const dialog = page.getByRole("dialog");
         const firstForm = first === "account" ? account : dialog;
         const secondForm = first === "account" ? dialog : account;
+        async function prepareSecondForm() {
+          if (newerResult === "registration") {
+            await secondForm.getByRole("button", { name: ruMessages.Auth.modes.register, exact: true }).click();
+          }
+          await secondForm.getByLabel("Email").fill("new@example.com");
+          await secondForm.getByLabel("Пароль", { exact: true }).fill("Synthetic-password-123!");
+          if (newerResult === "registration") {
+            await secondForm.getByLabel(ruMessages.Auth.fields.passwordConfirmLabel).fill("Synthetic-password-123!");
+            for (const checkbox of await secondForm.getByRole("checkbox").all()) await checkbox.check();
+          }
+        }
         try {
-          // For header-first competition, the overlay blocks direct-form pointer
-          // input; submit that still-mounted form through native requestSubmit.
-          await firstForm.getByLabel("Email").fill("old@example.com", { force: true });
-          await firstForm.getByLabel("Пароль", { exact: true }).fill("Synthetic-password-123!", { force: true });
+          // Prepare the account form before showModal makes the background inert.
+          // Keep the competing submissions and response ordering independent.
+          if (first === "header") {
+            await prepareSecondForm();
+            await (await openHeader(page)).getByRole("button", { name: "Войти", exact: true }).click();
+          }
+          await firstForm.getByLabel("Email").fill("old@example.com");
+          await firstForm.getByLabel("Пароль", { exact: true }).fill("Synthetic-password-123!");
           await firstForm.locator("form").evaluate((form) => { (form as HTMLFormElement).requestSubmit(); });
           await expect.poll(() => started).toEqual(["old@example.com"]);
-          if (first === "account") await (await openHeader(page)).getByRole("button", { name: "Войти", exact: true }).click();
-          if (newerResult === "registration") {
-            await secondForm.getByRole("button", { name: ruMessages.Auth.modes.register, exact: true }).evaluate((button) => (button as HTMLButtonElement).click());
-          }
-          await secondForm.getByLabel("Email").fill("new@example.com", { force: true });
-          await secondForm.getByLabel("Пароль", { exact: true }).fill("Synthetic-password-123!", { force: true });
-          if (newerResult === "registration") {
-            await secondForm.getByLabel(ruMessages.Auth.fields.passwordConfirmLabel).fill("Synthetic-password-123!", { force: true });
-            for (const checkbox of await secondForm.getByRole("checkbox").all()) await checkbox.evaluate((input) => (input as HTMLInputElement).click());
+          if (first === "account") {
+            await (await openHeader(page)).getByRole("button", { name: "Войти", exact: true }).click();
+            await prepareSecondForm();
           }
           await secondForm.locator("form").evaluate((form) => { (form as HTMLFormElement).requestSubmit(); });
           await expect.poll(() => started).toEqual(["old@example.com", "new@example.com"]);
@@ -254,6 +262,7 @@ for (const entry of ["account", "verification"] as const) {
             await main.getByLabel("Пароль", { exact: true }).fill("Synthetic-password-123!");
             await main.getByLabel("Пароль", { exact: true }).press("Enter");
             await expect(main.getByText("new@example.com", { exact: true })).toBeVisible();
+            await openHeader(page);
             await expect(header.getByText("new@example.com", { exact: true })).toBeVisible();
           }
           const completed = page.waitForResponse((response) => new URL(response.url()).pathname === "/api/auth/logout");

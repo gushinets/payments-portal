@@ -20,7 +20,7 @@ for (const [locale, messages] of [["ru", ru], ["de", de], ["fr", fr], ["pt", pt]
     for (const authenticated of [true, false]) {
       if (!authenticated) {
         await page.evaluate((storageKey) => { localStorage.removeItem(storageKey); window.dispatchEvent(new Event("anytoolai_session_changed")); }, key);
-        await expect(page.getByRole("banner").getByRole("button", { name: messages.Auth.header.signIn, exact: true })).toBeVisible();
+        await expect((await openHeader(page)).getByRole("button", { name: messages.Auth.header.signIn, exact: true })).toBeVisible();
       }
       for (const width of widths) {
         await page.setViewportSize({ width, height: 900 });
@@ -52,12 +52,31 @@ for (const [locale, messages] of [["ru", ru], ["de", de], ["fr", fr], ["pt", pt]
         expect(await page.getByRole("banner").locator(".brand").evaluate((element) => getComputedStyle(element).outlineStyle)).not.toBe("none");
         await page.keyboard.press("Tab");
         expect(await page.getByRole("banner").evaluate((header) => header.contains(document.activeElement))).toBe(true);
+        await openHeader(page);
         const accessibility = await new AxeBuilder({ page }).include("header").analyze();
         expect(accessibility.violations.filter(({ impact }) => impact === "serious" || impact === "critical")).toEqual([]);
       }
     }
   });
 }
+
+test("landscape menu releases the focused search field when tabbing out", async ({ page }) => {
+  await page.setViewportSize({ width: 844, height: 390 });
+  await page.route("**/api/catalog/products", (route) => route.fulfill({ json: { products: [] } }));
+  await page.goto("/ru/products");
+  await page.getByRole("button", { name: ru.CookieBanner.acceptAction }).click();
+  const banner = await openHeader(page);
+  await banner.locator("summary").press("Enter");
+  await expect(banner.locator("details")).toHaveAttribute("open", "");
+  await banner.getByRole("button", { name: ru.Auth.header.signIn }).press("Tab");
+  const search = page.getByRole("searchbox");
+  await expect(search).toBeFocused();
+  await expect(banner.locator(".menu-toggle")).toHaveAttribute("aria-expanded", "false");
+  await expect.poll(() => search.evaluate((field) => {
+    const box = field.getBoundingClientRect();
+    return document.elementFromPoint(box.x + box.width / 2, box.y + box.height / 2) === field;
+  })).toBe(true);
+});
 
 test("the mobile disclosure preserves dialog and keyboard focus through resize and Escape", async ({ page }) => {
   await page.setViewportSize({ width: 390, height: 844 });

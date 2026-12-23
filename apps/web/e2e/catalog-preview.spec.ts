@@ -112,9 +112,12 @@ for (const locale of ["ru", "pt"] as const) {
       await page.getByRole("button", { name: messages.CookieBanner.acceptAction, exact: true }).click();
       await expect(cards).toHaveCount(1);
       await expect(cards).toHaveAttribute("id", "prompt_optimizer");
+      const selected = main.getByRole("button", { pressed: true });
+      await expect(selected).toBeInViewport({ ratio: 1 });
       await page.reload();
       await expect(cards).toHaveCount(1);
       await expect(cards).toHaveAttribute("id", "prompt_optimizer");
+      await expect(selected).toBeInViewport({ ratio: 1 });
       await expect(main.locator(".chip__count")).toHaveText(["6", "2", "2", "1", "1"]);
       const filters = main.getByRole("group").getByRole("button");
       await main.getByRole("searchbox").fill(" Proposal ");

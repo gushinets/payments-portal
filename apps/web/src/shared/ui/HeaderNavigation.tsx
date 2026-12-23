@@ -12,6 +12,7 @@ export function HeaderNavigation({ logo, children }: { logo: string; children: R
   const [openPath, setOpenPath] = useState<string | null>(null);
   const open = openPath === pathname;
   const id = useId();
+  const navigation = useRef<HTMLElement>(null);
   const button = useRef<HTMLButtonElement>(null);
   const menu = useRef<HTMLDivElement>(null);
 
@@ -19,13 +20,15 @@ export function HeaderNavigation({ logo, children }: { logo: string; children: R
 
   useEffect(() => {
     if (!open) return;
-    function escape(event: KeyboardEvent) {
-      if (event.key !== "Escape" || event.defaultPrevented) return;
+    function closeOnFocusExit(event: FocusEvent) {
+      const target = event.target;
+      // The account dialog is portalled outside the nav and restores focus here.
+      if (!(target instanceof Element) || navigation.current?.contains(target) || target.closest("dialog")) return;
+      if (!target.matches(":focus-visible")) return;
       close();
-      button.current?.focus();
     }
-    document.addEventListener("keydown", escape);
-    return () => document.removeEventListener("keydown", escape);
+    document.addEventListener("focusin", closeOnFocusExit);
+    return () => document.removeEventListener("focusin", closeOnFocusExit);
   }, [open]);
 
   function close() {
@@ -34,7 +37,12 @@ export function HeaderNavigation({ logo, children }: { logo: string; children: R
   }
 
   return (
-    <nav className="container site-header__bar" aria-label={t("mainAriaLabel")} onClick={(event) => {
+    <nav ref={navigation} className="container site-header__bar" aria-label={t("mainAriaLabel")} onKeyDown={(event) => {
+      if (open && event.key === "Escape" && !event.defaultPrevented) {
+        close();
+        button.current?.focus();
+      }
+    }} onClick={(event) => {
       if (event.target instanceof Element && event.target.closest("a")) close();
     }}>
       <Link className="brand" href="/" aria-current={pathname === "/" ? "page" : undefined}>
