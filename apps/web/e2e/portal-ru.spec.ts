@@ -193,7 +193,7 @@ for (const route of portalRoutes) {
 
 test("About uses a static example and both actions open the catalog", async ({ page }, testInfo) => {
   const traffic = observePortalTraffic(page);
-  await page.goto("/ru/welcome", { waitUntil: "networkidle" });
+  await page.goto("/ru/welcome");
   const main = page.getByRole("main");
   const { Welcome, Catalog, CookieBanner } = ruMessages;
   await expect(main.getByRole("heading", { level: 1 })).toHaveText(Welcome.heading);
@@ -501,6 +501,7 @@ test("discovery keeps controls clear of the cookie notice and exposes all six sa
   const notice = page.locator(".cookie-banner");
   await expect(notice).toBeVisible();
   await expect(main.getByRole("article")).toHaveCount(6);
+  await page.evaluate(async () => { await document.fonts.ready; });
   const box = await notice.boundingBox();
   const search = await main.getByRole("searchbox").boundingBox();
   expect(box!.y + box!.height).toBeLessThanOrEqual(search!.y);

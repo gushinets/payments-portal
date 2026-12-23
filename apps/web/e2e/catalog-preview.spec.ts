@@ -45,6 +45,16 @@ async function mockCatalog(page: Page, path: "" | "/products" | "/account") {
   return state;
 }
 
+async function expectCatalogRecovery(page: Page, messages: typeof ru.CatalogPreview, retry: () => Promise<void>) {
+  const response = page.waitForResponse("**/api/catalog/products");
+  await retry();
+  expect((await response).ok()).toBe(true);
+  const main = page.getByRole("main");
+  await expect(main.getByText(messages.loading)).toHaveCount(0);
+  await expect(main.getByText(messages.failed)).toHaveCount(0);
+  await expect(main.getByText(messages.partial)).toHaveCount(0);
+}
+
 test("catalog detail survives a healthy source response beyond five seconds", async ({ page }, testInfo) => {
   let reads = 0;
   await page.route("**/api/catalog/products/proposal_ai", async (route) => {
@@ -137,8 +147,8 @@ for (const locale of ["ru", "pt"] as const) {
       await expect(main.getByText(messages.CatalogPreview.failed)).toBeVisible();
       await expect(cards).toHaveCount(6);
       state.unavailable = false;
-      await main.getByRole("button", { name: messages.CatalogPreview.retry }).click();
-      await expect(main.getByText(messages.CatalogPreview.failed)).toHaveCount(0);
+      const retry = main.getByRole("button", { name: messages.CatalogPreview.retry });
+      await expectCatalogRecovery(page, messages.CatalogPreview, () => retry.click());
       await expect(cards).toHaveCount(6);
       state.products = [];
       await page.reload();
@@ -286,9 +296,8 @@ for (const [locale, viewport, messages] of [
     state.unavailable = false;
     state.completeness = "complete";
     await retry.focus();
-    await page.keyboard.press("Enter");
+    await expectCatalogRecovery(page, messages.CatalogPreview, () => page.keyboard.press("Enter"));
     await expect(main.getByRole("link", { name: /ProposalAI/ })).toBeVisible();
-    await expect(main.getByText(messages.CatalogPreview.partial)).toHaveCount(0);
   });
 }
 
@@ -308,9 +317,16 @@ for (const signedIn of [false, true]) {
     page.on("request", (request) => {
       if (new URL(request.url()).pathname.startsWith("/api/purchase")) purchases.push(request.method());
     });
-    await page.goto("/ru/products/document_summary", { waitUntil: "networkidle" });
-    expect(state.catalogReads).toBe(1);
+    const response = page.waitForResponse("**/api/catalog/products/document_summary");
+    await page.goto("/ru/products/document_summary");
+    expect((await response).ok()).toBe(true);
     const main = page.getByRole("main");
+    await expect(main.getByText(ru.CatalogPreview.loading)).toHaveCount(0);
+    await expect(main.getByText(ru.CatalogPreview.failed)).toHaveCount(0);
+    if (signedIn) {
+      await expect(page.getByRole("banner").getByText("catalog@example.com", { exact: true })).toBeAttached();
+    }
+    expect(state.catalogReads).toBe(1);
     await expect(main.getByRole("heading", { name: "Document Summary" })).toBeVisible();
     await expect(main.getByText(ru.Catalog.products.documentSummary.example)).toBeVisible();
     await expect(main.getByRole("link")).toHaveAttribute("href", "/ru/products");
