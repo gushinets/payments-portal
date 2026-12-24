@@ -1,5 +1,5 @@
 {
-  "description": "Replay ordered synthetic HTTP steps. All requests use one synthetic service Authorization header; request bodies reference the historical fixture names. A response fixture may be overridden, or replaced by an exact raw string. Status and headers apply before decoding. Outcomes are ordered by action; a successful exchange consumes two steps.",
+  "description": "Replay ordered synthetic HTTP steps. All requests use one synthetic service Authorization header. A step's request_body replaces its operation's default body_fixture. A response fixture may be overridden, or replaced by an exact raw string. Status and headers apply before decoding. Outcomes are ordered by action; a successful exchange consumes two steps.",
   "fixture_files": [
     "../portal-kernel-paid/fixtures/backend-valid.json",
     "../portal-kernel-paid/fixtures/backend-invalid.json",
@@ -1500,6 +1500,90 @@
       ],
       "outcomes": [
         "schema"
+      ]
+    },
+    {
+      "id": "D04-bearer-length-43",
+      "actions": [
+        "exchange"
+      ],
+      "steps": [
+        {
+          "operation": "exchange",
+          "response": {
+            "status": 200,
+            "headers": {
+              "Content-Type": "application/json",
+              "Cache-Control": "no-store"
+            },
+            "fixture": "platform-kernel-exchange-response-v2",
+            "override": {
+              "access_token": "+/.~_-xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx=="
+            }
+          }
+        },
+        {
+          "operation": "introspect",
+          "response": {
+            "status": 200,
+            "headers": {
+              "Content-Type": "application/json",
+              "Cache-Control": "no-store"
+            },
+            "fixture": "platform-kernel-introspection-response-v2"
+          },
+          "request_body": {
+            "access_token": "+/.~_-xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx=="
+          }
+        }
+      ],
+      "outcomes": [
+        {
+          "revision": 1,
+          "deadline": "2026-11-09T04:29:55Z"
+        }
+      ]
+    },
+    {
+      "id": "D04-bearer-length-512",
+      "actions": [
+        "exchange"
+      ],
+      "steps": [
+        {
+          "operation": "exchange",
+          "response": {
+            "status": 200,
+            "headers": {
+              "Content-Type": "application/json",
+              "Cache-Control": "no-store"
+            },
+            "fixture": "platform-kernel-exchange-response-v2",
+            "override": {
+              "access_token": "+/.~_-xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx=="
+            }
+          }
+        },
+        {
+          "operation": "introspect",
+          "response": {
+            "status": 200,
+            "headers": {
+              "Content-Type": "application/json",
+              "Cache-Control": "no-store"
+            },
+            "fixture": "platform-kernel-introspection-response-v2"
+          },
+          "request_body": {
+            "access_token": "+/.~_-xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx=="
+          }
+        }
+      ],
+      "outcomes": [
+        {
+          "revision": 1,
+          "deadline": "2026-11-09T04:29:55Z"
+        }
       ]
     },
     {

@@ -455,9 +455,10 @@ scope. The application separately commits the durable revision floor by
 consumer, tenant, region and UUID before checking expiry or granting access.
 
 Replay the [portable session sequences](session-examples.json) using their
-synthetic headers, bodies, clock and outcomes. Body fixture names resolve
-against the listed relative fixture files. Apply any field override before
-serializing. Feed a `raw` body unchanged; use `pad_to` to append ASCII spaces.
+synthetic headers, bodies, clock and outcomes. Use the step's `request_body`
+when present. Otherwise, resolve the operation's `body_fixture` against the
+listed relative fixture files. Apply any response field override before
+serializing. Feed a `raw` body unchanged. Use `pad_to` to append ASCII spaces.
 For example, replay the two 200 responses in `C03-required-verification`, then
 replay `D06-temporary-introspection-outage`. The second sequence returns a
 verified owner, blocks a protected request on 503 while preserving the local

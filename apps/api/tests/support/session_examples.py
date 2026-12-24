@@ -79,13 +79,17 @@ def validate_session_examples(path: Path) -> None:
     assert len(b01) == 28 and sum(case["outcomes"] == ["schema"] for case in b01) == 26
 
     operations = data["operations"]
-    for action, contract in (("exchange", "exchange"), ("introspect", "introspection")):
+    contracts = {"exchange": "exchange-request-v1", "introspect": "introspection-request-v1"}
+    for action, contract in contracts.items():
         operation = operations[action]
         assert operation["method"] == "POST"
         assert operation["path"] == f"/internal/v1/backend-sessions/{action}"
-        validate_contract(f"{contract}-request-v1", json.dumps(fixtures[operation["body_fixture"]]))
+        validate_contract(contract, json.dumps(fixtures[operation["body_fixture"]]))
 
     for case in data["cases"]:
+        for step in case["steps"]:
+            if "request_body" in step:
+                validate_contract(contracts[step["operation"]], json.dumps(step["request_body"]))
         steps = iter(case["steps"])
         scope = data["scope"] | case.get("scope", {})
         budget = case.get("budget_seconds", 2)
@@ -100,8 +104,8 @@ def validate_session_examples(path: Path) -> None:
             if isinstance(primary, BackendExchangeResponse):
                 step = next(steps)
                 assert step["operation"] == "introspect", case["id"]
-                body = fixtures[operations["introspect"]["body_fixture"]]
-                assert primary.access_token == body["access_token"], case["id"]
+                body = step.get("request_body", fixtures[operations["introspect"]["body_fixture"]])
+                assert body == {"access_token": primary.access_token}, case["id"]
                 owner = _step(step, fixtures, scope, budget)
                 if isinstance(owner, str):
                     assert owner == expected, case["id"]

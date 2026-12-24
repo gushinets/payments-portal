@@ -20,7 +20,7 @@ def test_b01_b02_portable_http_examples(sdk, connect, run):
         return data["operations"][step["operation"]]
 
     def body(step):
-        return fixtures[request(step)["body_fixture"]]
+        return step.get("request_body", fixtures[request(step)["body_fixture"]])
 
     def response(step):
         value = step.get("response", {})
@@ -63,14 +63,16 @@ def test_b01_b02_portable_http_examples(sdk, connect, run):
         ) as portal:
             credential = None
             for action in case["actions"]:
+                request_body = body(steps[len(script.calls)])
                 try:
                     if action == "exchange":
-                        grant = await portal.exchange(**fixtures[data["operations"]["exchange"]["body_fixture"]])
+                        grant = await portal.exchange(**request_body)
                         credential = grant.credential
                         owner = grant.owner
                     else:
-                        access_token = fixtures[data["operations"]["introspect"]["body_fixture"]]["access_token"]
-                        owner = await portal.introspect(credential or sdk.PortalCredential(access_token))
+                        owner = await portal.introspect(
+                            credential or sdk.PortalCredential(request_body["access_token"])
+                        )
                 except sdk.PortalError as failure:
                     observed.append(failure)
                 else:
