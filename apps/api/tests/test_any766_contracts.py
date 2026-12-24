@@ -308,3 +308,10 @@ def test_common_guide_examples_match_reviewed_target_fixtures() -> None:
     assert bodies[0] == fixtures["platform-kernel-code-request-v2"]
     assert bodies[1] == fixtures["exchange-request"]
     assert bodies[2] == fixtures["introspection-request"]
+
+
+def test_portable_session_examples_match_portal_contracts() -> None:
+    """B01–B02: use Portal's wire models as an independent oracle."""
+    from .support.session_examples import validate_session_examples
+
+    validate_session_examples(ROOT / "docs/contracts/product-backend-api/session-examples.json")

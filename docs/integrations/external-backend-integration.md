@@ -23,12 +23,11 @@ examples. The older policy digest vectors predate the current
 
 Every backend can call the [HTTP API](../contracts/product-backend-api/README.md)
 directly. Start with the two [session calls](#authenticate-service-calls).
-Use the versioned schemas and examples above to validate responses, including
-required fields that a generated client may treat as optional. Keep the
-client behind the application's identity interface.
+Use the versioned schemas and [portable HTTP sequences](../contracts/product-backend-api/session-examples.json)
+to validate responses. Keep the client behind the application's identity interface.
 
-The [Python SDK pilot](https://linear.app/paveldik/issue/DEV-1077) is
-planned for Scope Creep Guard and FitCheck. It covers only starting
+The [Python SDK pilot](../../sdk/python/README.md) provides a local wheel
+candidate for Scope Creep Guard and FitCheck. It covers starting
 sign-in with PKCE (`begin`), redeeming a code and verifying the resulting
 session (`exchange`), and checking it on protected requests (`introspect`).
 Use the same pinned release in both pilots once it is available and
@@ -168,8 +167,10 @@ that the worker delivers the pending revision.
    immediately, before telemetry or other scripts. Match the live initiating
    attempt and state, reject stale or replayed replies, and consume the attempt
    once. Send the code to your own backend for exchange with the bound verifier.
-4. Bind the delegated session to the verified scoped owner. Keep the token
-   private, for example behind an opaque local session handle. Resume only
+4. Introspect the token immediately after exchange. Match both responses to
+   the configured scope and each other using the [identity rules](../contracts/product-backend-api/README.md#identity-and-complete-authaccess-example).
+   Commit the verified revision and check both deadlines before installing
+   the session. Keep the token behind an opaque local session handle. Resume only
    the saved local destination. Verify the session again on every protected
    request, including history, retry and balance reads.
 
@@ -191,14 +192,18 @@ and mismatched responses before adopting any identity or authority.
 | Product → Portal · `access-snapshot:read` | `GET /internal/v1/access-snapshots/{user_id}` with verified `tenant_id` and `region` | Retry transient GET failures within a deadline. [Validate and commit](#admit-work-and-enforce-revocation) each valid [V3 snapshot](../contracts/portal-kernel-paid/schemas/snapshot-v3.schema.json) before deciding access, including an empty grant set. Failed validation or storage means unavailable. |
 | Portal → product · `access:invalidate` | `POST /internal/v1/access-invalidations` with [V1](../contracts/portal-kernel-paid/schemas/invalidation-v1.schema.json) tenant, region, user and access revision | Commit the revision floor and evict stale authority before `204`. Acknowledge identical or older revisions safely. Return a retryable failure if storage fails. |
 
-Neither identity nor access reads spend units. Distinguish user `401` codes
-(`backend_session_code_invalid`, `backend_delegation_expired`,
-`backend_parent_authority_invalid`) from `401 service_unauthorized`.
+Neither identity nor access reads spend units. Only an exact `401` JSON body
+of the form `{"detail":{"code":"…"}}` with `backend_delegation_expired` or
+`backend_parent_authority_invalid` ends a delegated session. Treat
+`backend_session_code_invalid` as a user refusal only at exchange. On
+introspection, that code, `service_unauthorized` and unknown or malformed
+errors block work with `503` and preserve the session for a fresh check.
 Treat service rejection, `403` scope or permission denial, unexpected snapshot
 `404`, malformed upstream data and outages as dependency failures for protected
 work. Correct malformed requests (`422`) before retry. Respect `Retry-After`
 on rate limits (`429`) and whenever supplied. Bound retries on transport and
-`5xx` failures. Never fall back to guest access on error.
+`5xx` failures for retryable operations. Never replay a code exchange or
+fall back to guest access on error.
 
 ## Publish capabilities
 

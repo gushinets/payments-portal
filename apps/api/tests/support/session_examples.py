@@ -1,0 +1,125 @@
+"""Verify the shared HTTP sequences without importing the SDK."""
+
+import json
+from datetime import datetime
+from pathlib import Path
+from typing import Any
+
+from pydantic import ValidationError
+
+from app.domains.identity.backend_router import BackendExchangeResponse, BackendIntrospectionResponse
+
+from .paid_contracts import validate_contract
+
+
+def _unique(items: list[tuple[str, Any]]) -> dict[str, Any]:
+    result = dict(items)
+    if len(result) != len(items):
+        raise ValueError("duplicate key")
+    return result
+
+
+def _step(
+    step: dict[str, Any],
+    fixtures: dict[str, Any],
+    scope: dict[str, str],
+    budget: float,
+) -> BackendExchangeResponse | BackendIntrospectionResponse | str:
+    if "transport_error" in step:
+        assert step["transport_error"] in {"disconnect", "timeout"}
+        return "transport"
+    response = step["response"]
+    assert response["headers"].get("Cache-Control") == "no-store"
+    if response.get("delay_seconds", 0) > budget or response.get("pad_to", 0) > 16_384:
+        return "transport"
+    if response["status"] not in {200, 401}:
+        return "dependency"
+    if response["headers"].get("Content-Type") != "application/json":
+        return "schema"
+    raw = response.get("raw")
+    if raw is None:
+        body = fixtures[response["fixture"]] if "fixture" in response else response["body"]
+        raw = json.dumps(body | response.get("override", {}))
+    try:
+        parsed = json.loads(raw, object_pairs_hook=_unique)
+    except ValueError:
+        return "schema"
+    operation = step["operation"]
+    if response["status"] == 401:
+        if parsed == {"detail": {"code": "backend_delegation_expired"}}:
+            return "expired"
+        if parsed == {"detail": {"code": "backend_parent_authority_invalid"}}:
+            return "revoked"
+        if operation == "exchange" and parsed == {"detail": {"code": "backend_session_code_invalid"}}:
+            return "invalid_code"
+        return "dependency"
+    model = BackendExchangeResponse if operation == "exchange" else BackendIntrospectionResponse
+    try:
+        owner = model.model_validate_json(raw)
+    except ValidationError:
+        return "schema"
+    if any(getattr(owner, name) != required for name, required in scope.items()):
+        return "context"
+    return owner
+
+
+def validate_session_examples(path: Path) -> None:
+    data = json.loads(path.read_text())
+    fixture_files = [json.loads((path.parent / name).read_text()) for name in data["fixture_files"]]
+    fixtures = {row["name"]: row["payload"] for rows in fixture_files for row in rows}
+    historical = {
+        row["name"]
+        for rows in fixture_files[:2]
+        for row in rows
+        if row["contract"] in {"exchange-response-v2", "introspection-response-v2"}
+    }
+    b01 = [case for case in data["cases"] if case["id"].startswith("B01")]
+    covered = {step["response"]["fixture"] for case in b01 for step in case["steps"]}
+    assert covered == historical and len(covered) == 30
+    assert len(b01) == 28 and sum(case["outcomes"] == ["schema"] for case in b01) == 26
+
+    operations = data["operations"]
+    for action, contract in (("exchange", "exchange"), ("introspect", "introspection")):
+        operation = operations[action]
+        assert operation["method"] == "POST"
+        assert operation["path"] == f"/internal/v1/backend-sessions/{action}"
+        validate_contract(f"{contract}-request-v1", json.dumps(fixtures[operation["body_fixture"]]))
+
+    for case in data["cases"]:
+        steps = iter(case["steps"])
+        scope = data["scope"] | case.get("scope", {})
+        budget = case.get("budget_seconds", 2)
+        for action, expected in zip(case["actions"], case["outcomes"], strict=True):
+            step = next(steps)
+            assert step["operation"] == action, case["id"]
+            primary = _step(step, fixtures, scope, budget)
+            if isinstance(primary, str):
+                assert primary == expected, case["id"]
+                continue
+            owner = primary
+            if isinstance(primary, BackendExchangeResponse):
+                step = next(steps)
+                assert step["operation"] == "introspect", case["id"]
+                body = fixtures[operations["introspect"]["body_fixture"]]
+                assert primary.access_token == body["access_token"], case["id"]
+                owner = _step(step, fixtures, scope, budget)
+                if isinstance(owner, str):
+                    assert owner == expected, case["id"]
+                    continue
+                assert isinstance(owner, BackendIntrospectionResponse)
+                if (
+                    owner.user_id != primary.user_id
+                    or owner.consumer_policy_revision < primary.consumer_policy_revision
+                ):
+                    assert expected == "context", case["id"]
+                    continue
+            assert isinstance(owner, BackendIntrospectionResponse)
+            deadline = (
+                min(primary.expires_at, owner.valid_until)
+                if isinstance(primary, BackendExchangeResponse)
+                else owner.valid_until
+            )
+            assert owner.consumer_policy_revision == expected["revision"], case["id"]
+            assert deadline == datetime.fromisoformat(expected["deadline"]), case["id"]
+            assert deadline > datetime.fromisoformat(data["now"])
+        assert next(steps, None) is None, case["id"]

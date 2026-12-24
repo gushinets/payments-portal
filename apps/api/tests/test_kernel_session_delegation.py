@@ -1,6 +1,8 @@
 """Delegation HTTP/security tests with local SQLite; PostgreSQL races are separate."""
 
 from datetime import UTC, datetime, timedelta
+import json
+from pathlib import Path
 from unittest.mock import Mock
 
 import pytest
@@ -16,6 +18,7 @@ from app.composition.backend_consumers import initialize_backend_consumers
 from app.composition.backend_introspection import BackendIntrospectionResources, backend_introspection_resources
 from apps.api.tests.support.backend_consumers import backend_consumer, second_consumer
 from app.core.settings import Settings, settings
+from app.domains.identity.backend_router import BackendExchangeResponse, BackendIntrospectionResponse
 from app.domains.identity.services import backend_delegation as delegation
 from app.domains.identity.services import delegation_cleanup as cleanup
 from app.domains.identity.services.auth import validate_session
@@ -128,6 +131,7 @@ def test_hashes_ttls_pkce_single_use_and_read_only_identity() -> None:
     assert exchange(code, "w" * 43).status_code == 401
     response = exchange(code)
     assert response.status_code == 200
+    assert response.headers["cache-control"] == "no-store"
     validate_contract("exchange-response-v2", response.text)
     payload = response.json()
     assert set(payload) == {
@@ -148,6 +152,7 @@ def test_hashes_ttls_pkce_single_use_and_read_only_identity() -> None:
     try:
         read = introspect(payload["access_token"])
         assert read.status_code == 200
+        assert read.headers["cache-control"] == "no-store"
         validate_contract("introspection-response-v2", read.text)
         assert set(read.json()) == {
             "schema_version",
@@ -524,6 +529,94 @@ def test_openapi_documents_distinct_bearers_secret_body_and_real_identity_routes
     assert "access_token body" in operation["description"]
     assert schema["components"]["schemas"]["BackendIntrospectionRequest"]["required"] == ["access_token"]
     assert "/internal/v1/kernel-sessions/exchange" not in schema["paths"]
+
+
+@pytest.mark.parametrize(
+    "operation,contract,model,deadline",
+    [
+        ("exchange", "exchange", BackendExchangeResponse, "expires_at"),
+        ("introspect", "introspection", BackendIntrospectionResponse, "valid_until"),
+    ],
+)
+def test_v2_delegation_response_contract(
+    operation: str,
+    contract: str,
+    model: type[BackendExchangeResponse] | type[BackendIntrospectionResponse],
+    deadline: str,
+) -> None:
+    """A01–A02: required literals and strict, closed V2 responses."""
+    root = Path(__file__).resolve().parents[3] / "docs"
+    historical = json.loads(
+        (root / f"contracts/portal-kernel-paid/schemas/{contract}-response-v2.schema.json").read_text()
+    )
+    export = json.loads((root / "generated/openapi.json").read_text())
+    for spec in (app.openapi(), export):
+        response = spec["paths"][INTERNAL + operation]["post"]["responses"]["200"]
+        name = response["content"]["application/json"]["schema"]["$ref"].rsplit("/", 1)[-1]
+        schema = spec["components"]["schemas"][name]
+        assert set(schema["required"]) == set(historical["required"])
+        assert schema["additionalProperties"] is False
+        for field, keywords in historical["properties"].items():
+            assert keywords.items() <= schema["properties"][field].items()
+        assert schema["properties"]["consumer_policy_revision"]["maximum"] == 2**53 - 1
+
+    sample = app.openapi()["components"]["schemas"][model.__name__]["examples"][0]
+    model.model_validate_json(json.dumps(sample))
+    for literal in {"schema_version", "token_type"} & sample.keys():
+        with pytest.raises(ValidationError):
+            model.model_validate_json(json.dumps({key: value for key, value in sample.items() if key != literal}))
+    invalid = {
+        "unexpected": [1],
+        "schema_version": [True, 2.0, "2", 3],
+        "consumer_id": [""],
+        "tenant_id": [""],
+        "region": [""],
+        "user_id": ["not-a-uuid", "AAAAAAAA-AAAA-4AAA-8AAA-AAAAAAAAAAAA"],
+        deadline: ["2026-11-09T04:30:00+03:00", "2026-02-30T00:00:00Z"],
+        "consumer_policy_revision": [0, 2**53, True, 1.0, "1"],
+    }
+    if operation == "exchange":
+        invalid.update(access_token=["x" * 42, "x" * 513], token_type=["bearer"])
+    for field, values in invalid.items():
+        for value in values:
+            with pytest.raises(ValidationError):
+                model.model_validate_json(json.dumps({**sample, field: value}))
+
+
+@pytest.mark.parametrize(
+    "operation,contract,body",
+    [
+        ("exchange", "exchange", {"code": "c" * 43, "code_verifier": VERIFIER}),
+        ("introspect", "introspection", {"access_token": "t" * 43}),
+    ],
+)
+def test_v1_delegation_request_contract(operation: str, contract: str, body: dict[str, str]) -> None:
+    """A03: V1 bodies and existing response/auth policy."""
+    root = Path(__file__).resolve().parents[3] / "docs"
+    historical = json.loads(
+        (root / f"contracts/portal-kernel-paid/schemas/{contract}-request-v1.schema.json").read_text()
+    )
+    for spec in (app.openapi(), json.loads((root / "generated/openapi.json").read_text())):
+        route = spec["paths"][INTERNAL + operation]["post"]
+        name = route["requestBody"]["content"]["application/json"]["schema"]["$ref"].rsplit("/", 1)[-1]
+        schema = spec["components"]["schemas"][name]
+        assert set(schema["required"]) == set(historical["required"]) == set(body)
+        assert schema["additionalProperties"] is False
+        for field, keywords in historical["properties"].items():
+            assert keywords.items() <= schema["properties"][field].items()
+        assert route["security"] == [{"BackendServiceBearer": []}]
+        assert set(route["responses"]) == {"200", "401", "403", "422", "503"}
+    for addition in ({"schema_version": 1}, {"consumer_id": "platform-kernel"}):
+        response = client.post(
+            INTERNAL + operation, headers={"Authorization": "Bearer " + SERVICE_TOKEN}, json=body | addition
+        )
+        assert response.status_code == 422
+        assert response.json() == {"detail": {"code": "backend_session_request_invalid"}}
+        assert response.headers["cache-control"] == "no-store"
+    response = client.post(INTERNAL + operation, json=body)
+    assert response.status_code == 401
+    assert response.headers["cache-control"] == "no-store"
+    assert response.headers["www-authenticate"] == "Bearer"
 
 
 def test_second_consumer_cannot_read_snapshot_without_explicit_permission() -> None:

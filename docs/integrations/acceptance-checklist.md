@@ -14,6 +14,30 @@ Duplicate a row for each mode, fault or endpoint tested independently.
 Capture status codes, counts and opaque test aliases. Omit headers, bodies,
 private URLs, identifiers, payment details, user input and AI output.
 
+## Python SDK release
+
+Record the candidate version, source revision, Python and HTTPX compatibility,
+wheel digest and results from the [offline package check](../../sdk/python/README.md).
+Confirm FitCheck's delivery window and environment during DEV-1079 adoption.
+
+Obtain explicit authorization before any GitHub write. The person who publishes
+is the release owner. In `gushinets/payments-portal`, tag the reviewed revision
+`v0.1.0` and attach `payments_portal_sdk-0.1.0-py3-none-any.whl` to the GitHub
+release. Record the publisher and the versioned wheel URL in the release report.
+
+From a fresh environment outside the source checkouts, download the wheel from
+the versioned release URL used by consumer CI. Compare its SHA-256 with the
+reviewed candidate before installing it with its runtime dependencies. Rerun
+the dependency check and isolated example on every supported Python minor.
+After publication and verification, hand off the same wheel URL and guide to
+DEV-1078.
+
+In the release record, list checks, exclusions and limitations, and record
+agent effort, human effort and waiting separately from product adoption.
+If the pilot delays a first purchase or reaches 3–4 days, record completed work
+and remaining gaps, continue via HTTP, and agree when to resume with Mikhail.
+DEV-1057 and DEV-1079 follow DEV-1078. FitCheck's DEV-1019 path remains independent.
+
 ## Common contract
 
 Run against the registered service in both directions. Use isolated negative

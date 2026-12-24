@@ -498,6 +498,7 @@
         "type": "object"
       },
       "BackendExchangeResponse": {
+        "additionalProperties": false,
         "examples": [
           {
             "access_token": "ttttttttttttttttttttttttttttttttttttttttttt",
@@ -513,10 +514,14 @@
         ],
         "properties": {
           "access_token": {
+            "maxLength": 512,
+            "minLength": 43,
+            "pattern": "^[A-Za-z0-9._~+/-]+=*$",
             "title": "Access Token",
             "type": "string"
           },
           "consumer_id": {
+            "minLength": 1,
             "title": "Consumer Id",
             "type": "string"
           },
@@ -528,42 +533,46 @@
           },
           "expires_at": {
             "format": "date-time",
+            "pattern": "^\\d{4}-\\d{2}-\\d{2}T\\d{2}:\\d{2}:\\d{2}(?:\\.\\d+)?(?:Z|\\+00:00)$",
             "title": "Expires At",
             "type": "string"
           },
           "region": {
+            "minLength": 1,
             "title": "Region",
             "type": "string"
           },
           "schema_version": {
             "const": 2,
-            "default": 2,
             "title": "Schema Version",
             "type": "integer"
           },
           "tenant_id": {
+            "minLength": 1,
             "title": "Tenant Id",
             "type": "string"
           },
           "token_type": {
             "const": "Bearer",
-            "default": "Bearer",
             "title": "Token Type",
             "type": "string"
           },
           "user_id": {
             "format": "uuid",
+            "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
             "title": "User Id",
             "type": "string"
           }
         },
         "required": [
-          "access_token",
+          "schema_version",
           "consumer_id",
           "consumer_policy_revision",
           "tenant_id",
           "region",
           "user_id",
+          "access_token",
+          "token_type",
           "expires_at"
         ],
         "title": "BackendExchangeResponse",
@@ -595,6 +604,7 @@
         "type": "object"
       },
       "BackendIntrospectionResponse": {
+        "additionalProperties": false,
         "examples": [
           {
             "consumer_id": "platform-kernel",
@@ -608,6 +618,7 @@
         ],
         "properties": {
           "consumer_id": {
+            "minLength": 1,
             "title": "Consumer Id",
             "type": "string"
           },
@@ -618,31 +629,35 @@
             "type": "integer"
           },
           "region": {
+            "minLength": 1,
             "title": "Region",
             "type": "string"
           },
           "schema_version": {
             "const": 2,
-            "default": 2,
             "title": "Schema Version",
             "type": "integer"
           },
           "tenant_id": {
+            "minLength": 1,
             "title": "Tenant Id",
             "type": "string"
           },
           "user_id": {
             "format": "uuid",
+            "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
             "title": "User Id",
             "type": "string"
           },
           "valid_until": {
             "format": "date-time",
+            "pattern": "^\\d{4}-\\d{2}-\\d{2}T\\d{2}:\\d{2}:\\d{2}(?:\\.\\d+)?(?:Z|\\+00:00)$",
             "title": "Valid Until",
             "type": "string"
           }
         },
         "required": [
+          "schema_version",
           "consumer_id",
           "consumer_policy_revision",
           "tenant_id",
