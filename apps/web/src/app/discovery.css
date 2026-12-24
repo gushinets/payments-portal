@@ -296,6 +296,13 @@
   border-color: var(--txt);
 }
 
+@media (forced-colors: active) {
+  .category-filter .category-button[aria-pressed="true"] {
+    border-bottom-width: 4px;
+    padding-bottom: calc(var(--space-2) - 3px);
+  }
+}
+
 .category-count {
   font-variant-numeric: tabular-nums;
   opacity: 0.7;

@@ -287,6 +287,13 @@
   color: var(--txt);
 }
 
+@media (forced-colors: active) {
+  .segmented-list [aria-selected="true"] {
+    border-bottom-width: 4px;
+    padding-bottom: 6px;
+  }
+}
+
 .segmented-list [role="tab"]:focus-visible {
   outline-offset: 2px;
   box-shadow: var(--shadow-focus);

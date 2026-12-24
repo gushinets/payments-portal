@@ -2,7 +2,7 @@
 
 import { Search, X } from "lucide-react";
 import { useId, useRef } from "react";
-import { Button } from "./Button";
+import { Button, ButtonVariant } from "./Button";
 import { accentStyle, type ProductMark } from "./ProductCard";
 
 type Option = { id: string; label: string };
@@ -23,7 +23,7 @@ export function TaskNavigation({ label, tasks, onSelect }: TaskNavigationProps) 
           <li key={id}>
             <Button
               type="button"
-              variant="secondary"
+              variant={ButtonVariant.Secondary}
               className="task-button"
               style={accentStyle(accent)}
               onClick={() => onSelect(id)}
@@ -91,7 +91,7 @@ export function CategoryFilter({ label, categories, value, onChange }: CategoryF
         <Button
           key={id}
           type="button"
-          variant="secondary"
+          variant={ButtonVariant.Secondary}
           className="category-button"
           aria-pressed={id === value}
           onFocus={({ currentTarget }) => {

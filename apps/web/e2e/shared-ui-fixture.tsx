@@ -2,7 +2,7 @@ import { FileSearch, Send } from "lucide-react";
 import { renderToStaticMarkup } from "react-dom/server";
 import en from "../src/messages/en.json";
 import ru from "../src/messages/ru.json";
-import { Button } from "../src/shared/ui/Button";
+import { Button, ButtonVariant } from "../src/shared/ui/Button";
 import { CategoryFilter, SearchField, TaskNavigation } from "../src/shared/ui/DiscoveryControls";
 import { ProductCard, ProductGrid } from "../src/shared/ui/ProductCard";
 import { SegmentedTabs } from "../src/shared/ui/SegmentedTabs";
@@ -43,8 +43,8 @@ export function renderSharedUi(locale: keyof typeof messages) {
       <PasswordField label={auth.fields.passwordConfirmLabel} value="example" toggleLabel={toggleLabel}
         onChange={noop} />
       <Button type="button">{auth.actions.createAccount}</Button>
-      <Button type="button" variant="secondary">{russian ? "Отмена" : "Cancel"}</Button>
-      <Button type="button" variant="danger">{russian ? "Удалить" : "Delete"}</Button>
+      <Button type="button" variant={ButtonVariant.Secondary}>{russian ? "Отмена" : "Cancel"}</Button>
+      <Button type="button" variant={ButtonVariant.Danger}>{russian ? "Удалить" : "Delete"}</Button>
       <Button type="button" loading>{russian ? "Отправка…" : "Sending…"}</Button>
     </div>
   );

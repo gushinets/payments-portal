@@ -3,7 +3,7 @@ import { screen } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { describe, expect, it, vi } from "vitest";
 import { Auth as auth } from "@/messages/ru.json";
-import { type AuthMode, Button, PasswordField, SegmentedTabs, TextField } from "@/shared/ui";
+import { type AuthMode, Button, ButtonVariant, PasswordField, SegmentedTabs, TextField } from "@/shared/ui";
 import { renderWithIntl } from "../setup/render-with-intl";
 
 const intl = { locale: "ru", messages: { Auth: auth } } as const;
@@ -23,8 +23,8 @@ describe("Button", () => {
         }}>
           <input aria-label="Email" />
           <Button type="submit" loading={loading}>{auth.actions.signIn}</Button>
-          <Button type="button" variant="secondary" onClick={() => setLoading(false)}>Сбросить</Button>
-          <Button type="button" variant="danger" disabled onClick={cancel}>Отменить</Button>
+          <Button type="button" variant={ButtonVariant.Secondary} onClick={() => setLoading(false)}>Сбросить</Button>
+          <Button type="button" variant={ButtonVariant.Danger} disabled onClick={cancel}>Отменить</Button>
         </form>
       );
     }
