@@ -203,6 +203,13 @@
 .collection__step:focus-within { box-shadow: var(--shadow-focus); }
 .collection__step-title a:focus-visible { outline: none; }
 
+@media (forced-colors: active) {
+  .collection__step:focus-within {
+    outline: 2px solid Highlight;
+    outline-offset: 3px;
+  }
+}
+
 .collection__step p {
   font-size: var(--text-small);
   color: var(--showcase-secondary);

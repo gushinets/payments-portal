@@ -220,6 +220,25 @@ test("About uses a static example and both actions open the catalog", async ({ p
   await expect(main.getByRole("article")).toHaveCount(6);
 });
 
+test("About tool cards retain visible keyboard focus in forced colors", async ({ page }, testInfo) => {
+  await page.emulateMedia({ forcedColors: "active" });
+  await page.goto("/ru/welcome");
+  await page.getByRole("button", { name: ruMessages.CookieBanner.acceptAction, exact: true }).click();
+  await page.evaluate(async () => { await document.fonts.ready; });
+
+  const main = page.getByRole("main");
+  const cards = main.locator(".collection__step");
+  await expect(cards).toHaveCount(4);
+  await main.getByRole("link", { name: ruMessages.Welcome.action }).last().focus();
+  for (const card of await cards.all()) {
+    await page.keyboard.press("Tab");
+    await expect(card.getByRole("link")).toBeFocused();
+    await expect(card).toHaveCSS("outline-style", "solid");
+    await expect(card).toHaveCSS("outline-width", "2px");
+  }
+  await capturePortalScreenshot(page, testInfo, "welcome-forced-colors-focus", "local-ofl", cards.last());
+});
+
 test("home provides keyboard discovery with an empty technical catalog", async ({
   page
 }, testInfo) => {
