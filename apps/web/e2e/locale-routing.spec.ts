@@ -1,4 +1,4 @@
-import { expect, test } from "@playwright/test";
+import { expect, test } from "./portal-test";
 import {
   DISPLAY_NAME_BY_ROUTE_LOCALE,
   SUPPORTED_ROUTE_LOCALES

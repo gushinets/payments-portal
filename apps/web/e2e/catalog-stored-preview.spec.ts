@@ -1,7 +1,7 @@
 // Opt-in normal-connection acceptance, replacing the historical v1 file workflow.
 import { readFileSync } from "node:fs";
 import AxeBuilder from "@axe-core/playwright";
-import { expect, test } from "@playwright/test";
+import { expect, test } from "./portal-test";
 import type { CatalogProductResponse, CatalogProductsResponse } from "../src/generated/api-contracts/types.gen";
 import { formatCatalogMoney } from "../src/features/catalog/format-money";
 import ru from "../src/messages/ru.json";

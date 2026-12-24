@@ -305,7 +305,7 @@ export function EmailVerificationClient({
                 <MailCheck size={12} aria-hidden="true" />
                 {t("verify.badge")}
               </span>
-              <h1>{t("verify.title")}</h1>
+              <h1 className="result-title">{t("verify.title")}</h1>
               <div className="notice">{t("verify.signedOutWithoutToken")}</div>
               <Link className="btn-primary" href="/account">
                 {t("verify.signInAction")}
@@ -387,7 +387,7 @@ function VerificationPanel({
           <MailCheck size={12} aria-hidden="true" />
           {t("verify.badge")}
         </span>
-        <h1>{title}</h1>
+        <h1 className="result-title">{title}</h1>
         {children}
       </div>
     </section>

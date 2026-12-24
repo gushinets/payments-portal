@@ -131,7 +131,7 @@ own canonical source and generation path.
 - For DEV-1041 and its delivery tickets, start with the
   [planned behavior](../../docs/PRODUCT.md#planned-portal-redesign) and
   [mockups and UI Kit](../../docs/DESIGN.md#planned-visual-direction).
-  ANY-539, amber actions and Manrope describe the existing UI. Evolve
+  DEV-1068 updates the shared theme before page migrations. Evolve
   [Bundle 3](../../docs/design-system/bundle3/README.md) in place. Keep a
   single token source and use real product, offer and account data.
 - Refresh token CSS through `npm run generate`; never hand-edit generated output.

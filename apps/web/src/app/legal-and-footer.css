@@ -14,7 +14,7 @@
 
 .legal-panel h2 {
   margin: 0 0 10px;
-  font-family: var(--font-portal, var(--font-headline));
+  font-family: var(--font-headline);
   font-size: 22px;
   letter-spacing: 0;
 }
@@ -77,9 +77,9 @@
 }
 
 .footer-inner {
-  width: min(100%, var(--max));
+  width: min(100%, calc(var(--max) + 2 * var(--gutter)));
   margin: 0 auto;
-  padding: 28px 40px;
+  padding: 28px var(--gutter);
   display: grid;
   grid-template-columns: minmax(0, 1.4fr) minmax(280px, 1fr);
   gap: 28px;
@@ -133,18 +133,18 @@
   border-radius: 12px;
   color: var(--txt);
   text-decoration: none;
-  background: rgba(255, 255, 255, 0.06);
+  background: var(--surf1);
   border: 1px solid var(--border);
   transition:
-    transform 0.15s ease,
-    border-color 0.15s ease,
-    background 0.15s ease;
+    transform var(--duration-fast) var(--ease-standard),
+    border-color var(--duration-fast) var(--ease-standard),
+    background var(--duration-fast) var(--ease-standard);
 }
 
 .payment-icon-link:hover {
   transform: translateY(-1px);
-  border-color: rgba(129, 140, 248, 0.35);
-  background: rgba(129, 140, 248, 0.12);
+  border-color: var(--acc);
+  background: var(--acc-glow);
 }
 
 .payment-logo {
@@ -206,6 +206,9 @@
 }
 
 .cookie-banner {
+  background: var(--surface-raised);
+  box-shadow: var(--shadow-raised);
+  border: 1px solid var(--border);
   position: fixed;
   right: 24px;
   bottom: 24px;

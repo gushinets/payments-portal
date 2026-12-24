@@ -1,4 +1,4 @@
-import { expect, test } from "@playwright/test";
+import { expect, test } from "./portal-test";
 
 
 test("password reset request submits email and shows generic success", async ({ page }) => {

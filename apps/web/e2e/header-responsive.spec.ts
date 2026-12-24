@@ -1,4 +1,4 @@
-import { expect, test } from "@playwright/test";
+import { expect, test } from "./portal-test";
 import AxeBuilder from "@axe-core/playwright";
 import ru from "../src/messages/ru.json";
 import de from "../src/messages/de.json";

@@ -1,105 +1,57 @@
 ---
 name: anytoolai-bundle3-design
-description: Apply Bundle 3 to AnyToolAI Portal UI work using the DEV-1041 redesign references or the existing ANY-539 baseline according to ticket scope.
+description: Apply the shared DEV-1068 Bundle 3 theme to Portal UI and preserve the product behavior assigned to each screen.
 ---
 
 # AnyToolAI Bundle 3 Design System
 
-For **DEV-1041 and its delivery tickets**, use the
-[planned product scope](../../PRODUCT.md#planned-portal-redesign) and
-[archive and UI Kit](../../DESIGN.md#planned-visual-direction) for affected
-screens. These references supersede the current visual, typography, surface,
-component and layout examples below. Keep the accessibility and data rules
-for every screen. Update Bundle 3 in place during step 1.1.
+Read the [design handoff](../../DESIGN.md#planned-visual-direction) and
+[product scope](../../PRODUCT.md#planned-portal-redesign) for the current
+delivery stage. Existing and redesigned pages share one theme. Keep the
+current composition and behavior until the corresponding screen ticket.
 
-For **maintenance of unchanged screens**, use the ANY-539 baseline below.
-[tokens.json](tokens.json) is the sole implementation source for both scopes.
-Refresh CSS with `npm run generate`. Never copy demo data or mockup CSS.
+Use [tokens.json](tokens.json) as the sole source of values. Refresh CSS
+with `npm run generate`. Preserve existing aliases. Keep demo data and
+mockup stylesheets out of Portal.
 
-## Current visual identity
+## Visual identity and surfaces
 
-- Flat deep navy page background: `background` (`#07101f`).
-- Opaque dark-blue surfaces: `surfaceCard` (`#0d1929`), `surfaceHover`
-  (`#122035`) and `surfaceActive` (`#1a2d45`). Use thin `border` (`#1e3250`)
-  outlines for grouping; stronger outlines serve controls that need contrast.
-- Flat amber primary fill: `accentDeep` (`#f59e0b`), with dark
-  `accentForeground` (`#07101f`) text. `accent` (`#fcd34d`) is the readable
-  amber text/highlight color.
-- `accentSecondary` (`#6366f1`) and `accentSecondaryText` (`#818cf8`) are
-  optional restrained indigo accents for a justified secondary grouping.
-- Primary text uses `text` (`#f0f4ff`), supporting text uses `textSecondary`
-  (`#8ba3c0`), and disabled/decorative detail uses `textDisabled` (`#4a6480`).
-- Success uses `success` (`#10b981`); error and warning use their semantic
-  tokens with a label or icon. A color never establishes a product state.
-- Compact typography and spacing, 8–12px controls and 12–16px cards/panels.
-  Flat workspaces and minimal shadow are normal. Glass, gradients, bento
-  grouping and ambient glows are no longer mandatory visual treatments.
+- Use the dark indigo page gradient, indigo primary action and teal highlights.
+  Layer translucent `surfaceCard`, `surfaceHover` and `surfaceActive` over the
+  page. Check contrast on the resulting background, including nested panels.
+- Use opaque `surfaceRaised` and raised elevation for dialogs, the locale
+  menu and cookie banner. Keep sticky navigation opaque.
+- Reserve `border` for decorative grouping. Use translucent `borderControl`
+  for shared fields, search and secondary buttons. Use opaque `borderStrong`
+  for selected tabs, existing form inputs and other boundaries that need
+  stronger contrast. Keep `focus` for keyboard outlines.
+- Use `error` for invalid field borders and icons, and for text on
+  `errorBackground` in error notices and resting danger buttons. Use
+  `errorText` for field error messages and for shared danger buttons on
+  `errorHover`. Danger buttons use `errorControlBorder`.
+- Use `accentSecondaryText` for small accented labels and the six product
+  accents for product identity. Pair status colors with explicit labels or icons.
+- Use the four-pixel spacing scale, shared radii, elevation and motion tokens.
+  Keep hover changes restrained and respect reduced motion.
 
-Existing token names and generated CSS aliases are retained for consumers.
-`accentGlow` is a restrained amber emphasis fill, not a required glow/shadow.
-The legacy `teal`/`tealGlow` slots use the success palette, not a second brand
-accent. The legacy `gradients.accent` and `gradients.headline` slots now contain
-flat amber fills; their names do not require gradient actions or headings.
-Newly styled surfaces use semantic color tokens directly.
+## Typography
 
-## Current typography
+- Large display headings use Cabinet Grotesk Black with local Noto Sans
+  then DM Sans fallbacks. Reserve the display stack for hero text.
+- Use DM Sans for ordinary headings, body, logo and controls. Noto Sans
+  covers Cyrillic. Use DM Mono at 400 or 500 for technical values.
+- Use the generated type scale from label to display. Retain readable
+  fallbacks, all seven locales and basic Cyrillic U+0400 through U+045F.
+  Follow the [font delivery rules](../../DESIGN.md#font-delivery).
 
-Manrope is the existing `headline` and `body` family for both public
-and application surfaces, with a sans-serif fallback. Use weights 400–800:
+## Components
 
-- Public display: 32px on mobile up to 56px on desktop, weight 800,
-  approximately 1.08 line height and restrained negative letter spacing.
-- Public section/product heading: 26–32px, weight 700–800.
-- Application heading: 22–26px, weight 700.
-- Card heading: 13–16px, weight 600–700.
-- Body: 13–15px, weight 400–500, approximately 1.6 line height.
-- Supporting labels and metadata: 11–13px, weight 500–700; compact uppercase
-  section labels may use restrained tracking.
-
-DM Mono remains the optional `mono` family for code/technical values. Ordinary
-numbers, dates and badges use the body family; monospacing is not mandatory.
-The ANY-636 Cyrillic coverage correction replaces the original Plus Jakarta
-Sans family, which lacks basic Cyrillic U+0400–U+045F. The app loads Manrope through
-`next/font/google` with Cyrillic and Latin subsets across all seven locales.
-Declaring a token does not load a font. Do not add a remote CSS `@import` or
-copy the mockup's Google Fonts import. Preserve readable fallbacks while loading.
-
-## Current surface levels
-
-- Page/workspace: opaque `background`, with no required radial glow layers.
-- Navigation: opaque `surfaceNav` by default; an optional near-opaque treatment
-  with up to 12px backdrop blur may follow the mockup. Always retain a readable
-  opaque fallback and a thin bottom border.
-- Cards: opaque `surfaceCard`, thin border, 14px `card` radius, 18–24px padding.
-- Compact application/support panels: opaque `surfaceCard` or `surfaceHover`,
-  thin border, 12px `panel` radius, 18–20px padding.
-- Large preview/dialog surfaces: opaque surface, 16px `hero` radius. Dialogs
-  retain a clear boundary, focus management and readable content.
-- Hover/selected surface levels use `surfaceHover`/`surfaceActive`; a selected
-  item may use a restrained semantic emphasis fill with explicit text/icon
-  meaning. Avoid heavy shadows or blurred cards as the default elevation cue.
-
-Opaque surfaces do not require an exception. Decorative borders need not carry
-control/state meaning; essential control boundaries must have sufficient
-contrast, using `borderStrong` when appropriate.
-
-## Current components
-
-- Primary button: flat `accentDeep` fill, dark `accentForeground` text,
-  8px `button` radius. Larger hero actions may use 11–12px radii. No required
-  gradient/glow.
-- Secondary button: transparent or opaque dark surface, thin border and
-  readable secondary or amber text. Maintain sufficient control contrast.
-- Inputs: opaque dark surface, 8px `input` radius, readable labels/placeholders,
-  visible amber focus ring. Never rely on a decorative border alone for meaning.
-- Status badge: compact body type, semantic fill, readable label and optional
-  icon; small badge radii or pills are allowed. Color does not imply a fact.
-- Tool/product card: flat dark surface, 12–16px radius, thin blue border,
-  restrained surface/border hover change. Whole-card navigation and embedded
-  actions must remain semantic and keyboard usable.
-- Dashboard rail: supporting navigation and compact account context beside a
-  wide flat product workspace; use the shared palette and components.
-- Legal text: readable line height, restrained width, semantic headings/tables.
+- Primary buttons use the accent gradient and dark foreground. Secondary
+  buttons have a strong outline. Inputs use a dark fill and visible labels.
+- Use card elevation and a thin decorative border for grouped content.
+  Preserve semantic links and buttons, including keyboard focus.
+- Keep legal text at a comfortable reading width with semantic headings,
+  tables and readable line height. Respect existing content ownership.
 
 ## Accessibility and responsive behavior
 
