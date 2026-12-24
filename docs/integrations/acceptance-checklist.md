@@ -18,7 +18,12 @@ private URLs, identifiers, payment details, user input and AI output.
 
 Record the candidate version, source revision, Python and HTTPX compatibility,
 wheel digest and results from the [offline package check](../../sdk/python/README.md).
-Confirm FitCheck's delivery window and environment during DEV-1079 adoption.
+Before publication, confirm FitCheck's delivery window, supported Python and
+dependency versions, and CI install route with Iosif and Nikita. Record the
+confirmation or an agreed deferral in [DEV-1077](https://linear.app/paveldik/issue/DEV-1077)
+and link that evidence in the release report. FitCheck integration is tracked in
+[DEV-1079](https://linear.app/paveldik/issue/DEV-1079). See the
+[recorded deferral for v0.1.0](https://linear.app/paveldik/issue/DEV-1077/vypustit-pilotnyj-python-sdk-dlya-vhoda-cherez-payment-portal-i#comment-db52c55a).
 
 Obtain explicit authorization before any GitHub write. The person who publishes
 is the release owner. In `gushinets/payments-portal`, tag the reviewed revision
