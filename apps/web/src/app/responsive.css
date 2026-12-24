@@ -1,7 +1,19 @@
+/* Tab and Shift+Tab scroll the focused control. Leave room for the sticky
+   header above it and the focus ring at the bottom of the viewport. */
+.product-card,
+.ui-button,
+:where(.discovery-search, .form-field, .segmented-tabs) :is(button, input) {
+  scroll-margin-block: var(--nav-clearance, 80px) 6px;
+}
+
 @media (max-width: 860px) {
-  /* Leave room for both rows of the sticky navigation and the focus ring. */
-  .product-card {
-    scroll-margin-top: 120px;
+  .site-main {
+    --nav-clearance: 120px;
+  }
+
+  /* The signed-in account can wrap onto an additional line. */
+  .site-shell:has(.nav-account-email) .site-main {
+    --nav-clearance: 168px;
   }
 
   .nav-inner {

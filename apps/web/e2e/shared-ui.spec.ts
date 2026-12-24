@@ -1,10 +1,51 @@
 import path from "node:path";
 import AxeBuilder from "@axe-core/playwright";
+import type { Locator } from "@playwright/test";
 import { runnerImport } from "vite";
 import { expect, test } from "./portal-test";
 import { capturePortalScreenshot } from "./visual-review";
 
 test.use({ contextOptions: { reducedMotion: "reduce" } });
+
+function headerClearance(target: Locator) {
+  return target.evaluate((el) =>
+    el.getBoundingClientRect().top - document.querySelector(".top-nav")!.getBoundingClientRect().bottom
+  );
+}
+
+function luminance(rgb: number[]) {
+  const [red, green, blue] = rgb.map((channel) => {
+    const value = channel / 255;
+    return value <= 0.04045 ? value / 12.92 : ((value + 0.055) / 1.055) ** 2.4;
+  });
+  return 0.2126 * red + 0.7152 * green + 0.0722 * blue;
+}
+
+async function usageContrast(label: Locator) {
+  // The translucent chip crosses the bright lower-left stop of the fixed page gradient.
+  await label.evaluate((el) => window.scrollBy(0, el.getBoundingClientRect().top - innerHeight * 0.84));
+  const background = await label.screenshot({
+    scale: "css", style: ".product-usage > span { color: transparent !important; }"
+  });
+  const { color, pixels } = await label.evaluate(async (el, png) => {
+    const image = new Image();
+    image.src = `data:image/png;base64,${png}`;
+    await image.decode();
+    const canvas = document.createElement("canvas");
+    canvas.width = image.width;
+    canvas.height = image.height;
+    const context = canvas.getContext("2d")!;
+    context.drawImage(image, 0, 0);
+    const pixels = Array.from(context.getImageData(0, 0, image.width, image.height).data);
+    return { color: getComputedStyle(el).color, pixels };
+  }, background.toString("base64"));
+  const foreground = luminance(color.match(/\d+/g)!.map(Number));
+  let brightest = 0;
+  for (let i = 0; i < pixels.length; i += 4) {
+    brightest = Math.max(brightest, luminance(pixels.slice(i, i + 3)));
+  }
+  return (foreground + 0.05) / (brightest + 0.05);
+}
 
 for (const locale of ["ru", "en"] as const) {
   test(`${locale} shared controls and compact cards`, async ({ page }, testInfo) => {
@@ -39,7 +80,7 @@ for (const locale of ["ru", "en"] as const) {
     await expect(selected).toHaveAttribute("data-highlighted", "true");
     await expect(selected).toHaveCSS("animation-name", "none");
     await expect(selected).toHaveCSS("transition-duration", "0s");
-    await expect(cards.last().locator(".product-facts")).toHaveCount(0);
+    await expect(selected.locator(".product-facts")).toHaveCount(0);
     for (const card of await cards.all()) {
       await expect(card.getByRole("heading")).toHaveCSS("font-size", "18px");
       await expect(card.locator(".product-card-preview")).toHaveCSS("height", mobile ? "80px" : "84px");
@@ -77,6 +118,22 @@ for (const locale of ["ru", "en"] as const) {
     );
     expect(smallTargets).toEqual([]);
 
+    // Native reverse tabbing can leave a focused link behind the sticky header.
+    const action = selected.getByRole("link");
+    await main.getByRole("navigation").getByRole("button").last().press("Tab");
+    await expect(action).toBeFocused();
+    await page.keyboard.press("Tab");
+    await expect(cards.last().getByRole("link")).toBeFocused();
+    await page.keyboard.press("Shift+Tab");
+    await expect(action).toBeFocused();
+    await expect(action).toBeInViewport({ ratio: 1 });
+    await expect(action).toHaveCSS("outline-style", "solid");
+    const actionClearance = await headerClearance(action);
+    expect.soft(actionClearance).toBeGreaterThanOrEqual(4);
+    await action.blur();
+    const usageRatio = await usageContrast(cards.last().locator(".product-usage > span"));
+    expect.soft(usageRatio).toBeGreaterThanOrEqual(4.5);
+
     await capturePortalScreenshot(page, testInfo, "discovery", "local-ofl", main.getByRole("heading", { level: 1 }));
     const categories = main.getByRole("group").getByRole("button");
     await categories.nth(1).press("Tab");
@@ -89,12 +146,9 @@ for (const locale of ["ru", "en"] as const) {
     await selected.evaluate((el) => el.scrollIntoView({ block: "start" }));
     await expect(selected).toBeFocused();
     await expect(selected).toHaveCSS("outline-style", "solid");
-    const clearance = await selected.evaluate((el) =>
-      el.getBoundingClientRect().top - document.querySelector(".top-nav")!.getBoundingClientRect().bottom
-    );
+    const clearance = await headerClearance(selected);
     expect(clearance).toBeGreaterThanOrEqual(6);
     await page.keyboard.press("Tab");
-    const action = selected.getByRole("link");
     await expect(action).toBeFocused();
     await expect(action).toBeInViewport();
     await expect(action).toHaveCSS("outline", "rgb(165, 180, 252) solid 2px");
@@ -114,17 +168,13 @@ for (const locale of ["ru", "en"] as const) {
     const stops = Array.from(gradient.background.matchAll(/rgb\((\d+), (\d+), (\d+)\)/g),
       (match) => match.slice(1).map(Number));
     expect(stops).toHaveLength(2);
-    const [red, green, blue] = stops[0].map((channel, i) => {
-      expect(channel).toBeLessThanOrEqual(stops[1][i]);
-      const value = channel / 255;
-      return value <= 0.04045 ? value / 12.92 : ((value + 0.055) / 1.055) ** 2.4;
-    });
-    const contrast = (0.2126 * red + 0.7152 * green + 0.0722 * blue + 0.05) / 0.05;
+    stops[0].forEach((channel, i) => expect(channel).toBeLessThanOrEqual(stops[1][i]));
+    const contrast = (luminance(stops[0]) + 0.05) / 0.05;
     expect(contrast).toBeGreaterThanOrEqual(4.5);
     const { violations, incomplete } = await new AxeBuilder({ page }).include("main")
       .withTags(["wcag2a", "wcag2aa", "wcag21a", "wcag21aa"]).analyze();
     await testInfo.attach("layout-and-accessibility", {
-      body: JSON.stringify({ first, second, clearance, contrast, violations, incomplete }, null, 2),
+      body: JSON.stringify({ first, second, clearance, actionClearance, usageRatio, contrast, violations, incomplete }, null, 2),
       contentType: "application/json"
     });
     expect(violations).toEqual([]);

@@ -63,8 +63,8 @@ export function renderSharedUi(locale: keyof typeof messages) {
           <ProductCard key={id} id={id} icon={icon} accent={accent} title={label} description={description}
             previewLabel={russian ? "Пример результата" : "Example result"} preview={preview}
             highlighted={index === 0}
-            usage={index === 0 ? (russian ? "Осталось 2 из 3" : "2 of 3 remaining") : undefined}
-            usageFraction={index === 0 ? 2 / 3 : undefined}
+            usage={id === "proposal_ai" ? (russian ? "Осталось 2 из 3" : "2 of 3 remaining") : undefined}
+            usageFraction={id === "proposal_ai" ? 2 / 3 : undefined}
             action={<a href={`/${locale}/products/${id}`} aria-label={`${open} · ${label}`}>{open}</a>} />
         ))}
       </ProductGrid>

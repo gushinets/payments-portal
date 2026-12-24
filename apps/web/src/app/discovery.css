@@ -8,7 +8,6 @@
   border-radius: var(--radius-card);
   background: var(--surf1);
   overflow-wrap: anywhere;
-  scroll-margin-top: 80px;
   transition:
     border-color var(--duration-base) var(--ease-standard),
     background-color var(--duration-base) var(--ease-standard);
@@ -170,11 +169,12 @@
   border-radius: var(--radius-pill);
   border: 1px solid color-mix(in srgb, var(--product-accent) 35%, transparent);
   background: color-mix(in srgb, var(--product-accent) 12%, transparent);
-  color: var(--product-accent);
+  color: var(--txt);
 }
 
 .product-usage svg {
   flex: none;
+  color: var(--product-accent);
 }
 
 .product-facts progress {
