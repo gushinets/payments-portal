@@ -67,9 +67,11 @@ source-backed offers, purchase/Widget actions and reconciliation/recovery;
 Step 9 supplies confirmed access in the existing per-product slots.
 Parent Step 10 (ANY-766) implements actual usage/quota
 integration. UI “not ready/unknown” does not establish
-no subscription, no access, or zero usage/quota. Bundle 3 implements the
-existing ANY-539 navy and amber design and remains the shared design system
-for the redesign.
+no subscription, no access, or zero usage/quota.
+
+Existing pages use the [DEV-1068 Bundle 3 theme](docs/DESIGN.md#current-baseline)
+with indigo and teal accents and updated typography. The planned redesign
+migrates individual screens to the new shared components in later stages.
 
 ## Start here
 

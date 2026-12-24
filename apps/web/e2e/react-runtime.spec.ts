@@ -1,4 +1,5 @@
-import { expect, test, type Page, type TestInfo } from "@playwright/test";
+import { expect, test } from "./portal-test";
+import type { Page, TestInfo } from "@playwright/test";
 
 import ruMessages from "../src/messages/ru.json";
 import { simulatedProduct } from "../tests/fixtures/catalog";

@@ -1,4 +1,5 @@
-import { expect, test, type Locator, type Page } from "@playwright/test";
+import { expect, test } from "./portal-test";
+import type { Locator, Page } from "@playwright/test";
 
 const sessionStorageKey = "anytoolai_session_token_v1";
 type MockUser = {

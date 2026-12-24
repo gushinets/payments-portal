@@ -43,6 +43,8 @@ Start with the smallest document that matches the task.
 - [As-built RU Portal 4F handoff and ANY-504 Steps 6–10 ownership](product/ru-mvp.md)
 - [Design entry point](DESIGN.md)
 - [Bundle 3 reference](design-system/bundle3/README.md)
+- DEV-1068 shared UI — [implementation plan](exec-plans/active/DEV-1068-implementation-plan.md)
+  and [local verification report](engineering/evidence/DEV-1068/review.md)
 
 ## Architecture
 

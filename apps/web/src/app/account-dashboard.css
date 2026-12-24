@@ -137,11 +137,6 @@
   text-transform: uppercase;
 }
 
-.account-heading .legal-title {
-  font-size: 26px;
-  font-weight: 700;
-}
-
 .account-heading .hero-copy {
   margin-top: 8px;
   font-size: 15px;
@@ -182,7 +177,7 @@
   padding: 10px 12px;
   color: var(--txt);
   background: var(--surf1);
-  border: 1px solid var(--border);
+  border: 1px solid var(--border2);
   border-radius: var(--radius-input);
   font: inherit;
 }
@@ -267,7 +262,7 @@
 .account-product-heading .tool-icon-wrap {
   flex-shrink: 0;
   margin: 0;
-  color: var(--acc);
+  color: var(--accent-secondary-text);
   background: var(--acc-glow);
   width: 32px;
   height: 32px;
@@ -283,7 +278,7 @@
 .account-product-heading h3 {
   margin: 0;
   color: var(--txt);
-  font-family: var(--font-portal, var(--font-headline));
+  font-family: var(--font-headline);
   font-size: 20px;
   font-weight: 700;
   line-height: 1.4;

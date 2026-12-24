@@ -1,5 +1,6 @@
 import AxeBuilder from "@axe-core/playwright";
-import { expect, test, type Page } from "@playwright/test";
+import { expect, test } from "./portal-test";
+import type { Page } from "@playwright/test";
 import type { PurchaseIntentResponse } from "../src/generated/api-contracts/types.gen";
 import ru from "../src/messages/ru.json";
 import { simulatedProduct } from "../tests/fixtures/catalog";
@@ -103,6 +104,23 @@ async function openProduct(page: Page) {
   await page.getByRole("button", { name: ru.CookieBanner.acceptAction, exact: true }).click();
   return page.getByRole("region", { name: ru.Purchase.title });
 }
+
+test("account uses the shared heading, purchase selector border and keyboard focus", async ({ page }, testInfo) => {
+  await syntheticBilling(page);
+  await page.goto("/ru/account");
+  await page.getByRole("button", { name: ru.CookieBanner.acceptAction, exact: true }).click();
+  const selector = page.getByRole("region", { name: ru.Billing.title }).getByRole("combobox");
+  await expect(selector).toBeEnabled();
+  if (testInfo.project.use.isMobile) {
+    await expect(page.getByRole("main").getByRole("heading", { level: 1 })).toHaveCSS("font-size", "30px");
+  }
+  await expect(selector).toHaveCSS("border-color", "rgb(165, 174, 214)");
+  await selector.focus();
+  await page.keyboard.press("Shift+Tab");
+  await page.keyboard.press("Tab");
+  await expect(selector).toBeFocused();
+  await expect(selector).toHaveCSS("outline", "rgb(165, 180, 252) solid 2px");
+});
 
 test("unavailable offers disable new Buy while saved purchases remain resumable", async ({ page }, testInfo) => {
   const state = await syntheticBilling(page);

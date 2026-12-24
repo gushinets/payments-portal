@@ -1,4 +1,5 @@
-import { expect, request as playwrightRequest, test } from "@playwright/test";
+import { expect, test } from "./portal-test";
+import { request as playwrightRequest } from "@playwright/test";
 import AxeBuilder from "@axe-core/playwright";
 import ruMessages from "../src/messages/ru.json";
 import { simulatedProduct } from "../tests/fixtures/catalog";

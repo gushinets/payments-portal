@@ -1,5 +1,7 @@
 import AxeBuilder from "@axe-core/playwright";
-import { expect, test, type Locator, type Page, type TestInfo } from "@playwright/test";
+import { expect, test } from "./portal-test";
+import { capturePortalScreenshot } from "./visual-review";
+import type { Locator, Page, TestInfo } from "@playwright/test";
 
 import ruMessages from "../src/messages/ru.json";
 import { emptyPaidState } from "../tests/fixtures/paid-access";
@@ -135,31 +137,6 @@ async function expectKeyboardFocus(page: Page, target: Locator) {
       style.outlineColor !== "transparent" &&
       style.outlineColor !== "rgba(0, 0, 0, 0)";
   })).toBe(true);
-}
-
-async function capturePortalScreenshot(page: Page, testInfo: TestInfo, name: string) {
-  await page.evaluate(async () => {
-    await document.fonts.ready;
-    window.scrollTo(0, 0);
-  });
-  const screenshotPath = testInfo.outputPath(`${name}.png`);
-  await page.screenshot({
-    path: screenshotPath,
-    animations: "disabled",
-    caret: "hide",
-    scale: "css",
-    fullPage: true
-  });
-  await testInfo.attach(name, { path: screenshotPath, contentType: "image/png" });
-  await testInfo.attach(`${name}-review-context`, {
-    body: JSON.stringify({
-      route: new URL(page.url()).pathname,
-      viewport: page.viewportSize(),
-      reference: "ANY-539 portal-ru-anytools.html (input-only local reference, not committed)",
-      review: "Compare composition and navy background, flat dark surfaces, thin borders, amber accent, compact radii/spacing, typography and dashboard/cards. Purple/indigo glass and bento must not dominate. Human review only; no pixel baseline."
-    }, null, 2),
-    contentType: "application/json"
-  });
 }
 
 async function expectNoHorizontalOverflow(page: Page) {

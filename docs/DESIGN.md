@@ -1,7 +1,7 @@
 # Design System
 
 Status: authoritative entry point
-Last updated: 2026-12-21
+Last updated: 2026-12-22
 
 Bundle 3 is the Portal's single design system. For a DEV-1041 delivery ticket,
 use the planned direction below on the affected screens. For maintenance of
@@ -58,7 +58,7 @@ on cards. The revised cards have one action and no mode links.
 The kit uses dark indigo, indigo and teal accents, layered surfaces and
 product-specific highlights. Its display and body examples use Cabinet Grotesk
 and DM Sans with Noto Sans fallbacks. Check actual Latin and Cyrillic rendering
-before adopting fonts. Apply the same components to the existing auth forms.
+after font changes. Apply the same components to the existing auth forms.
 Treat the archive as visual guidance only. Keep demo offers, access claims,
 usage, history, account details and legal copy out of the implementation.
 
@@ -103,11 +103,30 @@ these expectations with the corresponding implementation, retaining coverage.
 
 ## Current baseline
 
-ANY-539 informed the existing navy surfaces, amber actions and compact layout.
-The ANY-636 Cyrillic correction introduced Manrope. Current screens include a
-catalog-led home, a pricing placeholder and a purchase-led cabinet. See the
-[as-built handoff](product/ru-mvp.md) for existing interactions and data sources.
-These visual and layout choices apply only until each surface is redesigned.
+DEV-1068 applies the 19 December shared theme to the existing Portal.
+The indigo background, teal highlights, translucent cards and opaque raised
+surfaces replace the ANY-539 palette. The [shared UI](../apps/web/src/shared/ui/index.ts)
+provides form controls, compact cards and discovery controls for later screen
+migrations. See the [as-built handoff](product/ru-mvp.md) for existing
+interactions and data sources.
+
+### Font delivery
+
+The [font source directory](../apps/web/src/app/fonts/) stores ten WOFF2 files
+and three OFL license texts. Next.js serves the fonts as static assets. The
+license texts stay in the repository. The [local loaders](../apps/web/src/app/fonts/index.ts)
+use eight static `next/font/local` calls, one per family and subset. DM Sans
+covers ordinary Latin text and Noto Sans covers Cyrillic. Each DM Mono subset
+groups the 400 and 500 weights in one call. Keep the provider's Unicode range
+on each call and disable automatic fallback adjustment and preload.
+
+[DEV-1068](exec-plans/active/DEV-1068-implementation-plan.md#typography-and-licensing-decision)
+temporarily allows one browser request to Fontshare for Cabinet Grotesk Black
+900 on Latin display headings. Keep the binary out of the public repository.
+The application owns the face with swap display. Local Noto Sans keeps
+headings readable if the request fails. The build requires no font download.
+Ordinary Playwright and React runtime suites use a local Noto Sans test
+double at the exact URL. Verify live CDN availability separately.
 
 ## Rules for all screens
 

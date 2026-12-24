@@ -1,5 +1,5 @@
 import AxeBuilder from "@axe-core/playwright";
-import { expect, test } from "@playwright/test";
+import { expect, test } from "./portal-test";
 import ru from "../src/messages/ru.json";
 import { purchaseUser } from "../tests/fixtures/purchase";
 
