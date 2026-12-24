@@ -19,6 +19,7 @@ type ProductCardProps = ProductMark & {
   description: string;
   workshop?: ReactNode;
   previewLabel: string;
+  previewText?: string;
   preview: ReactNode;
   usage?: string | number;
   usageFraction?: number;
@@ -36,7 +37,7 @@ export function ProductGrid({ children }: { children: ReactNode }) {
 }
 
 export function ProductCard({
-  id, workshop, title, subtitle, description, accent, icon, previewLabel, preview,
+  id, workshop, title, subtitle, description, accent, icon, previewLabel, previewText, preview,
   usage, usageFraction, price, action, highlighted = false
 }: ProductCardProps) {
   const titleId = `${id}-title`;
@@ -63,6 +64,9 @@ export function ProductCard({
             </div>
           </div>
           <p className="product-card__blurb">{description}</p>
+          {previewText && <figure className="visually-hidden" aria-label={previewLabel}>
+            <p>{previewText}</p>
+          </figure>}
           <div className="product-card__example" aria-hidden="true">
             <span className="product-card__example-label">{previewLabel}</span>
             <div className="product-card__preview" inert>{preview}</div>

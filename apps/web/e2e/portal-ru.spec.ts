@@ -531,11 +531,47 @@ test("discovery keeps controls clear of the cookie notice and exposes all six sa
   await expect(main.locator(".product-grid > li.catalog-item > article")).toHaveCount(6);
   await expect(main.locator(".product-card__preview dl")).toHaveCount(2);
   await expect(main.locator(".product-card__preview .preview__letter")).toHaveCount(2);
-  await expect(main.locator(".product-card__preview .preview__bubble")).toHaveCount(2);
+  await expect(main.locator(".product-card__preview .preview__bubble")).toHaveCount(1);
   await expect(main.locator(".product-card__preview .preview__code span")).toHaveCount(3);
   await main.getByRole("searchbox").fill("Decoder Разбор");
   await expect(main.getByRole("article")).toHaveAttribute("id", "brief_decoder");
   await main.getByRole("searchbox").fill("zzz999");
   await expect(main.getByRole("heading", { name: ruMessages.Discovery.empty })).toBeVisible();
   await expect(main.getByText(ruMessages.Discovery.emptyHint)).toBeVisible();
+});
+
+test("home and catalog show a readable reply and expose their sample results", async ({ page }, testInfo) => {
+  const mobile = testInfo.project.use.isMobile;
+  await page.setViewportSize(mobile ? { width: 390, height: 844 } : { width: 1280, height: 600 });
+  const writer = ruMessages.Catalog.products.clientUpdateWriter;
+  const sampleLabel = ruMessages.Catalog.example;
+  const main = page.getByRole("main");
+
+  for (const route of ["/ru", "/ru/products"]) {
+    await page.goto(route);
+    await expect(main.getByRole("article")).toHaveCount(6);
+    await page.evaluate(async () => { await document.fonts.ready; });
+
+    for (const { name, example } of Object.values(ruMessages.Catalog.products)) {
+      const card = main.getByRole("article", { name });
+      const sample = card.getByRole("figure", { name: sampleLabel });
+      expect(await sample.ariaSnapshot()).toContain(example);
+    }
+
+    const visual = main.getByRole("article", { name: writer.name }).locator(".product-card__preview");
+    const reply = visual.getByText(writer.example, { exact: true });
+    const firstLineFits = await reply.evaluate((element) => {
+      const range = document.createRange();
+      range.selectNodeContents(element);
+      const firstLine = range.getClientRects()[0];
+      const frame = element.closest(".product-card__preview")!.getBoundingClientRect();
+      return firstLine.bottom <= frame.bottom;
+    });
+    expect(firstLineFits).toBe(true);
+  }
+
+  await page.goto("/ru/products/client_update_writer");
+  const fullExample = main.getByRole("figure", { name: sampleLabel });
+  await expect(fullExample.getByText(writer.incoming)).toBeVisible();
+  await expect(fullExample.getByText(writer.example)).toBeVisible();
 });

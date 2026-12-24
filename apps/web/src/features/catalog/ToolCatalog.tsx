@@ -104,6 +104,7 @@ export function ToolCatalog() {
               {catalog(`workshops.${workshop}`)}
             </>}
             accent={accent} icon={<Icon />} previewLabel={catalog("example")}
+            previewText={catalog(`products.${key}.example`)}
             preview={<ToolExample tool={key} />}
             action={<Link href={`/products/${id}`} aria-label={t("openTool", { title })}>{t("open")}</Link>}
           />

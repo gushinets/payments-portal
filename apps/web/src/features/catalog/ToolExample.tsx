@@ -29,12 +29,12 @@ export function ToolExample({ tool, standalone = false }: { tool: ToolKey; stand
   return (
     <div className={standalone ? "preview preview--standalone" : "preview"}
       role={standalone ? "figure" : undefined} aria-label={standalone ? t("example") : undefined}>
-      <ExampleContent tool={tool} />
+      <ExampleContent tool={tool} standalone={standalone} />
     </div>
   );
 }
 
-function ExampleContent({ tool }: { tool: ToolKey }) {
+function ExampleContent({ tool, standalone }: { tool: ToolKey; standalone: boolean }) {
   const t = useTranslations("Catalog.products");
   const example = t(`${tool}.example`);
   switch (tool) {
@@ -65,12 +65,14 @@ function ExampleContent({ tool }: { tool: ToolKey }) {
       </>;
     case "clientUpdateWriter":
       return <>
-        <div className="preview__tabs">
-          <span className="preview__tab">{t("clientUpdateWriter.update")}</span>
-          <span className="preview__tab preview__tab--on">{t("clientUpdateWriter.replyDraft")}</span>
-          <span className="preview__tab">{t("clientUpdateWriter.prepaidRequest")}</span>
-        </div>
-        <p className="preview__bubble">{t("clientUpdateWriter.incoming")}</p>
+        {standalone && <>
+          <div className="preview__tabs">
+            <span className="preview__tab">{t("clientUpdateWriter.update")}</span>
+            <span className="preview__tab preview__tab--on">{t("clientUpdateWriter.replyDraft")}</span>
+            <span className="preview__tab">{t("clientUpdateWriter.prepaidRequest")}</span>
+          </div>
+          <p className="preview__bubble">{t("clientUpdateWriter.incoming")}</p>
+        </>}
         <p className="preview__bubble preview__bubble--out">{example}</p>
       </>;
     case "documentSummary":

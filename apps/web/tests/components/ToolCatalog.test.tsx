@@ -41,6 +41,30 @@ it.each([0, 1, 5, 6, 7])("retains six ordered cards with %i commercial products"
   expect(fetchMock).toHaveBeenCalledTimes(1);
 });
 
+it("exposes a localized result example for every card", async () => {
+  fetchMock.mockResolvedValueOnce(Response.json({ products: [], completeness: "complete" }));
+  mount();
+  await waitFor(() => expect(screen.queryByText(en.CatalogPreview.loading)).toBeNull());
+
+  for (const { name, example } of Object.values(en.Catalog.products)) {
+    const card = within(screen.getByRole("article", { name }));
+    const sample = card.getByRole("figure", { name: en.Catalog.example });
+    expect(sample).toHaveTextContent(example);
+  }
+});
+
+it("shows the drafted reply as the compact Client Update Writer example", async () => {
+  fetchMock.mockResolvedValueOnce(Response.json({ products: [], completeness: "complete" }));
+  mount();
+  await waitFor(() => expect(screen.queryByText(en.CatalogPreview.loading)).toBeNull());
+
+  const copy = en.Catalog.products.clientUpdateWriter;
+  const card = screen.getByRole("article", { name: copy.name });
+  const visualSample = within(card.querySelector<HTMLElement>(".product-card__preview")!);
+  expect(visualSample.getByText(copy.example)).toBeVisible();
+  expect(visualSample.queryByText(copy.incoming)).toBeNull();
+});
+
 it.each([[], [simulatedProduct]].map((products) => ({ products })))("keeps search and partial data independent", async ({ products }) => {
   fetchMock.mockResolvedValueOnce(Response.json({ products, completeness: "partial" }));
   globalThis.__NEXT_SEARCH_PARAMS__ = "category=client_texts";
