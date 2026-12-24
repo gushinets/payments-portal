@@ -78,6 +78,34 @@ test("landscape menu releases the focused search field when tabbing out", async 
   })).toBe(true);
 });
 
+test("selecting the current language returns keyboard focus to the visible trigger", async ({ page }, testInfo) => {
+  const mobile = testInfo.project.use.isMobile;
+  await page.setViewportSize(mobile ? { width: 390, height: 844 } : { width: 1280, height: 600 });
+  await page.goto("/ru/pricing?source=header");
+  const consent = page.getByRole("button", { name: ru.CookieBanner.acceptAction });
+  await consent.click();
+  await expect(consent).toBeHidden();
+
+  const banner = await openHeader(page);
+  const switcher = banner.locator(".locale-switcher");
+  const summary = switcher.locator("summary");
+  const toggle = banner.getByRole("button", { name: ru.Navigation.openMenu });
+  await summary.press("Enter");
+  await page.keyboard.press("Tab");
+  await expect(switcher.getByRole("link", { name: "Русский", exact: true })).toBeFocused();
+  await page.keyboard.press("Enter");
+
+  await expect(switcher).not.toHaveAttribute("open", "");
+  await expect(mobile ? toggle : summary).toBeFocused();
+  await expect(page).toHaveURL(/\/ru\/pricing\?source=header$/);
+
+  await openHeader(page);
+  await summary.press("Enter");
+  await switcher.getByRole("link", { name: "English", exact: true }).press("Enter");
+  await expect(page).toHaveURL(/\/en\/pricing\?source=header$/);
+  await expect(page.locator("html")).toHaveAttribute("lang", "en");
+});
+
 test("the mobile disclosure preserves dialog and keyboard focus through resize and Escape", async ({ page }) => {
   await page.setViewportSize({ width: 390, height: 844 });
   await page.goto("/ru/pricing");

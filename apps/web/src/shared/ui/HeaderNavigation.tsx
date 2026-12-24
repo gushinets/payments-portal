@@ -43,7 +43,18 @@ export function HeaderNavigation({ logo, children }: { logo: string; children: R
         button.current?.focus();
       }
     }} onClick={(event) => {
-      if (event.target instanceof Element && event.target.closest("a")) close();
+      const link = event.target instanceof Element ? event.target.closest("a") : null;
+      if (!link) return;
+
+      if (link === document.activeElement && link.getAttribute("aria-current") === "page") {
+        const summary = link.closest("details")?.querySelector("summary");
+        if (summary) {
+          const toggle = button.current;
+          // Move focus before closing the disclosure that contains the active link.
+          (toggle?.getClientRects().length ? toggle : summary).focus();
+        }
+      }
+      close();
     }}>
       <Link className="brand" href="/" aria-current={pathname === "/" ? "page" : undefined}>
         <span className="brand__mark" aria-hidden="true"><DiscoveryIcon name="spark" /></span>{logo}
