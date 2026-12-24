@@ -19,6 +19,28 @@ governs billing decisions. Exercise parsers against
 examples. The older policy digest vectors predate the current
 [policy rules](../contracts/product-backend-api/README.md#policy-snapshots-and-durable-backend-enforcement).
 
+## Choose the sign-in client
+
+Every backend can call the [HTTP API](../contracts/product-backend-api/README.md)
+directly. Start with the two [session calls](#authenticate-service-calls).
+Use the versioned schemas and examples above to validate responses, including
+required fields that a generated client may treat as optional. Keep the
+client behind the application's identity interface.
+
+The [Python SDK pilot](https://linear.app/paveldik/issue/DEV-1077) is
+planned for Scope Creep Guard and FitCheck. It covers only starting
+sign-in with PKCE (`begin`), redeeming a code and verifying the resulting
+session (`exchange`), and checking it on protected requests (`introspect`).
+Use the same pinned release in both pilots once it is available and
+compatible. If the release would delay either integration, continue with
+HTTP and record the reason in the [pilot report](acceptance-checklist.md#pilot-report).
+
+With either client, the application binds the attempt to the browser,
+handles the [fixed callback](#sign-in-through-portal), stores the local
+session and persists observed policy revisions. It still serves the
+authenticated reverse endpoints, checks paid access and owns execution
+and usage. A verified identity alone grants no paid access.
+
 ## Agree ownership before the first merge
 
 External Billing supplies financial facts. Portal verifies identity, reconciles

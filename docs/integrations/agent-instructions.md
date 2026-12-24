@@ -1,19 +1,26 @@
 # Give a coding agent the product integration task
 
-Supply the application's source and the assignment below. Include the
-[shared guide](external-backend-integration.md), [checklist](acceptance-checklist.md)
-and the relevant pilot example. Use a Portal revision the agent can read.
-The example links to `main` work once the guides are published there.
+Supply the application's source, the assignment below, the
+[shared guide](external-backend-integration.md) and the [checklist](acceptance-checklist.md).
+Include the [HTTP contract](../contracts/product-backend-api/README.md),
+[OpenAPI](../generated/openapi.json), [schemas and examples](../contracts/portal-kernel-paid/README.md)
+and [Manifest V1](../contracts/kernel-capability-manifest/v1/README.md) for
+the deployed revision. Replace links to unpublished or inaccessible files
+with readable copies. The worked examples are optional.
 
 ## Assignment to copy
 
-> Integrate the supplied application directly with Payment Portal in the
+> Integrate the supplied application with Payment Portal in the
 > agreed test environment. Follow the product repository's instructions and
 > [the integration guide](https://github.com/gushinets/payments-portal/blob/main/docs/integrations/external-backend-integration.md).
 > Use the [backend API](https://github.com/gushinets/payments-portal/blob/main/docs/contracts/product-backend-api/README.md)
 > and [versioned schemas](https://github.com/gushinets/payments-portal/tree/main/docs/contracts/portal-kernel-paid)
 > as wire authority. Keep execution and settlement in the application.
-> Exclude a shared SDK, a new service, conversion to atoms and production rollout.
+> Use HTTP directly in any language. For the Python pilot, use the agreed
+> SDK release for sign-in and session checks only if it is available and
+> compatible. Otherwise continue with HTTP without waiting for the package.
+> Do not build an SDK or a new service in the product. Keep conversion to
+> atoms and production rollout out of scope.
 >
 > **Collect the inputs.** Ask the Portal team for the environment and deployed
 > revision, `consumer_id`, `technical_source_id`, `tenant_id`, `region`,
@@ -47,11 +54,11 @@ The example links to `main` work once the guides are published there.
 >    Reproduce retry gaps, especially a lost response after commit, before
 >    fixing them.
 > 2. Fit `integrations/anytoolai` to the existing package. Add validated
->    settings, server HTTP client and error mapping. Register the new consumer
->    for exchange and introspection only. When replacing legacy Kernel discovery
->    with the first registry, include `platform-kernel` and its full intended
->    product scope in that update. Preserve existing entries. Keep the new
->    product scope empty until its manifest is ready.
+>    settings, the chosen server client and error mapping. Register the new
+>    consumer for exchange and introspection only. When replacing legacy
+>    Kernel discovery with the first registry, include `platform-kernel` and
+>    its full intended product scope in that update. Preserve existing
+>    entries. Keep the new product scope empty until its manifest is ready.
 >    Connect both entry modes to one server setting. Bind a one-use S256
 >    attempt to the originating session, exchange through the fixed callback
 >    and introspect on every protected request. For a valid V2 response
@@ -102,8 +109,9 @@ The example links to `main` work once the guides are published there.
 >    [acceptance checklist](https://github.com/gushinets/payments-portal/blob/main/docs/integrations/acceptance-checklist.md).
 >    Return changed files, revisions, exact safe commands and outcomes,
 >    sanitized evidence, blocked tests and unresolved decisions. Include
->    actual hours per stage, repeated code and gaps in the guide. Never use
->    another product's test results as acceptance evidence.
+>    the client and version used, time per stage, repeated code and gaps in
+>    the guide. Flag steps that required help or another repository's source.
+>    Never use another product's test results as acceptance evidence.
 
 ## Link from the application's AGENTS.md
 
@@ -131,6 +139,12 @@ Neither example selects a production tariff or decides which actions cost a unit
 
 ### Scope Creep Guard
 
+Keep the identity interface from [DEV-1057](https://linear.app/paveldik/issue/DEV-1057).
+For the [first SDK integration](https://linear.app/paveldik/issue/DEV-1078),
+change the [sign-in client](external-backend-integration.md#choose-the-sign-in-client)
+behind that interface. Compare the verified owner's access to existing
+projects before and after the change.
+
 Start in [the service tree](https://github.com/gushinets/ScopeCreepGuard/tree/e1ea60a5abd7228f639e1557f376fc719cca6cd6/backend/src/scope_guard/services).
 Trace one project from the client's request through a reply, Change Order
 and PDF. Map analysis, regeneration, translation, cost recalculation and
@@ -156,6 +170,11 @@ chooses the billable actions.
    the purchase, independently of Change Order finalization.
 
 ### FitCheck
+
+Continue [DEV-1019](https://linear.app/paveldik/issue/DEV-1019) independently.
+For the [second SDK integration](https://linear.app/paveldik/issue/DEV-1079),
+try the version used by Scope with only FitCheck's source and the supplied
+materials. Record missing instructions before consulting another product's code.
 
 1. Reuse `FITCHECK_GUEST_ENABLED` from [configuration](https://github.com/gushinets/fitcheck/blob/3d6a590b2238e75bdbbf3b4598aec8e276bf1d11/backend/src/fitcheck_backend/config.py#L45)
    for UI and API. Test a visitor's own demo, claim and profile, then disable

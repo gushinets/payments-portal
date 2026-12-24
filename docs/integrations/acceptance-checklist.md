@@ -217,24 +217,31 @@ completed rows above. Leave unrun results and hours blank until measured.
 | --- | --- |
 | Pilot, ticket, tester and date | |
 | Test environment, contour and Portal, product, worker and client revisions | |
+| Sign-in client (direct HTTP or SDK version) and reason for the choice | |
+| Integration start and first Portal-confirmed test purchase (UTC), elapsed time | |
 | Product ID, entry mode, guest rule, test operation and success boundary | |
 | Sanitized card link, offer revision, approved test terms and launch destination | |
 | Buyer aliases, original variants, control and payment evidence owner | |
 | Applicable row IDs and evidence links for each mode | |
 | Pass, Fail, Blocked and Skipped counts with reasons and defect links | |
 | Product decisions, open questions and owners | |
-| Repeated code, guide gaps and proposed changes | |
+| Repeated code, guide gaps, steps requiring help or peer source and proposed changes | |
 
-| Stage | Actual hours | Evidence or blocker |
-| --- | --- | --- |
-| Source mapping and registration | | |
-| Identity and entry modes | | |
-| Manifest, access and revocation | | |
-| Metering, usage and delivery if applicable | | |
-| Purchase, attribution and launch | | |
-| Recovery and acceptance | | |
+| Stage | Agent hours | Human hours | Waiting hours | Evidence or blocker |
+| --- | --- | --- | --- | --- |
+| Source mapping and registration | | | | |
+| Identity and entry modes | | | | |
+| Manifest, access and revocation | | | | |
+| Metering, usage and delivery if applicable | | | | |
+| Purchase, attribution and launch | | | | |
+| Recovery and acceptance | | | | |
 
-Record the outcome and sanitized evidence at each product milestone.
+Record actual time and sanitized evidence at each milestone. Separate time
+waiting for configuration, access or approvals from active work. Calculate
+elapsed time from the two timestamps above because work may overlap.
+Use [Portal reconciliation](external-backend-integration.md#compare-the-two-journeys)
+for the purchase timestamp. Record one-time SDK development and release
+effort separately from the time each product spends adopting it.
 
 - [Scope Creep Guard DEV-1066](https://linear.app/paveldik/issue/DEV-1066)
   — create a project, analyze a client request, generate a reply, prepare
