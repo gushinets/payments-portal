@@ -58,6 +58,29 @@ it.each([[], [simulatedProduct]].map((products) => ({ products })))("keeps searc
   expect(fetchMock).toHaveBeenCalledTimes(1);
 });
 
+it("updates the same search status when results disappear and return", async () => {
+  fetchMock.mockResolvedValueOnce(Response.json({ products: [], completeness: "complete" }));
+  mount();
+  await waitFor(() => expect(screen.queryByText(en.CatalogPreview.loading)).toBeNull());
+  const status = screen.getByRole("status");
+  const input = screen.getByRole("searchbox");
+  input.focus();
+
+  search("Proposal");
+  expect(status).toHaveTextContent("Tools found — 1");
+  search("no matching tool");
+  expect(screen.getByRole("status")).toBe(status);
+  expect(status).toHaveTextContent("Tools found — 0");
+  expect(screen.getByRole("heading", { name: en.Discovery.empty })).toBeVisible();
+  expect(input).toHaveFocus();
+
+  fireEvent.click(screen.getByRole("button", { name: en.Discovery.clear }));
+  expect(screen.getByRole("status")).toBe(status);
+  expect(status).toHaveTextContent("Tools found — 6");
+  expect(screen.queryByRole("heading", { name: en.Discovery.empty })).toBeNull();
+  expect(input).toHaveFocus();
+});
+
 it("matches localized subtitles and descriptions, preserving the URL and query", async () => {
   fetchMock.mockResolvedValueOnce(Response.json({ products: [] }));
   window.history.replaceState(null, "", "/ru?source=mail#products");

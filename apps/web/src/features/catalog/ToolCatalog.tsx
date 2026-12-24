@@ -95,9 +95,7 @@ export function ToolCatalog() {
       <div className="showcase-catalog__filters" ref={filters}>
         <CategoryFilter label={t("task")} categories={options} value={category} onChange={changeCategory} />
       </div>
-      {results.length > 0 && (
-        <p role="status" className="visually-hidden">{t("count", { count: results.length })}</p>
-      )}
+      <p role="status" className="visually-hidden">{t("count", { count: results.length })}</p>
       <ProductGrid>
         {results.map(({ id, key, workshop, Icon, title, subtitle, description, accent }) => (
           <ProductCard key={id} id={id} title={title} subtitle={subtitle} description={description}
@@ -112,7 +110,7 @@ export function ToolCatalog() {
         ))}
       </ProductGrid>
       {!results.length && (
-        <div className="state" role="status">
+        <div className="state">
           <span className="state__icon"><DiscoveryIcon name="search" /></span>
           <h3 className="state__title">{t("empty")}</h3>
           <p className="state__text">{t("emptyHint")}</p>
