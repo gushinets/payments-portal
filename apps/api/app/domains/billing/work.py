@@ -10,16 +10,17 @@ from app.core.settings import Settings
 from app.domains.billing.activation_pickup import retain_widget_schedule
 from app.domains.billing.contracts import BillingRefused
 from app.domains.billing.first_activation import (
+    ActivationWakeup,
     ActivationWindowKey,
     ReconciliationAttempt,
     ReconciliationQueuePayload,
     hint_reconciliation,
     settle_activation_wakeup,
-    settle_concurrent_read,
 )
 from app.domains.billing.paid_policy import MeteringPolicy
 from app.domains.billing.customers import lock_user
 from app.domains.billing.customer_scope import connection_account
+from app.domains.billing.reconciliation_contracts import SUBSCRIPTION_RECONCILIATION_BUSY
 from app.domains.billing.work_contracts import WorkClaim, WorkLane
 from app.domains.billing.paid_deadlines import effective_deadline, schedule_deadline, trust_expiry_payload
 from app.domains.billing.paid_access import commit_paid_state
@@ -276,7 +277,8 @@ def schedule_reconciliation(
     inventory_claim: WorkClaim | None = None,
     first_primary_proof: bool = False,
     can_retry_activation: bool = False,
-) -> None:
+) -> ActivationWakeup | None:
+    """Return the covered signal whose schedule the linked inventory may refresh."""
     now = as_utc(billing_reconciliation.database_now(db))
     scope = billing_reconciliation.scope(db, sub.user_id, sub.product_id)
     allowance_end = (
@@ -307,18 +309,7 @@ def schedule_reconciliation(
         row.priority = int(urgent or row.enqueue_generation != claim.generation)
         payload = ReconciliationQueuePayload.from_job(row)
         wakeup = payload.widget_wakeup
-        signal = payload.activation_wakeup
-        if signal is not None:
-            settle_activation_wakeup(
-                row,
-                payload,
-                claim,
-                now=now,
-                due=due,
-                priority=int(urgent),
-                covered=not can_retry_activation or signal.covered(attempt_started_at, first_primary_proof),
-            )
-        elif wakeup is not None:
+        if payload.activation_wakeup is None and wakeup is not None:
             if wakeup.generation <= claim.generation:
                 wakeup = None
             elif (
@@ -333,25 +324,14 @@ def schedule_reconciliation(
             if wakeup is not payload.widget_wakeup:
                 row.payload_document = payload.model_copy(update={"widget_wakeup": wakeup}).model_dump(mode="json")
     else:
-        # For an exact Widget wakeup, merge urgent follow-up into the underlying
-        # schedule so the wakeup retains its generation and current lease waits.
         due = next_due(sub.subscription_id, attempt_started_at or now, URGENT_SECONDS if urgent else NORMAL_SECONDS)
         # The locked read refreshes the row and would discard pending schedule changes.
         db.flush()
         row = queries.by_key(db, RECONCILIATION, key(sub), lock=True)
         payload = ReconciliationQueuePayload.from_job(row)
-        signal = payload.activation_wakeup
-        if signal is not None and row is not None:
-            settle_concurrent_read(
-                row,
-                payload,
-                signal,
-                now=now,
-                due=due,
-                priority=int(urgent),
-                covered=not can_retry_activation or signal.covered(attempt_started_at, first_primary_proof),
-            )
-        else:
+        if first_primary_proof and row is not None and inventory_claim is not None:
+            payload = payload.with_inventory_activation(row, inventory_claim)
+        if payload.activation_wakeup is None:
             hint = urgent and not retain_widget_schedule(db, sub, row, payload, inventory_claim, due)
             coalesce(
                 db,
@@ -364,8 +344,23 @@ def schedule_reconciliation(
                 payload=None,
                 hint=hint,
             )
+    signal = payload.activation_wakeup
+    if row is not None and signal is not None:
+        if first_primary_proof:
+            due = next_due(row.work_item_id, attempt_started_at or now, URGENT_SECONDS)
+        settle_activation_wakeup(
+            row,
+            payload,
+            claim,
+            now=now,
+            due=due,
+            priority=int(urgent or first_primary_proof),
+            first_primary_proof=first_primary_proof,
+            covered=not can_retry_activation or signal.covered(attempt_started_at, first_primary_proof),
+        )
     # Source trust and the earliest conservative paid boundary share one row.
     schedule_deadline(db, sub, scope)
+    return signal if first_primary_proof and inventory_claim is None else None
 
 
 def retry_work(
@@ -383,11 +378,24 @@ def retry_work(
         except BillingRefused:
             return False
         now = as_utc(billing_reconciliation.database_now(db))
-        # Source lease may still be occupied after cancellation: wait until its
-        # finite expiry; never promote an old result or extend source trust.
         due = max(now + timedelta(seconds=30), claim.expires_at + timedelta(seconds=1))
         if before_source_claim and claim.kind == RECONCILIATION and row.enqueue_generation == claim.generation:
-            _, ordinary_due = ReconciliationQueuePayload.from_job(row).activation_schedule(claim.generation)
+            payload = ReconciliationQueuePayload.from_job(row)
+            _, ordinary_due = payload.activation_schedule(claim.generation)
+            signal = payload.signal_for_generation(claim.generation)
+            if error == SUBSCRIPTION_RECONCILIATION_BUSY and signal is not None:
+                if signal.covered_through is not None and signal.covered_through >= signal.latest_signal_at:
+                    # A concurrent read committed its schedule while this worker still owned the job.
+                    if ordinary_due is not None and ordinary_due > now:
+                        due, row.priority = ordinary_due, signal.ordinary_priority
+                        row.payload_document = payload.model_copy(update={"activation_wakeup": None}).model_dump(
+                            mode="json"
+                        )
+                elif sub := billing_reconciliation.subscription(db, UUID(claim.reference)):
+                    # Read without locking the subscription under the queue lock.
+                    expiry = as_utc(sub.reconciliation_lease_expires_at or now)
+                    fallback = expiry if ordinary_due is not None else due
+                    due = fallback if expiry > now else min(now, as_utc(row.next_attempt_at))
             if ordinary_due is not None and ordinary_due > claim.started_at:
                 due = min(due, ordinary_due)
         finish(db, row, claim, due=due, error=error)

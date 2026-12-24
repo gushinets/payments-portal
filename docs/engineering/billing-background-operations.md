@@ -622,8 +622,40 @@ inventory by key, lease owner and generation. The queue can resume when that
 attempt releases its lease, expires or is superseded, or when ordinary work
 becomes due. If a concurrent read covers the signal after queue pickup but
 before the subscription claim, `covered_through` records which signal it
-satisfied. The worker restores the saved schedule only if that coverage still
-includes the latest signal and the ordinary check is still in the future.
+satisfied. At pickup or when saving a busy retry, the worker adopts the
+concurrent read's schedule only if it still covers the latest signal, the
+generation matches and the next check is still in the future.
+
+After `subscription_reconciliation_busy`, the worker checks for an uncovered
+`activation_wakeup` of the same generation when saving the retry. It reads
+the subscription lease without taking another lock. A released or expired
+lease leaves the job due immediately. With a live lease, an advanced check
+falls back to lease expiry or the earlier saved ordinary check. A signal
+that joined already-due work has no saved schedule and keeps the normal
+worker retry. An older waiting or incomplete read wakes the pending job
+immediately in either case. A fresh waiting result preserves an earlier
+ordinary check.
+
+For a matching `activation_wakeup`, a full authoritative read that confirms
+eligibility for the first grant replaces both the saved ordinary check and
+any provisional busy retry. The next check follows the existing urgent
+cadence (4–5 minutes from the start of that read, subject to the earlier
+trust boundary). This applies whether the read commits before or after the
+worker saves the retry. For example, if inventory starts 38 seconds after
+confirmation, a superseded check at 39 seconds cannot invalidate that
+inventory attempt.
+
+The covered signal travels with the linked inventory in
+`first_activation_inventory.activation`. It is no longer a pending wakeup.
+When that inventory confirms the subscription again, its read starts a new
+urgent interval even if the previous interval elapsed in the queue. For a
+check already picked up, the worker uses `covered_through` before taking a
+subscription lease or saving a busy retry. This handoff requires matching
+inventory and subscription job generations. An independent enrollment keeps
+its own schedule even when the two due times are identical. Older inventory
+links without the optional signal retain their existing schedule. Paid
+deadlines remain independent. First access still requires the inventory
+decision.
 
 The cabinet uses `followup_due_at` for the pending check after an earlier
 read returned waiting or incomplete evidence. A retry blocked by an HTTP

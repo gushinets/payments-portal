@@ -17,13 +17,16 @@ from starlette.concurrency import run_in_threadpool
 
 from app.composition import reconciliation as orchestration
 from app.core.settings import Settings
-from app.domains.billing import paid_read, router as billing_routes, work
+from app.domains.billing import background_recovery, paid_read, router as billing_routes, work
 from app.domains.billing.activation_webhook import RECEIPT_SCHEMA
 from app.domains.billing.financial_point import FinancialPoint
 from app.domains.billing.first_activation_contracts import ReconciliationQueuePayload
 from app.domains.billing.reconciliation_contracts import (
+    SUBSCRIPTION_RECONCILIATION_BUSY,
     ReconciliationSubject,
+    ReconciliationWakeupHandled,
     SubscriptionCandidateSubject,
+    SubscriptionLifecycleReason,
     SubscriptionProof,
 )
 from app.domains.billing.work_contracts import WorkLane
@@ -31,6 +34,7 @@ from app.domains.catalog.publication import SessionFactory
 from app.http.dependencies import get_session_factory
 from app.infrastructure.preflight import PreflightBudget
 from app.integrations.lbx.client import LbxServerClient
+from app.integrations.lbx.financial import Subscription
 from app.integrations.lbx.reconciliation import SubscriptionPointRead
 from app.main import create_app
 from app.models import (
@@ -50,6 +54,7 @@ from apps.api.tests.support.billing_activation import (
     ActivationPolling,
     assert_package_progress,
     cabinet_status,
+    payment,
     prove_month,
     reconciliation_schedule,
     scenario as scenario,
@@ -90,6 +95,30 @@ def activate(polling: ActivationPolling) -> None:
     prove_month(point, polling.window.prepared_at)
 
 
+async def assert_uninterrupted_inventory(
+    polling: ActivationPolling, monkeypatch: pytest.MonkeyPatch, *, start: float, second_worker: float
+) -> None:
+    client = polling.worker.client
+    assert client is not None
+    discover = client.discover_subscriptions
+    checked = False
+
+    async def during_discovery(**kwargs: Any) -> tuple[Subscription, ...]:
+        nonlocal checked
+        # Inventory has read the subscription but still needs that evidence to select the primary.
+        before = len(polling.transport.requests)
+        assert not await polling.tick(second_worker, WorkLane.URGENT)
+        assert len(polling.transport.requests) == before
+        checked = True
+        return await discover(**kwargs)
+
+    monkeypatch.setattr(client, "discover_subscriptions", during_discovery)
+    assert await polling.tick(start, WorkLane.URGENT)
+    assert checked
+    with polling.factory() as db:
+        assert db.scalars(select(PurchasedAllowance)).one().quantity == 100
+
+
 @pytest.mark.parametrize("scenario", [True], indirect=True)
 @pytest.mark.parametrize("activation_polling", [{"prepared_at": PERIOD_TEST_PREPARED_AT}], indirect=True)
 async def test_coalesced_widget_status_follows_pickup_and_live_claim(
@@ -112,9 +141,337 @@ async def test_coalesced_widget_status_follows_pickup_and_live_claim(
 
 @pytest.mark.parametrize("scenario", [True], indirect=True)
 @pytest.mark.parametrize("activation_polling", [{"prepared_at": PERIOD_TEST_PREPARED_AT}], indirect=True)
-@pytest.mark.parametrize("contention", ["source-lease", "user-lock"])
-async def test_coalesced_widget_retry_preserves_ordinary_due(
-    receiver: ActivationPolling, cabinet: httpx.AsyncClient, monkeypatch: pytest.MonkeyPatch, contention: str
+@pytest.mark.parametrize("late_signal", [False, True], ids=["early-pickup", "signal-during-retry"])
+@pytest.mark.parametrize("read_first", [True, False], ids=["read-first", "retry-first"])
+async def test_activation_stays_due_after_older_http_read_and_busy_retry(
+    receiver: ActivationPolling,
+    cabinet: httpx.AsyncClient,
+    monkeypatch: pytest.MonkeyPatch,
+    late_signal: bool,
+    read_first: bool,
+) -> None:
+    polling = receiver
+    factory, prepared = polling.factory, polling.window.prepared_at
+    monkeypatch.setattr(paid_read, "database_now", lambda db: polling.now)
+    work_id, _, generation = reconciliation_schedule(factory)
+    ordinary_due = prepared + timedelta(seconds=10 if late_signal else 260)
+    with factory() as db, db.begin():
+        db.get(BillingWorkItem, work_id).next_attempt_at = ordinary_due
+
+    read_ready, release = asyncio.Event(), asyncio.Event()
+    read, delegate = orchestration.read_subscription_proof, polling.worker.db
+
+    async def hold_waiting_read(*args: Any, **kwargs: Any) -> SubscriptionProof:
+        proof = await read(*args, **kwargs)
+        if not read_ready.is_set():
+            assert proof.complete and SubscriptionLifecycleReason.WAITING in proof.reasons
+            read_ready.set()
+            await release.wait()
+        return proof
+
+    async def signal_activation() -> None:
+        assert (await send(cabinet)).status_code == 204
+        assert await polling.tick(22 if late_signal else 20)
+
+    async def finish_read() -> None:
+        polling.now = prepared + timedelta(seconds=23)
+        release.set()
+        assert (await http).status_code == 200
+
+    async def on_retry(lane: WorkLane, function: Callable[..., Any], *args: Any, **kwargs: Any) -> Any:
+        if function is work.retry_work:
+            assert kwargs["error"] == SUBSCRIPTION_RECONCILIATION_BUSY
+            if late_signal:
+                await signal_activation()
+            if read_first:
+                await finish_read()
+        return await delegate(lane, function, *args, **kwargs)
+
+    with monkeypatch.context() as patch:
+        patch.setattr(orchestration, "read_subscription_proof", hold_waiting_read)
+        patch.setattr(polling.worker, "db", on_retry)
+        polling.now = prepared + timedelta(seconds=19)
+        http = asyncio.create_task(payment(cabinet, polling.window.purchase_id))
+        try:
+            await asyncio.wait_for(read_ready.wait(), 5)
+            activate(polling)
+            if not late_signal:
+                polling.now = prepared + timedelta(seconds=20)
+                await signal_activation()
+            assert await polling.tick(21, WorkLane.URGENT)
+            if not read_first:
+                with factory() as db:
+                    row = db.get(BillingWorkItem, work_id)
+                    sub = db.get(ExternalSubscription, UUID(row.scope_reference))
+                    assert sub.reconciliation_lease_expires_at > polling.now
+                    if late_signal:
+                        assert row.next_attempt_at == row.last_attempt_started_at + timedelta(
+                            seconds=polling.worker.configuration.billing_worker_io_timeout_seconds + 31
+                        )
+                    else:
+                        assert row.next_attempt_at == sub.reconciliation_lease_expires_at
+                await finish_read()
+            assert release.is_set()
+        finally:
+            release.set()
+            await http
+
+    with factory() as db:
+        row = db.get(BillingWorkItem, work_id)
+        assert row.lease_owner is None and row.next_attempt_at <= polling.now
+        signal = ReconciliationQueuePayload.from_job(row).activation_wakeup
+        assert signal is not None and signal.generation == row.enqueue_generation == generation + int(not late_signal)
+        assert signal.ordinary_due_at == (None if late_signal else ordinary_due)
+        if not read_first:
+            assert signal.followup_due_at == polling.now
+    assert await cabinet_status(cabinet) == ("checking", 0)
+    assert await polling.tick(24, WorkLane.URGENT)  # One fresh reconciliation.
+    interval = timedelta(seconds=work.spread_seconds(work_id, work.URGENT_SECONDS))
+    assert reconciliation_schedule(factory)[1] == prepared + timedelta(seconds=24) + interval
+    assert await polling.tick(25, WorkLane.URGENT)  # First-primary inventory.
+    assert not await polling.tick(26, WorkLane.URGENT)
+    assert await cabinet_status(cabinet) == (None, 1)
+    with factory() as db:
+        assert db.scalars(select(PurchasedAllowance)).one().quantity == 100
+        row = db.get(BillingWorkItem, work_id)
+        assert ReconciliationQueuePayload.from_job(row).activation_wakeup is None
+        assert row.next_attempt_at == prepared + timedelta(seconds=25) + interval
+        assert row.priority == 1
+
+
+@pytest.mark.parametrize("scenario", [True], indirect=True)
+@pytest.mark.parametrize("activation_polling", [{"prepared_at": PERIOD_TEST_PREPARED_AT}], indirect=True)
+@pytest.mark.parametrize("deadline", ["saved", "next", "overdue"])
+async def test_positive_activation_replaces_saved_check_during_first_inventory(
+    receiver: ActivationPolling, cabinet: httpx.AsyncClient, monkeypatch: pytest.MonkeyPatch, deadline: str
+) -> None:
+    polling = receiver
+    work_id, ordinary_due, _ = reconciliation_schedule(polling.factory)
+    due = (ordinary_due - polling.window.prepared_at).total_seconds()
+    activate(polling)
+    polling.now = ordinary_due - timedelta(seconds=40)
+    assert (await send(cabinet)).status_code == 204
+    assert await polling.tick(due - 39, WorkLane.URGENT)
+    interval = timedelta(seconds=work.spread_seconds(work_id, work.URGENT_SECONDS))
+    next_due = polling.now + interval
+    assert reconciliation_schedule(polling.factory)[1] == next_due
+    # A long backlog can put inventory right before the next check as well.
+    crossing = {"saved": ordinary_due, "next": next_due, "overdue": polling.now + timedelta(seconds=302)}[deadline]
+    offset = (crossing - polling.window.prepared_at).total_seconds()
+    await assert_uninterrupted_inventory(polling, monkeypatch, start=offset - 1, second_worker=offset + 1)
+    assert reconciliation_schedule(polling.factory)[1] == crossing - timedelta(seconds=1) + interval
+
+
+@pytest.mark.parametrize("scenario", [True], indirect=True)
+@pytest.mark.parametrize("activation_polling", [{"prepared_at": PERIOD_TEST_PREPARED_AT}], indirect=True)
+async def test_late_inventory_covers_already_picked_up_check(
+    receiver: ActivationPolling, cabinet: httpx.AsyncClient, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    polling = receiver
+    worker, factory = polling.worker, polling.factory
+    activate(polling)
+    assert (await send(cabinet)).status_code == 204
+    assert await polling.tick(1, WorkLane.URGENT)
+    delegate = worker.db
+    checked = False
+
+    async def during_inventory(lane: WorkLane, function: Callable[..., Any], *args: Any, **kwargs: Any) -> Any:
+        nonlocal checked
+        if function is not orchestration.apply_reconciliation:
+            return await delegate(lane, function, *args, **kwargs)
+        # The second worker picked up the overdue check just before inventory committed its read.
+        claim = work.claim_work(factory, worker.configuration, WorkLane.URGENT)
+        assert claim is not None and claim.kind == work.RECONCILIATION
+        result = await delegate(lane, function, *args, **kwargs)
+        with pytest.raises(ReconciliationWakeupHandled):
+            orchestration.claim_reconciliation(
+                factory, worker.configuration, UUID(claim.reference), io_timeout_seconds=10, work_claim=claim
+            )
+        checked = True
+        return result
+
+    monkeypatch.setattr(worker, "db", during_inventory)
+    assert await polling.tick(302, WorkLane.URGENT)
+    assert checked
+    with factory() as db:
+        assert db.scalars(select(PurchasedAllowance)).one().quantity == 100
+
+
+@pytest.mark.parametrize("scenario", [True], indirect=True)
+@pytest.mark.parametrize("activation_polling", [{"prepared_at": PERIOD_TEST_PREPARED_AT}], indirect=True)
+@pytest.mark.parametrize("late", [False, True])
+async def test_first_inventory_preserves_independent_reconciliation(
+    receiver: ActivationPolling, cabinet: httpx.AsyncClient, late: bool
+) -> None:
+    polling = receiver
+    activate(polling)
+    assert (await send(cabinet)).status_code == 204
+    assert await polling.tick(1, WorkLane.URGENT)
+    work_id, scheduled, generation = reconciliation_schedule(polling.factory)
+    at = 302 if late else 2
+    polling.now = polling.window.prepared_at + timedelta(seconds=at)
+    with polling.factory() as db, db.begin():
+        work.enroll_subscription(db, db.scalars(select(ExternalSubscription)).one(), hint=True)
+    independent_due = min(polling.now, scheduled)
+    assert await polling.tick(at + 1, WorkLane.URGENT)  # The earlier inventory runs first.
+    assert reconciliation_schedule(polling.factory) == (work_id, independent_due, generation + 1)
+    assert await polling.tick(at + 2, WorkLane.URGENT)
+    with polling.factory() as db:
+        assert db.scalars(select(PurchasedAllowance)).one().quantity == 100
+
+
+@pytest.mark.parametrize("scenario", [True], indirect=True)
+@pytest.mark.parametrize("activation_polling", [{"prepared_at": PERIOD_TEST_PREPARED_AT}], indirect=True)
+async def test_due_activation_retry_does_not_invalidate_first_primary_inventory(
+    receiver: ActivationPolling, cabinet: httpx.AsyncClient, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    polling = receiver
+    factory, worker = polling.factory, polling.worker
+    work_id, ordinary_due, _ = reconciliation_schedule(factory)
+    due = (ordinary_due - polling.window.prepared_at).total_seconds()
+    assert background_recovery.repair_batch(factory, worker.configuration) >= 1
+    activate(polling)
+    delegate = worker.db
+
+    async def during_inventory(lane: WorkLane, function: Callable[..., Any], *args: Any, **kwargs: Any) -> Any:
+        if lane != WorkLane.NORMAL or function is not orchestration.apply_reconciliation:
+            return await delegate(lane, function, *args, **kwargs)
+        # The webhook joins already-due work while inventory still owns the subscription.
+        polling.now = ordinary_due
+        assert (await send(cabinet)).status_code == 204
+        assert await polling.tick(due, WorkLane.URGENT)
+        result = await delegate(lane, function, *args, **kwargs)
+        # The positive read released its lease. Inventory still needs that proof to select the primary.
+        assert not await polling.tick(due + 1, WorkLane.URGENT)
+        return result
+
+    monkeypatch.setattr(worker, "db", during_inventory)
+    assert await polling.tick(due - 1, WorkLane.NORMAL)
+    with factory() as db:
+        row = db.get(BillingWorkItem, work_id)
+        assert row.last_error_classification == SUBSCRIPTION_RECONCILIATION_BUSY
+        assert ReconciliationQueuePayload.from_job(row).activation_wakeup is None
+        assert db.scalars(select(PurchasedAllowance)).one().quantity == 100
+
+
+@pytest.mark.parametrize("scenario", [True], indirect=True)
+@pytest.mark.parametrize("activation_polling", [{"prepared_at": PERIOD_TEST_PREPARED_AT}], indirect=True)
+@pytest.mark.parametrize(
+    "delay,read_first", [(38, False), (92, False), (92, True)], ids=["http-expiry", "worker-retry", "read-first"]
+)
+async def test_due_activation_retry_preserves_delayed_inventory_after_positive_http_read(
+    receiver: ActivationPolling,
+    cabinet: httpx.AsyncClient,
+    monkeypatch: pytest.MonkeyPatch,
+    delay: int,
+    read_first: bool,
+) -> None:
+    polling = receiver
+    work_id, ordinary_due, _ = reconciliation_schedule(polling.factory)
+    due = (ordinary_due - polling.window.prepared_at).total_seconds()
+    activate(polling)
+    read, delegate = orchestration.read_subscription_proof, polling.worker.db
+    ready, release = asyncio.Event(), asyncio.Event()
+
+    async def during_http(*args: Any, **kwargs: Any) -> SubscriptionProof:
+        proof = await read(*args, **kwargs)
+        ready.set()
+        await release.wait()
+        return proof
+
+    async def on_retry(lane: WorkLane, function: Callable[..., Any], *args: Any, **kwargs: Any) -> Any:
+        if function is work.retry_work and read_first:
+            release.set()
+            await http
+        return await delegate(lane, function, *args, **kwargs)
+
+    with monkeypatch.context() as patch:
+        patch.setattr(orchestration, "read_subscription_proof", during_http)
+        patch.setattr(polling.worker, "db", on_retry)
+        polling.now = ordinary_due - timedelta(seconds=1)
+        http = asyncio.create_task(payment(cabinet, polling.window.purchase_id))
+        try:
+            await asyncio.wait_for(ready.wait(), 5)
+            # The webhook joins an already-due check before HTTP can commit its positive result.
+            polling.now = ordinary_due
+            assert (await send(cabinet)).status_code == 204
+            assert await polling.tick(due, WorkLane.URGENT)
+        finally:
+            release.set()
+            assert (await http).status_code == 200
+    with polling.factory() as db:
+        row = db.get(BillingWorkItem, work_id)
+        assert row.last_error_classification == SUBSCRIPTION_RECONCILIATION_BUSY
+        assert ReconciliationQueuePayload.from_job(row).activation_wakeup is None
+
+    interval = timedelta(seconds=work.spread_seconds(work_id, work.URGENT_SECONDS))
+    assert reconciliation_schedule(polling.factory)[1] == ordinary_due - timedelta(seconds=1) + interval
+    await assert_uninterrupted_inventory(polling, monkeypatch, start=due + delay, second_worker=due + delay + 2)
+    assert reconciliation_schedule(polling.factory)[1] == ordinary_due + timedelta(seconds=delay) + interval
+
+
+@pytest.mark.parametrize("scenario", [True], indirect=True)
+@pytest.mark.parametrize("activation_polling", [{"prepared_at": PERIOD_TEST_PREPARED_AT}], indirect=True)
+@pytest.mark.parametrize("replace_owner", [False, True], ids=["expiry", "successor-past-ordinary-due"])
+async def test_coalesced_widget_retry_uses_current_lease_expiry_and_preserves_ordinary_due(
+    receiver: ActivationPolling, cabinet: httpx.AsyncClient, monkeypatch: pytest.MonkeyPatch, replace_owner: bool
+) -> None:
+    polling = receiver
+    monkeypatch.setattr(paid_read, "database_now", lambda db: polling.now)
+    work_id, _, _ = reconciliation_schedule(polling.factory)
+    ordinary_due = polling.window.prepared_at + timedelta(seconds=60)
+    with polling.factory() as db, db.begin():
+        row = db.get(BillingWorkItem, work_id)
+        row.next_attempt_at = ordinary_due
+        subscription_id = UUID(row.scope_reference)
+
+    activate(polling)
+    assert await polling.tick(20)
+    reads = len(polling.transport.requests)
+
+    def claim_source() -> ReconciliationSubject:
+        return orchestration.claim_reconciliation(
+            polling.factory, polling.worker.configuration, subscription_id, io_timeout_seconds=1
+        )
+
+    subject = claim_source()
+    assert await polling.tick(21, WorkLane.URGENT)
+    assert reconciliation_schedule(polling.factory)[1] == subject.lease_expires_at
+    assert await cabinet_status(cabinet) == ("checking", 0)
+    assert not await polling.tick(50, WorkLane.URGENT)
+    polling.now = subject.lease_expires_at
+    assert await cabinet_status(cabinet) == ("unconfirmed", 0)
+    if replace_owner:
+        successor = claim_source()
+        assert successor.fence > subject.fence
+        assert await polling.tick(51, WorkLane.URGENT)
+        assert reconciliation_schedule(polling.factory)[1] == ordinary_due
+        assert await polling.tick(60, WorkLane.URGENT)
+        assert not await polling.tick(61, WorkLane.URGENT)
+        assert await cabinet_status(cabinet) == ("unconfirmed", 0)
+        subject = successor
+
+    assert len(polling.transport.requests) == reads
+    with polling.factory() as db:
+        row = db.get(BillingWorkItem, work_id)
+        assert row.last_error_classification == SUBSCRIPTION_RECONCILIATION_BUSY and row.lease_owner is None
+        signal = ReconciliationQueuePayload.from_job(row).activation_wakeup
+        assert signal is not None and signal.ordinary_due_at == ordinary_due
+        assert row.next_attempt_at == subject.lease_expires_at
+    expiry = (subject.lease_expires_at - polling.window.prepared_at).total_seconds()
+    assert await polling.tick(expiry, WorkLane.URGENT)
+    assert len(polling.transport.requests) > reads
+    assert reconciliation_schedule(polling.factory)[1] == subject.lease_expires_at + timedelta(
+        seconds=work.spread_seconds(work_id, work.URGENT_SECONDS)
+    )
+    assert await polling.tick(expiry + 1, WorkLane.URGENT)
+    assert await cabinet_status(cabinet) == (None, 1)
+
+
+@pytest.mark.parametrize("scenario", [True], indirect=True)
+@pytest.mark.parametrize("activation_polling", [{"prepared_at": PERIOD_TEST_PREPARED_AT}], indirect=True)
+async def test_coalesced_widget_retry_preserves_ordinary_due_on_user_lock(
+    receiver: ActivationPolling, cabinet: httpx.AsyncClient, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     polling = receiver
     monkeypatch.setattr(paid_read, "database_now", lambda db: polling.now)
@@ -130,25 +487,13 @@ async def test_coalesced_widget_retry_preserves_ordinary_due(
     activate(polling)
     assert await polling.tick(20)
     reads = len(polling.transport.requests)
-    if contention == "source-lease":
-        # Leave a real source claim in place until it expires before the regular slot.
-        subject = orchestration.claim_reconciliation(
-            polling.factory, polling.worker.configuration, subscription_id, io_timeout_seconds=1
-        )
+    with polling.factory() as locker, locker.begin():
+        assert locker.get(User, user_id, with_for_update=True) is not None
         assert await polling.tick(21, WorkLane.URGENT)
-        assert await cabinet_status(cabinet) == ("checking", 0)
-        polling.now = subject.lease_expires_at
-        assert await cabinet_status(cabinet) == ("unconfirmed", 0)
-        error = "subscription_reconciliation_busy"
-    else:
-        with polling.factory() as locker, locker.begin():
-            assert locker.get(User, user_id, with_for_update=True) is not None
-            assert await polling.tick(21, WorkLane.URGENT)
-        error = "billing_busy"
     assert len(polling.transport.requests) == reads
     with polling.factory() as db:
         row = db.get(BillingWorkItem, work_id)
-        assert row.last_error_classification == error
+        assert row.last_error_classification == "billing_busy"
         assert row.next_attempt_at == ordinary_due
         signal = ReconciliationQueuePayload.from_job(row).activation_wakeup
         assert signal is not None and signal.ordinary_due_at == ordinary_due
@@ -332,11 +677,12 @@ async def test_fresh_waiting_read_covers_hint_and_distinct_delivery_can_advance(
     receiver: ActivationPolling, cabinet: httpx.AsyncClient
 ) -> None:
     polling = receiver
+    _, ordinary_due, _ = reconciliation_schedule(polling.factory)
     polling.now += timedelta(seconds=1)
     assert (await send(cabinet)).status_code == 204
     assert await polling.tick(2, WorkLane.URGENT)
     scheduled = reconciliation_schedule(polling.factory)
-    assert scheduled[1] > polling.now
+    assert scheduled[1] == ordinary_due > polling.now
     assert (await send(cabinet)).status_code == 204
     assert reconciliation_schedule(polling.factory) == scheduled
     assert not await polling.tick(3, WorkLane.URGENT)

@@ -836,7 +836,13 @@ async def test_any897_widget_waits_for_inventory_before_target_read(
     assert len(polling.transport.requests) == requests_before
     with factory() as db:
         regular = db.get(BillingWorkItem, regular_id)
-        assert (regular.next_attempt_at, regular.enqueue_generation) == (original_due, signal_generation)
+        expected_due = original_due
+        if combined:
+            source = db.get(ExternalSubscription, subscription.subscription_id)
+            expected_due = source.last_authoritative_read_at + timedelta(
+                seconds=work.spread_seconds(regular_id, work.URGENT_SECONDS)
+            )
+        assert (regular.next_attempt_at, regular.enqueue_generation) == (expected_due, signal_generation)
 
 
 @pytest.mark.parametrize("scenario", [True], indirect=True)

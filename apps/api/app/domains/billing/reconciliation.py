@@ -391,7 +391,7 @@ def apply_reconciliation(
             and scope.primary_subscription_id is None
             and paid_decision(proof, review=reviewed) == PaidDecision.GRANT
         )
-        schedule_reconciliation(
+        activation = schedule_reconciliation(
             db,
             current,
             subscription_claim,
@@ -437,6 +437,7 @@ def apply_reconciliation(
                     subscription_key=key(current),
                     purchase_id=purchase.id,
                     inventory=inventory_attempt,
+                    activation=activation,
                     reconciliation_window=reconciliation_window,
                     reconciliation_attempt=attempt,
                     subscription_fence=subject.fence,

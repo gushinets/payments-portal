@@ -8,6 +8,7 @@ from sqlalchemy.orm import Session
 from app.domains.billing.first_activation_contracts import (
     ActivationDecision,
     ActivationWindowKey,
+    FirstActivationInventory,
     FirstPrimaryAttempt,
     InventoryAttempt,
     InventorySourceProof,
@@ -156,19 +157,33 @@ def _reusable_activation_inventory(
 def settle_activation_wakeup(
     row: BillingWorkItem,
     payload: ReconciliationQueuePayload,
-    claim: WorkClaim,
+    claim: WorkClaim | None,
     *,
     now: datetime,
     due: datetime,
     priority: int,
+    first_primary_proof: bool,
     covered: bool,
 ) -> None:
     signal = payload.activation_wakeup
     assert signal is not None
-    if row.enqueue_generation == signal.generation:
-        if signal.ordinary_due_at is not None and signal.ordinary_due_at > claim.started_at:
-            due = min(due, signal.ordinary_due_at)
-            priority = max(priority, signal.ordinary_priority)
+    # A confirmed first activation supersedes both the saved check and a busy retry.
+    saved = signal.ordinary_due_at
+    if not first_primary_proof and saved is not None and (claim is None or saved > claim.started_at):
+        due = min(due, saved)
+        priority = max(priority, signal.ordinary_priority)
+    if claim is None:
+        settle_concurrent_read(
+            row,
+            payload,
+            signal,
+            now=now,
+            due=due if first_primary_proof or saved is not None else None,
+            priority=priority,
+            covered=covered,
+        )
+        return
+    if row.enqueue_generation == signal.generation == claim.generation:
         row.next_attempt_at, row.priority = (due, priority) if covered else (now, 1)
         if not covered:
             signal = signal.model_copy(
@@ -186,7 +201,7 @@ def settle_concurrent_read(
     signal: ActivationWakeup,
     *,
     now: datetime,
-    due: datetime,
+    due: datetime | None,
     priority: int,
     covered: bool,
 ) -> None:
@@ -200,9 +215,7 @@ def settle_concurrent_read(
         return
 
     remaining = None
-    if same_generation and signal.ordinary_due_at is not None:
-        due = min(due, signal.ordinary_due_at)
-        priority = max(priority, signal.ordinary_priority)
+    if same_generation and due is not None:
         if row.work_state == BillingWorkState.PENDING:
             row.next_attempt_at, row.priority = due, priority
         elif row.work_state == BillingWorkState.RUNNING:
@@ -366,6 +379,7 @@ def record_first_activation_inventory(
     subscription_key: str,
     purchase_id: UUID,
     inventory: InventoryAttempt,
+    activation: ActivationWakeup | None,
     reconciliation_window: ActivationWindowKey | None,
     reconciliation_attempt: ReconciliationAttempt | None,
     subscription_fence: int,
@@ -380,8 +394,11 @@ def record_first_activation_inventory(
         source = inventory.source_proof or InventorySourceProof(
             generation=inventory_row.enqueue_generation, subscription_fence=subscription_fence
         )
-        coverage = WidgetInventoryCoverage(
-            work_item_id=inventory.work_item_id, attempt=inventory.attempt, source=source
+        coverage = FirstActivationInventory(
+            work_item_id=inventory.work_item_id,
+            attempt=inventory.attempt,
+            source=source,
+            activation=activation,
         )
         payload = payload.model_copy(update={"first_activation_inventory": coverage})
         job.payload_document = payload.model_dump(mode="json")

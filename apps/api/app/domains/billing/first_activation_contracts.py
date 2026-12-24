@@ -159,16 +159,36 @@ class ActivationWakeup(BaseModel):
         return first_primary_proof or (read_started_at is not None and read_started_at >= self.latest_signal_at)
 
 
+class FirstActivationInventory(WidgetInventoryCoverage):
+    # Retain the covered signal only until the linked inventory applies its own proof.
+    activation: ActivationWakeup | None = Field(default=None, exclude_if=lambda value: value is None)
+
+
 class ReconciliationQueuePayload(BaseModel):
     model_config = ConfigDict(extra="forbid", frozen=True)
 
     first_primary: FirstPrimaryAttempt | None = Field(default=None, exclude_if=lambda value: value is None)
     widget_wakeup: WidgetReconciliationWakeup | None = Field(default=None, exclude_if=lambda value: value is None)
     activation_wakeup: ActivationWakeup | None = Field(default=None, exclude_if=lambda value: value is None)
-    first_activation_inventory: WidgetInventoryCoverage | None = Field(
+    first_activation_inventory: FirstActivationInventory | None = Field(
         default=None, exclude_if=lambda value: value is None
     )
     last_reclaimed_at: AwareDatetime | None = Field(default=None, exclude_if=lambda value: value is None)
+
+    def with_inventory_activation(self, row: BillingWorkItem, claim: WorkClaim) -> "ReconciliationQueuePayload":
+        """Use the same settlement path even if the next check has already been picked up."""
+        inventory = self.first_activation_inventory
+        if (
+            inventory is not None
+            and inventory.work_item_id == claim.id
+            and inventory.source.generation == claim.generation
+            and inventory.activation is not None
+            and inventory.activation.generation == row.enqueue_generation
+            and self.activation_wakeup is None
+            and self.widget_wakeup is None
+        ):
+            return self.model_copy(update={"activation_wakeup": inventory.activation})
+        return self
 
     def wakeup_for_generation(self, generation: int) -> WidgetReconciliationWakeup | None:
         wakeup = self.widget_wakeup

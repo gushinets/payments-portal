@@ -363,10 +363,15 @@ the Step 4 B14 result and its own operator approval.
   webhook ingress. At [worker pickup](../../../apps/api/app/domains/billing/activation_pickup.py),
   reuse a matching live inventory attempt and recheck coverage before taking
   the subscription lease. Keep the cabinet's bounded checking status for
-  a pending immediate follow-up on the same Widget window. Consume
-  redundant hints using the saved ordinary schedule. If ordinary work became
-  due, retain it and keep its cadence. Preserve ANY-897 Widget slots and normal
-  workload scheduling. Keep REST and access writes in existing worker paths.
+  a pending immediate follow-up on the same Widget window. Preserve the
+  earlier ordinary check while activation remains unconfirmed. For the same
+  activation generation, full first-primary proof replaces both the saved
+  check and the provisional busy retry with the urgent schedule measured
+  from the start of the successful read. Carry the covered signal on the
+  linked inventory so its own full proof can refresh that schedule even
+  after a long backlog. Match both job generations before doing so. Preserve
+  independent enrollments, ANY-897 Widget slots, and paid deadlines. Keep
+  REST and access writes in existing worker paths.
 - Add default-disabled configuration and narrow boundary tests. Update the
   [polling-only regression](../../../apps/api/tests/test_billing_polling.py)
   to enforce default behavior and specifically allow the new opt-in surface.
@@ -384,7 +389,10 @@ failure before acknowledgement, replay after commit, and restart. Exercise both
 Widget-first and webhook-first arrival against idle, due, running and linked
 inventory attempts, with covered positive proof and uncovered old or incomplete
 proof. Assert generation, lease and saved due time ownership and verify the
-bounded follow-up case. Verify one
+bounded follow-up case. Delay inventory across both superseded deadlines
+and the next urgent interval. Check both commit orders for the HTTP read
+and the busy retry, a picked-up check, and an independent enrollment with
+the same due time. Verify one
 eligible first grant and expected allowance, unchanged sibling agreement and
 ordinary fallback, and zero LBX calls from the receiver itself. Run:
 
