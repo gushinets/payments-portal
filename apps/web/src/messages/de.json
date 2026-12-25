@@ -601,6 +601,31 @@
     "empty": "Nichts gefunden",
     "emptyHint": "Versuchen Sie ein anderes Wort oder wählen Sie „Alle“."
   },
+  "Workshop": {
+    "question": "Was möchten Sie tun?",
+    "tasks": {
+      "briefDecoder": "Briefing analysieren",
+      "proposalAi": "Angebot schreiben",
+      "clientUpdateWriter": "Kunden schreiben",
+      "acceptanceBuilder": "Arbeit abgeben",
+      "documentSummary": "Dokument zusammenfassen",
+      "promptOptimizer": "Prompt verbessern"
+    },
+    "freelancer": {
+      "lead": "Kundenprojekte vom Briefing bis zur Abgabe. Ergebnisse in der Regel in 10–40 Sekunden."
+    },
+    "ai": {
+      "lead": "Lange Dokumente auf das Wesentliche kürzen und Prompts präzisieren. Ergebnisse in der Regel in 10–40 Sekunden.",
+      "collection": "Vom Dokument zum fertigen Prompt",
+      "collectionLead": "Fassen Sie das Dokument zusammen und fügen Sie die Zusammenfassung als Kontext in den Prompt ein. Sie können beide Tools auch einzeln nutzen.",
+      "documentSummary": {
+        "step": "Halten Sie die Kernaussagen, Zahlen und Aufgaben fest."
+      },
+      "promptOptimizer": {
+        "step": "Präzisieren Sie Ihren Prompt mit Fakten aus dem Dokument."
+      }
+    }
+  },
   "Welcome": {
     "heading": "Die gesamte Kundenarbeit an einem Ort",
     "intro": "AnytoolAI hat zwei Werkstätten. Eine hilft bei Projekten und der Kommunikation mit Kunden. Die andere hilft dir, Dokumente zu verstehen und der KI klare Anweisungen zu geben.",

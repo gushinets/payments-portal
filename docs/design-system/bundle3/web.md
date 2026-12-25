@@ -21,14 +21,16 @@ page composition and commercial behavior until their assigned stages.
 - Home C uses a centered 32–56px display heading at weight 900. The
   dedicated catalog uses a 32–64px heading and a shorter introduction. Both share search, task
   filters, a result count and the six compact cards.
-- Keep each plain workshop label above its card. Align Open actions across
+- Link the workshop label above each discovery card. Align Open actions across
   each row and stack the two columns at 860px. Show the full example in
   details alongside available commercial information. Use the same formatted
   sample for each tool in the compact and expanded views. Keep the cookie
   notice in the document flow above discovery pages and known tool details.
-- At 1100px and below, group Blog, language and account actions under the
-  menu button. Keep the linked logo visible. Separate working destinations
-  from the legal links in the footer and stack the columns at 760px. About
+- At 1100px and below, group both workshops, Blog, language and account
+  actions under the menu button. Use the primary text color and an underline
+  for the current workshop. Keep the linked logo and keyboard focus outline
+  visible. Separate working destinations from the legal links in the footer
+  and stack the columns at 760px. About
   includes a static Brief Decoder input and result, three numbered steps
   and four project cards that lead to the existing product details.
 

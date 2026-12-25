@@ -35,7 +35,11 @@ it.each([0, 1, 5, 6, 7])("retains six ordered cards with %i commercial products"
   expect(screen.queryByText(/RUB/)).toBeNull();
   expect(screen.queryByRole("progressbar")).toBeNull();
   expect(screen.getByRole("button", { name: "All 6" })).toHaveAttribute("aria-pressed", "true");
-  for (const card of screen.getAllByRole("article")) {
+  for (const [index, card] of screen.getAllByRole("article").entries()) {
+    const workshop = index < 4 ? "freelancer" : "ai";
+    const label = within(card.closest("li")!).getByRole("link", { name: en.Catalog.workshops[workshop] });
+    expect(label).toHaveAttribute("href", `/en/workshops/${workshop}`);
+    expect(card).not.toContainElement(label);
     const title = within(card).getByRole("heading").textContent;
     expect(within(card).getByRole("link", { name: `Open ${title}` })).toHaveAttribute("href", `/en/products/${card.id}`);
   }
@@ -85,6 +89,8 @@ it.each([[], [simulatedProduct]].map((products) => ({ products })))("keeps searc
   expect(cards()).toEqual(ids.slice(1, 3));
   search("  pRoPosaL ");
   expect(cards()).toEqual(["proposal_ai"]);
+  expect(screen.getByRole("link", { name: en.Catalog.workshops.freelancer }))
+    .toHaveAttribute("href", "/en/workshops/freelancer");
   search("Decoder");
   expect(cards()).toEqual([]);
   expect(screen.getByText(en.Discovery.empty)).toBeVisible();

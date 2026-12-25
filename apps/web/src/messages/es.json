@@ -601,6 +601,31 @@
     "empty": "Sin resultados",
     "emptyHint": "Prueba otra palabra o elige «Todas»."
   },
+  "Workshop": {
+    "question": "¿Qué necesitas hacer?",
+    "tasks": {
+      "briefDecoder": "Analizar el brief",
+      "proposalAi": "Redactar una propuesta",
+      "clientUpdateWriter": "Escribir al cliente",
+      "acceptanceBuilder": "Entregar el trabajo",
+      "documentSummary": "Resumir un documento",
+      "promptOptimizer": "Mejorar un prompt"
+    },
+    "freelancer": {
+      "lead": "Trabaja con tus clientes desde el brief hasta la entrega. Resultados en 10–40 segundos por lo general."
+    },
+    "ai": {
+      "lead": "Resume un documento largo y mejora la precisión de un prompt. Resultados en 10–40 segundos por lo general.",
+      "collection": "Del documento al prompt final",
+      "collectionLead": "Resume el documento y pega el resumen en el prompt como contexto. También puedes usar cada herramienta por separado.",
+      "documentSummary": {
+        "step": "Extrae las ideas clave, las cifras y las tareas del documento."
+      },
+      "promptOptimizer": {
+        "step": "Usa los datos del documento para precisar el borrador del prompt."
+      }
+    }
+  },
   "Welcome": {
     "heading": "Todo el trabajo con clientes en un solo lugar",
     "intro": "AnytoolAI tiene dos talleres. Uno te ayuda a gestionar proyectos y comunicarte con los clientes. El otro facilita la lectura de documentos y la redacción de instrucciones para la IA.",

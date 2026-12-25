@@ -33,7 +33,7 @@ export async function SiteShell({
         }}
       >
         <header className="top-nav site-header">
-          <HeaderNavigation logo={messages.Footer.brand}>
+          <HeaderNavigation logo={messages.Footer.brand} workshops={messages.Catalog.workshops}>
             <Suspense fallback={null}>
               <LocaleSwitcher locale={locale} />
             </Suspense>

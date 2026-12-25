@@ -601,6 +601,31 @@
     "empty": "Nenhum resultado",
     "emptyHint": "Tente outra palavra ou selecione “Todas”."
   },
+  "Workshop": {
+    "question": "O que você precisa fazer?",
+    "tasks": {
+      "briefDecoder": "Analisar o briefing",
+      "proposalAi": "Escrever uma proposta",
+      "clientUpdateWriter": "Escrever ao cliente",
+      "acceptanceBuilder": "Entregar o trabalho",
+      "documentSummary": "Resumir um documento",
+      "promptOptimizer": "Melhorar um prompt"
+    },
+    "freelancer": {
+      "lead": "Trabalhe com o cliente do briefing à entrega. O resultado costuma ficar pronto em 10 a 40 segundos."
+    },
+    "ai": {
+      "lead": "Resuma um documento longo e torne o prompt mais preciso. O resultado costuma ficar pronto em 10 a 40 segundos.",
+      "collection": "Do documento ao prompt final",
+      "collectionLead": "Resuma o documento e cole o resumo no prompt como contexto. Você também pode usar cada ferramenta separadamente.",
+      "documentSummary": {
+        "step": "Extraia as ideias principais, os números e as tarefas do documento."
+      },
+      "promptOptimizer": {
+        "step": "Use os fatos do documento para tornar o rascunho do prompt mais preciso."
+      }
+    }
+  },
   "Welcome": {
     "heading": "Todo o trabalho com clientes em um só lugar",
     "intro": "O AnytoolAI tem duas oficinas. Uma ajuda a gerenciar projetos e conversar com clientes. A outra facilita a leitura de documentos e a criação de instruções claras para a IA.",
