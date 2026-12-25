@@ -95,10 +95,11 @@ it("reports invalid currency configuration without blaming the offer source", as
 });
 
 it.each(["UNMAPPED", "OFFER_INCOMPLETE", "OFFER_UNSUPPORTED"] as const)(
-  "disables new Buy for %s using the same offer read as its preview", async (availability) => {
+  "hides new Buy for %s using the same offer read as its preview", async (availability) => {
     catalog.mockResolvedValueOnce(json({ ...simulatedProduct, availability, offer: null }));
     renderWithIntl(<ProductDetailContent productId="proposal_ai">{null}</ProductDetailContent>, { locale: "ru", messages });
-    expect(await screen.findByRole("button", { name: ru.Purchase.buy })).toBeDisabled();
+    await screen.findByText({ UNMAPPED: ru.CatalogPreview.unmapped, OFFER_INCOMPLETE: ru.CatalogPreview.incomplete, OFFER_UNSUPPORTED: ru.CatalogPreview.unsupported }[availability]);
+    expect(screen.queryByRole("button", { name: ru.Purchase.buy })).toBeNull();
     await waitFor(() => expect(catalog).toHaveBeenCalledTimes(1));
     expect(review).not.toHaveBeenCalled();
   }
@@ -117,7 +118,6 @@ it("opens the localized account when the product requested after a paid denial i
 });
 
 it.each([
-  [404, false, { detail: { code: "catalog_product_not_found" } }, ru.CatalogPreview.notFound],
   [503, true, { detail: { code: "catalog_unavailable" } }, ru.CatalogPreview.failed],
   [200, true, { ...simulatedProduct, availability: "UNMAPPED", offer: null }, ru.CatalogPreview.unmapped],
 ] as const)("keeps the existing catalog outcome for status %s from marked entry %s", async (status, marked, payload, message) => {
@@ -128,11 +128,35 @@ it.each([
   expect(replace).not.toHaveBeenCalled();
 });
 
+it.each([true, false])("keeps Document Summary out of billing, signed in: %s", async (signedIn) => {
+  if (!signedIn) window.localStorage.clear();
+  catalog.mockResolvedValueOnce(json({ ...simulatedProduct, product_id: "document_summary" }));
+  renderWithIntl(<ProductDetailContent productId="document_summary">Summary</ProductDetailContent>, { locale: "ru", messages });
+  await waitFor(() => expect(screen.queryByText(ru.CatalogPreview.loading)).toBeNull());
+  expect(screen.getByText("Summary")).toBeVisible();
+  expect(screen.queryByText(/RUB/)).toBeNull();
+  expect(screen.queryByRole("region", { name: ru.Purchase.title })).toBeNull();
+  expect(fetcher.mock.calls.map(([url]) => new URL(String(url)).pathname)).toEqual(["/api/catalog/products/document_summary"]);
+  expect(review).not.toHaveBeenCalled();
+  expect(confirm).not.toHaveBeenCalled();
+});
+
+it.each(["proposal_ai", "document_summary"])("preserves %s on a commercial 404 without inviting a guest to buy", async (productId) => {
+  window.localStorage.clear();
+  catalog.mockResolvedValueOnce(json({ detail: { code: "catalog_product_not_found" } }, 404));
+  renderWithIntl(<ProductDetailContent productId={productId}>Example</ProductDetailContent>, { locale: "ru", messages });
+  await waitFor(() => expect(screen.queryByText(ru.CatalogPreview.loading)).toBeNull());
+  expect(screen.getByText("Example")).toBeVisible();
+  expect(screen.queryByText(ru.CatalogPreview.notFound)).toBeNull();
+  expect(screen.queryByText(ru.Purchase.guest)).toBeNull();
+  expect(replace).not.toHaveBeenCalled();
+});
+
 it("enables new Buy after the current offer loads", async () => {
   let resolve!: (response: Response) => void;
   catalog.mockImplementationOnce(() => new Promise<Response>((done) => { resolve = done; }));
   renderWithIntl(<ProductDetailContent productId="proposal_ai">{null}</ProductDetailContent>, { locale: "ru", messages });
-  expect(await screen.findByRole("button", { name: ru.Purchase.buy })).toBeDisabled();
+  expect(screen.queryByRole("button", { name: ru.Purchase.buy })).toBeNull();
   resolve(json(simulatedProduct));
   await waitFor(() => expect(screen.getByRole("button", { name: ru.Purchase.buy })).toBeEnabled());
   fireEvent.click(screen.getByRole("button", { name: ru.Purchase.buy }));
@@ -173,7 +197,7 @@ beforeEach(() => {
   dispose.mockReset();
   fetcher.mockReset().mockImplementation(async (input, init) => {
     const path = new URL(String(input)).pathname;
-    if (path === "/api/catalog/products/proposal_ai") return catalog();
+    if (path.startsWith("/api/catalog/products/")) return catalog();
     if (path === "/api/auth/session") return json({ authenticated: true, user: purchaseUser });
     if (path === "/api/purchase-intents/current") return json({ purchase: owned });
     if (path === "/api/purchases/review") return review(init);

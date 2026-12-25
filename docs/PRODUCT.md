@@ -1,7 +1,7 @@
 # Product Scope
 
 Status: authoritative
-Last updated: 2026-12-22
+Last updated: 2026-12-23
 
 AnyToolAI Portal combines public product discovery, direct account entry, and
 identity/legal-consent flows for AnyToolAI products, deployed as one contour
@@ -22,10 +22,10 @@ baseline as each screen changes.
 
 | Surface | Implemented today | Target for DEV-1041 |
 | --- | --- | --- |
-| Home and menu | Catalog preview, Products and Pricing links | Use variant C with the full catalog on the locale home page. The logo returns home. Keep both workshops, Subscriptions, account and language selection reachable on mobile. Link Blog to the separate app at `/ru/blog` in every locale. |
-| Discovery | Catalog and a shared product detail route | Link each tool to its workshop and product details. Offer one task per tool inside each workshop. |
+| Home and menu | Home C, linked logo, fixed `https://anytoolai.ru/ru/blog`, language and account controls, mobile disclosure | Add workshop navigation in stage 1.3. |
+| Discovery | Six searchable tools, category links, interim product details and About at `/[locale]/welcome` | Add workshop tasks and full product instructions. |
 | Guest account | Header dialog and direct account entry | Use the localized account page for sign-in and registration. Return to the original Portal action after authentication. |
-| Public `/[locale]/pricing` | Localized placeholder | Show Subscriptions with current individual offers for the two AI Workshop tools. |
+| Public `/[locale]/pricing` | Localized placeholder reachable by direct URL | Preserve direct access to the placeholder. |
 | Authenticated `/[locale]/account` | Purchase cards, access, usage and a shared billing Widget | Provide navigable Overview, Subscriptions, History and Profile sections for the signed-in user. |
 
 ### Catalog and workshops
@@ -38,8 +38,8 @@ baseline as each screen changes.
   existing product URLs working. The A/B/C switcher is for design review only.
 - Each compact card has a short description, a result example and one primary
   action linking to that product's Portal details. Show prices and remaining
-  usage only when applicable and backed by real data. Above each home card,
-  link to its workshop. List both workshops in the main menu.
+  usage only when applicable and backed by real data. DEV-1070 shows plain workshop labels.
+  Stage 1.3 adds workshop links above cards and in the main menu.
 - Selecting a workshop task scrolls to its card, highlights it and moves
   keyboard focus there. Provide four tasks in the Freelancer workshop and two
   in the AI Workshop. Users choose a mode inside the tool. Workshop tasks
@@ -47,13 +47,13 @@ baseline as each screen changes.
 
 ### Products and actions
 
-- **Freelancer workshop** — Brief Decoder, ProposalAI, Client Update Writer
-  and Acceptance Builder stay visible. Omit new purchase actions across the
-  Portal, including product details. Preserve existing grants and launches.
-- **AI Workshop** — offer only Document Summary and Prompt Optimizer
-  for individual purchase. Each requires its own current LBX offer and
-  purchase flow. Do not show multi-selection, combined prices, bundles,
-  discounts for buying together, demo prices, free runs or unlimited usage.
+- The 23 December DEV-1042 decisions cover individual offers for all six
+  tools across both workshops. Each requires a confirmed commercial identity
+  and its own current LBX terms. Stage 1.2 keeps existing sale admission.
+  The Home C free-runs statement does not establish a quota or grant access.
+  Keep demo prices, combined prices, bundles and invented usage out of the UI.
+- DEV-1070 keeps `document_summary` as a public presentation key only.
+  It shows the example without billing even if a matching offer appears.
 - Resolve each card through the real `product_id` and backend mapping. Mockup
   directories are examples. Decide visibility, launch and purchase separately.
   Verify access and the owning service's launch destination before offering a
@@ -169,12 +169,12 @@ only their source-read/admission strategy.
 ## Implemented
 
 - Locale-prefixed product-first home, public catalog and detail pages at
-  `/[locale]/products/[product_id]`, using configured technical sources and selected LBX
-  offers through the Portal catalog API. Immutable links/history are in PostgreSQL.
+  `/[locale]/products/[product_id]`. The six localized presentations remain
+  readable independently of commercial availability. The Portal catalog API
+  reads configured technical sources and selected LBX offers. Immutable links/history are in PostgreSQL.
   New purchase admission independently revalidates sources and consent.
-- `/[locale]/pricing` and localized public Pricing navigation as presentation
-  only: a not-ready state, localized metadata and safe home/products links,
-  without commercial facts, purchase controls or API calls.
+- `/[locale]/pricing` is reachable by direct URL and shows a localized
+  not-ready state with home and catalog links.
 - `/[locale]/account` as the direct sign-in/registration entry and authenticated
   cabinet. Cards link to product details and let users resume unfinished held
   purchases. A separate link opens the full catalog. Every payment action
@@ -188,9 +188,8 @@ only their source-read/admission strategy.
   Development quantities are explicitly SIMULATED and excluded from production usage reads.
   Configured-source usage shows actual counters/read time independently of access.
 - Existing screens use the [DEV-1068 Bundle 3 theme and typography](DESIGN.md#current-baseline).
-  Shared form controls, compact product cards, task navigation, search and
-  category filters are available for the [planned screen migrations](#planned-portal-redesign).
-  The current catalog and sign-in pages retain their existing layouts and behavior.
+  DEV-1070 uses the shared cards, search and filters on both catalog surfaces.
+  The header sign-in dialog and direct account page remain available.
   Demo business, metrics, availability and legal/privacy claims remain excluded from authority.
 - Password-based registration, sessions, logout, and the existing
   `/[locale]/forgot-password`, `/[locale]/reset-password`, and
@@ -257,8 +256,8 @@ trust boundary under ANY-541.
   payment boundary handles it.
 - Legal drafts are not represented as counsel-approved documents.
 - `document-summary` and `prompt-optimizer` were frontend presentation/route
-  slugs in historical 4F, not authoritative technical IDs. Current catalog
-  routes use the configured backend's `product_id` through the Portal API.
+  slugs in historical 4F, not authoritative technical IDs. Commercial
+  reads use the configured backend's `product_id` through the Portal API.
   Commercial offers come from External Billing through approved mappings.
 - Historical 4F discovery CTAs open product detail/account surfaces. ANY-709
   adds purchase preparation and verified payment in the cabinet. Product

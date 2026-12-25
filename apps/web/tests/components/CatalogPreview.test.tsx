@@ -26,12 +26,10 @@ describe("current source catalog", () => {
   it.each([
     ["en", en], ["ru", ru], ["fr", fr], ["de", de], ["it", itMessages], ["es", es], ["pt", pt]
   ] as const)("discloses simulation and renders source identity in %s", async (locale, messages) => {
-    fetchMock.mockResolvedValueOnce(Response.json({ products: [simulatedProduct] }));
-    renderWithIntl(<CatalogPreviewClient />, { locale, messages: { CatalogPreview: messages.CatalogPreview } });
+    fetchMock.mockResolvedValueOnce(Response.json(simulatedProduct));
+    renderWithIntl(<CatalogPreviewClient productId="proposal_ai" />, { locale, messages: { CatalogPreview: messages.CatalogPreview } });
     expect(await screen.findByText(messages.CatalogPreview.simulated)).toBeVisible();
     expect(screen.getByText("proposal_ai")).toBeVisible();
-    expect(screen.getByRole("link", { name: messages.CatalogPreview.details }))
-      .toHaveAttribute("href", `/${locale}/products/proposal_ai`);
     expect(screen.getByText(messages.CatalogPreview.previewNote)).toBeVisible();
     expect(screen.queryByRole("button")).not.toBeInTheDocument();
   });
@@ -48,9 +46,12 @@ describe("current source catalog", () => {
       product_id: `proposal_ai_${anchor}`,
       offer: { ...offer, period: { ...offer.period, anchor } }
     }));
-    fetchMock.mockResolvedValueOnce(Response.json({ products }));
-    renderWithIntl(<CatalogPreviewClient />, { locale, messages: { CatalogPreview: messages.CatalogPreview } });
-
+    for (const product of products) {
+      fetchMock.mockResolvedValueOnce(Response.json(product));
+    }
+    renderWithIntl(<>{products.map((product) =>
+      <CatalogPreviewClient key={product.product_id} productId={product.product_id} />
+    )}</>, { locale, messages: { CatalogPreview: messages.CatalogPreview } });
     const cards = await screen.findAllByRole("article");
     expect(cards).toHaveLength(anchors.length);
     expect(new Set(Object.values(messages.CatalogPreview.periodAnchors)).size).toBe(anchors.length);
@@ -107,7 +108,6 @@ describe("current source catalog", () => {
   });
 
   it.each([
-    [{ products: [] }, 200, en.CatalogPreview.empty],
     [{ detail: { code: "catalog_product_not_found" } }, 404, en.CatalogPreview.notFound],
     [{ detail: { code: "catalog_unavailable" } }, 503, en.CatalogPreview.failed],
     [{ detail: { code: "internal_server_error" } }, 500, en.CatalogPreview.failed],
@@ -115,9 +115,9 @@ describe("current source catalog", () => {
     [{ ...simulatedProduct, availability: "DETAILS_REQUIRED", offer: null }, 200, en.CatalogPreview.detailsRequired],
     [{ ...simulatedProduct, availability: "OFFER_UNSUPPORTED", offer: null }, 200, en.CatalogPreview.unsupported],
     [{ ...simulatedProduct, availability: "OFFER_INCOMPLETE", offer: null }, 200, en.CatalogPreview.incomplete]
-  ] as const)("distinguishes empty, absent, unmapped and source failure states", async (payload, status, text) => {
+  ] as const)("distinguishes absent, unmapped and source failure states", async (payload, status, text) => {
     fetchMock.mockResolvedValueOnce(Response.json(payload, { status }));
-    renderWithIntl(<CatalogPreviewClient productId={"products" in payload ? undefined : "proposal_ai"} />, {
+    renderWithIntl(<CatalogPreviewClient productId="unknown" />, {
       locale: "en", messages: { CatalogPreview: en.CatalogPreview }
     });
     expect(await screen.findByText(text)).toBeVisible();
@@ -126,33 +126,19 @@ describe("current source catalog", () => {
 
   it("shows loading, then recovers from API failure with explicit retry", async () => {
     fetchMock.mockResolvedValueOnce(new Response("invalid JSON", { status: 200 }))
-      .mockResolvedValueOnce(Response.json({ products: [simulatedProduct] }));
-    renderWithIntl(<CatalogPreviewClient />, { locale: "en", messages: { CatalogPreview: en.CatalogPreview } });
+      .mockResolvedValueOnce(Response.json(simulatedProduct));
+    renderWithIntl(<CatalogPreviewClient productId="proposal_ai" />, { locale: "en", messages: { CatalogPreview: en.CatalogPreview } });
     expect(screen.getByRole("status")).toHaveTextContent(en.CatalogPreview.loading);
     fireEvent.click(await screen.findByRole("button", { name: en.CatalogPreview.retry }));
     expect(await screen.findByText(en.CatalogPreview.simulated)).toBeVisible();
   });
 
-  it.each([{ products: [simulatedProduct] }, { products: [] }])(
-    "warns about a partial list without hiding healthy cards", async ({ products }) => {
-      fetchMock.mockResolvedValueOnce(Response.json({ completeness: "partial", products }));
-      renderWithIntl(<CatalogPreviewClient />, { locale: "en", messages: { CatalogPreview: en.CatalogPreview } });
-      expect(await screen.findByText("Part of the catalog is temporarily unavailable.")).toHaveAttribute("role", "status");
-      expect(screen.queryByText(en.CatalogPreview.empty)).not.toBeInTheDocument();
-      if (products.length) {
-        expect(screen.getByRole("link", { name: en.CatalogPreview.details }))
-          .toHaveAttribute("href", "/en/products/proposal_ai");
-      } else {
-        expect(screen.queryByRole("article")).not.toBeInTheDocument();
-      }
-    });
-
-  it("ignores a stale list response after navigating to a detail", async () => {
-    let finishList: (response: Response) => void = () => undefined;
-    fetchMock.mockReturnValueOnce(new Promise((resolve) => { finishList = resolve; }))
+  it("ignores a stale offer after navigating to another detail", async () => {
+    let finishDetail: (response: Response) => void = () => undefined;
+    fetchMock.mockReturnValueOnce(new Promise((resolve) => { finishDetail = resolve; }))
       .mockResolvedValueOnce(Response.json({ ...simulatedProduct, product_id: "other", availability: "UNMAPPED", offer: null }));
     const onOfferAvailability = vi.fn();
-    const view = renderWithIntl(<CatalogPreviewClient onOfferAvailability={onOfferAvailability} />, {
+    const view = renderWithIntl(<CatalogPreviewClient productId="proposal_ai" onOfferAvailability={onOfferAvailability} />, {
       locale: "en", messages: { CatalogPreview: en.CatalogPreview }
     });
     view.rerender(
@@ -161,7 +147,7 @@ describe("current source catalog", () => {
       </NextIntlClientProvider>
     );
     expect(await screen.findByText("other")).toBeVisible();
-    await act(async () => finishList(Response.json({ completeness: "partial", products: [simulatedProduct] })));
+    await act(async () => finishDetail(Response.json(simulatedProduct)));
     expect(screen.queryByText("proposal_ai")).not.toBeInTheDocument();
     expect(onOfferAvailability).not.toHaveBeenCalledWith(true);
   });

@@ -71,18 +71,86 @@
   color: var(--txt2);
 }
 
-.footer {
+.site-footer {
+  margin-top: var(--space-12);
+  padding-block: var(--space-8);
   border-top: 1px solid var(--border);
-  background: var(--surface-nav);
+  font-size: var(--text-small);
+  color: var(--showcase-secondary);
 }
 
-.footer-inner {
-  width: min(100%, calc(var(--max) + 2 * var(--gutter)));
-  margin: 0 auto;
-  padding: 28px var(--gutter);
+.site-footer__grid {
   display: grid;
-  grid-template-columns: minmax(0, 1.4fr) minmax(280px, 1fr);
-  gap: 28px;
+  grid-template-columns: minmax(0, 1.1fr) minmax(0, 0.8fr) minmax(0, 1.3fr);
+  gap: var(--space-8);
+}
+
+.site-footer__brand {
+  display: grid;
+  align-content: start;
+  gap: var(--space-2);
+  max-width: 36ch;
+}
+
+.site-footer__brand strong {
+  color: var(--txt);
+  font-size: var(--text-body);
+}
+
+.site-footer__title {
+  margin-bottom: var(--space-2);
+  font-size: var(--text-caption);
+  font-weight: var(--weight-semibold);
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
+}
+
+.site-footer__links {
+  display: grid;
+  gap: 0;
+  padding: 0;
+  margin: 0;
+  list-style: none;
+}
+
+.site-footer a:where(:not(.payment-icon-link)) {
+  display: inline-flex;
+  align-items: center;
+  min-height: 32px;
+  color: var(--showcase-secondary);
+}
+.site-footer a:hover { color: var(--txt); }
+
+.site-footer__seller {
+  display: grid;
+  gap: 2px;
+  margin-top: var(--space-6);
+  padding-top: var(--space-5);
+  border-top: 1px solid var(--border);
+  font-size: var(--text-caption);
+}
+
+.site-footer__seller strong {
+  color: var(--txt);
+  font-weight: var(--weight-semibold);
+}
+
+.site-footer__seller a {
+  min-height: 0;
+  text-decoration: underline;
+}
+@media (max-width: 760px) {
+  .site-footer__grid {
+    grid-template-columns: 1fr;
+    gap: var(--space-6);
+  }
+}
+
+.site-footer__links a:focus-visible { outline-offset: 2px; }
+
+.site-footer__seller a {
+  overflow-wrap: anywhere;
+  max-width: 100%;
 }
 
 .footer-payments {
@@ -90,38 +158,14 @@
   text-align: right;
 }
 
-.footer-links,
 .payment-list {
   display: grid;
   gap: 8px;
 }
 
-.footer-links {
-  grid-template-columns: repeat(2, minmax(0, 1fr));
-}
-
 .payment-list {
   grid-template-columns: repeat(4, 56px);
   justify-content: end;
-}
-
-.footer-links a {
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  min-height: 36px;
-  padding: 8px 12px;
-  color: var(--txt2);
-  background: var(--surf1);
-  border: 1px solid var(--border);
-  border-radius: var(--radius-button);
-  font-size: 12px;
-  text-align: center;
-  text-decoration: none;
-}
-
-.footer-links a:hover {
-  color: var(--txt);
 }
 
 .payment-icon-link {
@@ -233,4 +277,37 @@
 
 .mobile-only-break {
   display: none;
+}
+
+/* In discovery flows the notice must never cover search, filters or a tool. */
+.cookie-banner:has(+ main :is(.discovery-page, .welcome, .known-tool)) {
+  position: static;
+  width: min(var(--max), calc(100% - 2 * var(--gutter)));
+  margin: var(--space-3) auto 0;
+  padding: var(--space-3) var(--space-4);
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: var(--space-3);
+  font-size: var(--text-small);
+
+  @media (max-width: 520px) {
+    & .badge {
+      display: none;
+    }
+  }
+
+  & p {
+    margin: 0;
+    flex: 1 1 300px;
+  }
+
+  & .cookie-actions {
+    margin: 0;
+    flex-direction: row;
+  }
+
+  & .cookie-actions > * {
+    width: auto;
+  }
 }

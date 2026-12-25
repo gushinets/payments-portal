@@ -1,4 +1,4 @@
-import { expect, test } from "./portal-test";
+import { expect, openHeader, test } from "./portal-test";
 
 
 test("password reset request submits email and shows generic success", async ({ page }) => {
@@ -153,7 +153,7 @@ test("password reset confirmation relies on backend new-password policy", async 
 
 test("header forgot-password link closes the login dialog", async ({ page }) => {
   await page.goto("/ru");
-  await page.getByRole("button", { name: /Войти/ }).click();
+  await (await openHeader(page)).getByRole("button", { name: /Войти/ }).click();
 
   const dialog = page.getByRole("dialog", { name: "Вход в аккаунт" });
   await expect(dialog).toBeVisible();

@@ -1,11 +1,10 @@
 import { Suspense } from "react";
 import { NextIntlClientProvider } from "next-intl";
-import { getMessages, getTranslations } from "next-intl/server";
+import { getMessages } from "next-intl/server";
 import {
   LANGUAGE_TAG_BY_ROUTE_LOCALE,
   type RouteLocale
 } from "@/generated/locales";
-import { Link } from "@/i18n/navigation";
 import { CookieBanner } from "./CookieBanner";
 import { Footer, FooterContent } from "./Footer";
 import { HeaderAccount } from "./HeaderAccount";
@@ -21,13 +20,11 @@ export async function SiteShell({
   footer: FooterContent;
   locale: RouteLocale;
 }) {
-  const [messages, t] = await Promise.all([
-    getMessages(),
-    getTranslations("Navigation")
-  ]);
+  const messages = await getMessages();
 
   return (
     <div className="site-shell">
+      <a className="skip-link" href="#main">{messages.Navigation.skip}</a>
       <NextIntlClientProvider
         messages={{
           Navigation: messages.Navigation,
@@ -35,30 +32,22 @@ export async function SiteShell({
           EmailVerification: messages.EmailVerification
         }}
       >
-        <header className="top-nav">
-          <nav className="nav-inner" aria-label={t("mainAriaLabel")}>
-            <Link className="logo" href="/" aria-label="AnyToolAI">
-              AnyTool<span>AI</span>
-            </Link>
-            <HeaderNavigation />
-            <div className="nav-actions">
-              <Suspense fallback={null}>
-                <LocaleSwitcher locale={locale} />
-              </Suspense>
-              <HeaderAccount
-                languageTag={LANGUAGE_TAG_BY_ROUTE_LOCALE[locale]}
-              />
-            </div>
-          </nav>
+        <header className="top-nav site-header">
+          <HeaderNavigation logo={messages.Footer.brand}>
+            <Suspense fallback={null}>
+              <LocaleSwitcher locale={locale} />
+            </Suspense>
+            <HeaderAccount languageTag={LANGUAGE_TAG_BY_ROUTE_LOCALE[locale]} />
+          </HeaderNavigation>
         </header>
       </NextIntlClientProvider>
-      <main className="site-main">{children}</main>
-      <Footer {...footer} />
       <NextIntlClientProvider
         messages={{ CookieBanner: messages.CookieBanner }}
       >
         <CookieBanner />
       </NextIntlClientProvider>
+      <main id="main" tabIndex={-1} className="site-main">{children}</main>
+      <Footer {...footer} />
     </div>
   );
 }

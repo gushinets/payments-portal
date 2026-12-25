@@ -20,6 +20,24 @@
   scroll-margin-top: 96px;
 }
 
+.auth-header-modal {
+  position: fixed;
+  inset: 0;
+  margin: 0;
+  padding: 0;
+  width: 100%;
+  height: 100%;
+  max-width: none;
+  max-height: none;
+  border: 0;
+  background: transparent;
+  color: inherit;
+}
+
+.auth-header-modal::backdrop {
+  background: transparent;
+}
+
 .auth-modal-panel {
   position: fixed;
   top: 78px;

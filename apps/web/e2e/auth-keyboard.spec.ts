@@ -1,4 +1,4 @@
-import { expect, test } from "./portal-test";
+import { expect, openHeader, test } from "./portal-test";
 
 import ruMessages from "../src/messages/ru.json";
 
@@ -10,6 +10,52 @@ const sessionUser = {
   email: "keyboard@example.com",
   email_verified: true
 };
+
+test("header dialog keeps keyboard navigation away from the page", async ({ page }) => {
+  await page.goto("/ru/pricing");
+  const login = (await openHeader(page)).getByRole("button", { name: ruMessages.Auth.header.signIn });
+  await login.click();
+  const dialog = page.getByRole("dialog");
+  await expect(dialog).toBeFocused();
+  for (const key of ["Shift+Tab", "Shift+Tab", "Shift+Tab", "Tab", "Tab", "Tab"]) {
+    await page.keyboard.press(key);
+    expect(await dialog.evaluate((element) => element.contains(document.activeElement))).toBe(true);
+  }
+  await page.keyboard.press("Escape");
+  await expect(login).toBeFocused();
+});
+
+test("Escape cancels pending header login even when submit loses focus", async ({ page }) => {
+  const pending = Promise.withResolvers<void>();
+  await page.route("**/api/auth/login", async (route) => {
+    await pending.promise;
+    await route.fulfill({ json: { status: "authenticated", token: "late-session", user: sessionUser } });
+  });
+  try {
+    await page.goto("/ru/pricing");
+    const login = (await openHeader(page)).getByRole("button", { name: ruMessages.Auth.header.signIn });
+    await login.click();
+    const dialog = page.getByRole("dialog");
+    await dialog.getByLabel("Email").fill(sessionUser.email);
+    await dialog.getByLabel("Пароль", { exact: true }).fill("Synthetic-password-123!");
+    const submit = dialog.locator('button[type="submit"]');
+    const request = page.waitForRequest("**/api/auth/login");
+    await submit.press("Enter");
+    await request;
+    await expect(submit).toBeDisabled();
+    await page.keyboard.press("Escape");
+    await expect(dialog).toHaveCount(0);
+    await expect(login).toBeFocused();
+    const response = page.waitForResponse("**/api/auth/login");
+    pending.resolve();
+    await (await response).finished();
+    await page.evaluate(() => new Promise<void>((resolve) => requestAnimationFrame(() => resolve())));
+    expect(await page.evaluate((key) => localStorage.getItem(key), sessionStorageKey)).toBeNull();
+    await expect(login).toBeFocused();
+  } finally {
+    pending.resolve();
+  }
+});
 
 for (const entry of ["account", "header"] as const) {
   test(`${entry} login submits once with Enter and ignores repeated input while pending`, async ({ page }, testInfo) => {
@@ -36,7 +82,7 @@ for (const entry of ["account", "header"] as const) {
       await page.goto(entry === "account" ? "/ru/account" : "/ru");
       await page.getByRole("button", { name: ruMessages.CookieBanner.acceptAction, exact: true }).click();
       if (entry === "header") {
-        await page.getByRole("banner").getByRole("button", { name: "Войти", exact: true }).click();
+        await (await openHeader(page)).getByRole("button", { name: "Войти", exact: true }).click();
       }
       const scope = entry === "account"
         ? page.getByRole("main")
@@ -69,7 +115,9 @@ for (const entry of ["account", "header"] as const) {
         await expect(page.getByRole("main").getByText(sessionUser.email, { exact: true })).toBeVisible();
       } else {
         await expect(page.getByRole("dialog")).toHaveCount(0);
-        await expect(page.getByRole("banner").getByText(sessionUser.email, { exact: true })).toBeVisible();
+        const account = page.getByRole("banner").getByRole("link").filter({ hasText: sessionUser.email });
+        await expect(account.getByText(sessionUser.email, { exact: true })).toBeVisible();
+        await expect(account).toBeFocused();
       }
       await expect.poll(() => page.evaluate((key) => localStorage.getItem(key), sessionStorageKey)).toBe("keyboard-session");
       expect(loginRequests).toBe(1);

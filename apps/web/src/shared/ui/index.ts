@@ -1,7 +1,8 @@
+export { DiscoveryIcon } from "./DiscoveryIcon";
 export { AuthForm } from "./AuthForm";
 export type { AuthFormSubmitValues, AuthMode } from "./AuthForm";
 export { Button, ButtonVariant } from "./Button";
-export { ProductCard, ProductGrid } from "./ProductCard";
+export { accentStyle, ProductCard, ProductGrid } from "./ProductCard";
 export { CategoryFilter, SearchField, TaskNavigation } from "./DiscoveryControls";
 export { PasswordField, TextField } from "./TextField";
 export { SegmentedTabs } from "./SegmentedTabs";

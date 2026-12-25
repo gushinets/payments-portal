@@ -1,5 +1,5 @@
 import AxeBuilder from "@axe-core/playwright";
-import { expect, test } from "./portal-test";
+import { expect, openHeader, test } from "./portal-test";
 import { capturePortalScreenshot } from "./visual-review";
 
 import ruMessages from "../src/messages/ru.json";
@@ -17,6 +17,7 @@ const routes = [
   "/ru",
   "/ru/products",
   "/ru/pricing",
+  "/ru/welcome",
   "/ru/products/proposal_ai",
   "/ru/account",
   "/ru/forgot-password",
@@ -73,31 +74,22 @@ for (const route of routes) {
       const catalog = await catalogResponse;
       expect(catalog.ok()).toBeTruthy();
       expect(await catalog.finished()).toBeNull();
-      await expect(page.getByRole("main").getByText(
-        ruMessages.CatalogPreview.previewNote, { exact: true }
-      )).toBeVisible();
+      if (catalogPath === "/api/catalog/products") {
+        await expect(page.getByRole("main").getByRole("article")).toHaveCount(6);
+      } else {
+        await expect(page.getByRole("main").getByText(ruMessages.CatalogPreview.previewNote)).toBeVisible();
+      }
     }
     // The effect-driven banner proves hydration and remains inside the axe scan.
     await expect(page.getByRole("button", {
       name: ruMessages.CookieBanner.acceptAction, exact: true
     })).toBeVisible();
     const navigation = page.getByRole("navigation", { name: ruMessages.Navigation.mainAriaLabel });
-    const productsLink = navigation.getByRole("link", { name: ruMessages.Navigation.products, exact: true });
-    const pricingLink = navigation.getByRole("link", { name: ruMessages.Navigation.pricing, exact: true });
-    await expect(productsLink).toHaveAttribute("href", "/ru/products");
-    await expect(pricingLink).toHaveAttribute("href", "/ru/pricing");
-    if (route === "/ru/products") {
-      await expect(productsLink).toHaveAttribute("aria-current", "page");
-    } else if (route.startsWith("/ru/products/")) {
-      await expect(productsLink).toHaveAttribute("aria-current", "location");
-    } else {
-      await expect(productsLink).not.toHaveAttribute("aria-current");
-    }
-    if (route === "/ru/pricing") {
-      await expect(pricingLink).toHaveAttribute("aria-current", "page");
-    } else {
-      await expect(pricingLink).not.toHaveAttribute("aria-current");
-    }
+    const header = await openHeader(page);
+    await expect(navigation.getByRole("link", { name: ruMessages.Navigation.blog })).toHaveAttribute("href", "https://anytoolai.ru/ru/blog");
+    await expect(navigation.locator('a:not([hreflang]):is([href="/ru/products"], [href="/ru/pricing"])')).toHaveCount(0);
+    const toggle = header.locator(".menu-toggle");
+    if (await toggle.isVisible()) await toggle.click();
     if (route === "/ru/account") {
       await expect(
         page.getByRole("main").getByRole("heading", { name: "Вход или регистрация" })
@@ -140,8 +132,9 @@ for (const route of routes) {
     }
 
     const heading = page.getByRole("main").getByRole("heading", { level: 1 });
-    if (testInfo.project.use.isMobile && route !== "/ru") {
-      await expect(heading).toHaveCSS("font-size", "30px");
+    if (testInfo.project.use.isMobile) {
+      const display = route === "/ru" || route === "/ru/welcome" || route === "/ru/products";
+      await expect(heading).toHaveCSS("font-size", display ? "32px" : "30px");
     } else if (route === "/ru/verify-email") {
       await expect(heading).toHaveCSS("font-size", "40px");
     }

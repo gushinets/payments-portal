@@ -3,28 +3,22 @@
 import { useEffect, useState, type ReactNode } from "react";
 import { useTranslations } from "next-intl";
 
-import type { CatalogProductResponse, SessionUserResponse } from "@/generated/api-contracts/types.gen";
-import { ProductBilling } from "@/features/billing";
-import { Link } from "@/i18n/navigation";
+import type { CatalogProductResponse } from "@/generated/api-contracts/types.gen";
 import { useIntlLocale } from "@/i18n/use-formatting-locale";
-import { getCatalogProduct, getCatalogProducts, type CatalogList } from "@/shared/api/catalog";
+import { getCatalogProduct } from "@/shared/api/catalog";
 import { ApiError, apiErrorCode } from "@/shared/api/transport";
+import { findTool } from "./presentation";
 import { formatCatalogMoney } from "./format-money";
 
 const PreviewKind = {
   Loading: "loading",
-  List: "list",
   Detail: "detail",
   NotFound: "notFound",
   Failed: "failed"
 } as const;
 
-type ReadyPreview =
-  | { kind: typeof PreviewKind.List; catalog: CatalogList }
-  | { kind: typeof PreviewKind.Detail; product: CatalogProductResponse };
-
 type PreviewState =
-  | ReadyPreview
+  | { kind: typeof PreviewKind.Detail; product: CatalogProductResponse }
   | { kind: typeof PreviewKind.Loading | typeof PreviewKind.NotFound | typeof PreviewKind.Failed };
 
 function OfferPreview({ product }: { product: CatalogProductResponse }) {
@@ -97,20 +91,12 @@ function OfferPreview({ product }: { product: CatalogProductResponse }) {
 
 export function CatalogPreviewClient({
   productId,
-  headingLevel = 2,
-  accountStatuses,
-  billingUser,
   onOfferAvailability,
   notFoundFallback
 }: {
-  productId?: string;
-  headingLevel?: 2 | 3;
-  billingUser?: SessionUserResponse;
+  productId: string;
   onOfferAvailability?: (available: boolean) => void;
   notFoundFallback?: ReactNode;
-  accountStatuses?: {
-    [slot in "access" | "usage"]: { label: string; description: string };
-  };
 }) {
   const t = useTranslations("CatalogPreview");
   const [state, setState] = useState<PreviewState>({ kind: PreviewKind.Loading });
@@ -121,23 +107,20 @@ export function CatalogPreviewClient({
   useEffect(() => {
     let current = true;
     onOfferAvailability?.(false);
-    const request = productId === undefined
-      ? getCatalogProducts().then<ReadyPreview>((catalog) => ({ kind: PreviewKind.List, catalog }))
-      : getCatalogProduct(productId).then<ReadyPreview>((product) => ({ kind: PreviewKind.Detail, product }));
-    request.then(
-      (result) => {
-        if (current) {
-          setLoadedId(productId);
-          setState(result);
-          if (result.kind === PreviewKind.Detail) {
-            onOfferAvailability?.(result.product.availability === "CURRENT_OFFER");
-          }
-        }
+    getCatalogProduct(productId).then(
+      (product) => {
+        if (!current) return;
+        setLoadedId(productId);
+        setState({ kind: PreviewKind.Detail, product });
+        onOfferAvailability?.(
+          product.availability === "CURRENT_OFFER" && product.offer != null &&
+          findTool(productId)?.commercial !== false
+        );
       },
       (error: unknown) => {
         if (current) {
           setLoadedId(productId);
-          setState({ kind: productId !== undefined && error instanceof ApiError &&
+          setState({ kind: error instanceof ApiError &&
             error.status === 404 && apiErrorCode(error) === "catalog_product_not_found"
             ? PreviewKind.NotFound : PreviewKind.Failed });
         }
@@ -146,13 +129,12 @@ export function CatalogPreviewClient({
     return () => { current = false; };
   }, [productId, attempt, onOfferAvailability]);
 
-  const ProductHeading = headingLevel === 2 ? "h2" : "h3";
   const visible: PreviewState = loadedId === productId ? state : { kind: PreviewKind.Loading };
   switch (visible.kind) {
     case PreviewKind.Loading:
       return <p role="status">{t("loading")}</p>;
     case PreviewKind.NotFound:
-      return notFoundFallback ?? <p role="status">{t("notFound")}</p>;
+      return notFoundFallback === undefined ? <p role="status">{t("notFound")}</p> : notFoundFallback;
     case PreviewKind.Failed:
       return (
         <div role="status">
@@ -163,44 +145,21 @@ export function CatalogPreviewClient({
           }}>{t("retry")}</button>
         </div>
       );
-    case PreviewKind.List:
     case PreviewKind.Detail: {
-      const products = visible.kind === PreviewKind.List ? visible.catalog.products : [visible.product];
-      const partial = visible.kind === PreviewKind.List && visible.catalog.completeness === "partial";
-      if (!products.length && !partial) return <p role="status">{t("empty")}</p>;
+      const tool = findTool(productId);
+      if (tool?.commercial === false) return null;
+      const { product } = visible;
+      if (tool && !product.offer) {
+        return <OfferPreview product={product} />;
+      }
       return (
-        <>
-          {partial && <p className="notice" role="status">{t("partial")}</p>}
-          {products.length > 0 && (
-            <div className={visible.kind === PreviewKind.List ? "tools-grid" : "approved-offer-detail"}>
-              {products.map((product) => (
-                <article className="tool-card" key={product.product_id}>
-                  <ProductHeading>{product.offer?.one_time?.product_name ?? t("productTitle")}</ProductHeading>
-                  <p className="catalog-product-id">{product.product_id}</p>
-                  <OfferPreview product={product} />
-                  {accountStatuses && (
-                    <dl className="account-product-statuses">
-                      {(["access", "usage"] as const).map((slot) => (
-                        <div className="account-product-status" key={slot}>
-                          <dt>{accountStatuses[slot].label}</dt>
-                          <dd>{accountStatuses[slot].description}</dd>
-                        </div>
-                      ))}
-                    </dl>
-                  )}
-                  {billingUser && <ProductBilling productId={product.product_id} offerAvailable={product.availability === "CURRENT_OFFER"} user={billingUser} headingLevel={4} />}
-                  {productId === undefined && (
-                    <div className="tool-card-bottom">
-                      <Link className="tool-detail-action" href={`/products/${encodeURIComponent(product.product_id)}`}>
-                        {t("details")}
-                      </Link>
-                    </div>
-                  )}
-                </article>
-              ))}
-            </div>
-          )}
-        </>
+        <div className="approved-offer-detail">
+          <article className="tool-card">
+            <h2>{product.offer?.one_time?.product_name ?? t("productTitle")}</h2>
+            <p className="catalog-product-id">{product.product_id}</p>
+            <OfferPreview product={product} />
+          </article>
+        </div>
       );
     }
   }

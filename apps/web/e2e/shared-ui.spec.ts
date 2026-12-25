@@ -83,8 +83,8 @@ for (const locale of ["ru", "en"] as const) {
     await expect(selected.locator(".product-facts")).toHaveCount(0);
     for (const card of await cards.all()) {
       await expect(card.getByRole("heading")).toHaveCSS("font-size", "18px");
-      await expect(card.locator(".product-card-preview")).toHaveCSS("height", mobile ? "80px" : "84px");
-      const example = card.locator(".product-example");
+      await expect(card.locator(".product-card__preview")).toHaveCSS("height", mobile ? "80px" : "84px");
+      const example = card.locator(".product-card__example");
       await expect(example).toBeVisible();
       const accessibleCard = await card.ariaSnapshot();
       for (const text of await example.locator(":scope > *").allTextContents()) {
