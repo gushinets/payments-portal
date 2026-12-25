@@ -10,6 +10,7 @@ import { Footer, FooterContent } from "./Footer";
 import { HeaderAccount } from "./HeaderAccount";
 import { HeaderNavigation } from "./HeaderNavigation";
 import { LocaleSwitcher } from "./LocaleSwitcher";
+import { WorkshopEntryScroll } from "./WorkshopLink";
 
 export async function SiteShell({
   children,
@@ -47,6 +48,7 @@ export async function SiteShell({
         <CookieBanner />
       </NextIntlClientProvider>
       <main id="main" tabIndex={-1} className="site-main">{children}</main>
+      <WorkshopEntryScroll />
       <Footer {...footer} />
     </div>
   );
