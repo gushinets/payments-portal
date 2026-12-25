@@ -168,6 +168,8 @@
   text-decoration: none;
 }
 
+.catalog-item__workshop:hover { color: var(--txt); }
+
 .catalog-item__workshop .icon {
   width: 14px;
   height: 14px;

@@ -1,12 +1,17 @@
 "use client";
 
 import { DiscoveryIcon } from "./DiscoveryIcon";
-import { blogUrl } from "./navigation-links";
+import { blogUrl, type workshopPaths } from "./navigation-links";
+import { WorkshopLink } from "./WorkshopLink";
 import { useTranslations } from "next-intl";
 import { useEffect, useId, useRef, useState, type ReactNode } from "react";
 import { Link, usePathname } from "@/i18n/navigation";
 
-export function HeaderNavigation({ logo, children }: { logo: string; children: ReactNode }) {
+export function HeaderNavigation({ logo, workshops, children }: {
+  logo: string;
+  workshops: Record<keyof typeof workshopPaths, string>;
+  children: ReactNode;
+}) {
   const t = useTranslations("Navigation");
   const pathname = usePathname();
   const [openPath, setOpenPath] = useState<string | null>(null);
@@ -24,7 +29,8 @@ export function HeaderNavigation({ logo, children }: { logo: string; children: R
       const target = event.target;
       // The account dialog is portalled outside the nav and restores focus here.
       if (!(target instanceof Element) || navigation.current?.contains(target) || target.closest("dialog")) return;
-      if (!target.matches(":focus-visible")) return;
+      // A task moves focus to its card even when activated by touch.
+      if (!target.matches(":focus-visible, .product-card")) return;
       close();
     }
     document.addEventListener("focusin", closeOnFocusExit);
@@ -72,6 +78,8 @@ export function HeaderNavigation({ logo, children }: { logo: string; children: R
       </button>
       <div id={id} ref={menu} className="mobile-menu" data-open={open}>
         <div className="site-nav">
+          <WorkshopLink className="site-nav__link" workshop="freelancer">{workshops.freelancer}</WorkshopLink>
+          <WorkshopLink className="site-nav__link" workshop="ai">{workshops.ai}</WorkshopLink>
           <a className="site-nav__link" href={blogUrl}>{t("blog")}</a>
         </div>
         <div className="site-header__actions" onBlur={({ target, relatedTarget }) => {

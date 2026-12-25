@@ -75,10 +75,14 @@ test("footer and About actions preserve all seven route locales", async ({ page 
   for (const [locale, languageTag] of localeLanguages) {
     await page.goto(`/${locale}`);
     const footer = page.getByRole("contentinfo");
-    for (const path of ["", "/products", "/account"]) {
-      await expect(footer.locator(`a[href="/${locale}${path}"]`)).toBeVisible();
+    const sections = footer.getByRole("navigation").first().getByRole("link");
+    const expected = [`/${locale}`, `/${locale}/products`, `/${locale}/workshops/freelancer`,
+      `/${locale}/workshops/ai`, "https://anytoolai.ru/ru/blog", `/${locale}/account`, `/${locale}/welcome`];
+    await expect(sections).toHaveCount(expected.length);
+    for (const [index, href] of expected.entries()) {
+      await expect(sections.nth(index)).toBeVisible();
+      await expect(sections.nth(index)).toHaveAttribute("href", href);
     }
-    await expect(footer.locator('a[href="https://anytoolai.ru/ru/blog"]')).toBeVisible();
     await footer.locator(`a[href="/${locale}/welcome"]`).click();
     await expect(page).toHaveURL(publicUrl(`/${locale}/welcome`));
     await expect(page.locator("html")).toHaveAttribute("lang", languageTag);
@@ -359,7 +363,11 @@ test("all seven locales render representative shell and catalog content", async 
     expect(response?.status()).toBe(200);
     const banner = await openHeader(page);
     await expect(banner.getByRole("link", { name: "AnytoolAI" })).toHaveAttribute("href", `/${locale}`);
-    await expect(banner.locator(".site-nav a")).toHaveAttribute("href", "https://anytoolai.ru/ru/blog");
+    const links = banner.locator(".site-nav a");
+    await expect(links).toHaveCount(3);
+    await expect(links.nth(0)).toHaveAttribute("href", `/${locale}/workshops/freelancer`);
+    await expect(links.nth(1)).toHaveAttribute("href", `/${locale}/workshops/ai`);
+    await expect(links.nth(2)).toHaveAttribute("href", "https://anytoolai.ru/ru/blog");
     await expect(
       page.getByRole("heading", { name: productsLabel, exact: true })
     ).toBeVisible();

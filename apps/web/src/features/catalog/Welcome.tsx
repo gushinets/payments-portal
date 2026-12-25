@@ -1,10 +1,11 @@
 import { getTranslations } from "next-intl/server";
 import { Link } from "@/i18n/navigation";
 import { accentStyle, DiscoveryIcon } from "@/shared/ui";
-import { briefDecoder, tools } from "./presentation";
+import { ToolCollection } from "./ToolCollection";
+import { briefDecoder, workshopTools } from "./presentation";
 import { ToolExample } from "./ToolExample";
 
-const projectTools = tools.filter((tool) => tool.workshop === "freelancer");
+const projectTools = workshopTools("freelancer");
 
 export async function Welcome() {
   const [t, catalog] = await Promise.all([getTranslations("Welcome"), getTranslations("Catalog")]);
@@ -68,26 +69,7 @@ export async function Welcome() {
         </div>
         <div className="landing-hero__cta">{action}</div>
       </section>
-      <div className="container section">
-        <section className="collection" aria-labelledby="collection-heading">
-          <div className="collection__head">
-            <h2 id="collection-heading">{t("collection")}</h2>
-            <p>{t("collectionLead")}</p>
-          </div>
-          <ol className="collection__steps">
-            {projectTools.map(({ key, accent, id, Icon }, index) => (
-              <li key={id} className="collection__step" style={accentStyle(accent)}>
-                <span className="collection__step-num">{t("step", { n: index + 1 })}</span>
-                <span className="collection__step-title">
-                  <span className="product-icon product-icon--sm"><Icon /></span>
-                  <Link href={`/products/${id}`}>{catalog(`products.${key}.name`)}</Link>
-                </span>
-                <p>{t(`${key}.step`)}</p>
-              </li>
-            ))}
-          </ol>
-        </section>
-      </div>
+      <ToolCollection workshop="freelancer" />
     </div>
   );
 }

@@ -4,11 +4,11 @@ import { useSearchParams } from "next/navigation";
 import { useTranslations } from "next-intl";
 import { useEffect, useLayoutEffect, useRef, useState } from "react";
 
-import { Link } from "@/i18n/navigation";
 import { useIntlLocale } from "@/i18n/use-formatting-locale";
 import { getCatalogProducts, type CatalogList } from "@/shared/api/catalog";
-import { DiscoveryIcon, CategoryFilter, ProductCard, ProductGrid, SearchField } from "@/shared/ui";
-import { ToolExample } from "./ToolExample";
+import { DiscoveryIcon, CategoryFilter, ProductGrid, SearchField } from "@/shared/ui";
+import { WorkshopLink } from "@/shared/ui/WorkshopLink";
+import { ToolCard, useLocalizedTools } from "./ToolCard";
 import { BriefcaseIcon } from "./ToolIcons";
 import { categories, tools } from "./presentation";
 
@@ -80,12 +80,7 @@ export function ToolCatalog() {
     id, label: t(`categories.${id}`),
     count: tools.filter((tool) => id === "all" || tool.category === id).length
   }));
-  const results = tools.map((tool) => ({
-    ...tool,
-    title: catalog(`products.${tool.key}.name`),
-    subtitle: catalog(`products.${tool.key}.tagline`),
-    description: catalog(`products.${tool.key}.description`)
-  })).filter((tool) =>
+  const results = useLocalizedTools(tools).filter((tool) =>
     (category === "all" || tool.category === category) &&
     [tool.title, tool.subtitle, tool.description].join(" ").toLocaleLowerCase(locale).includes(search)
   );
@@ -102,17 +97,13 @@ export function ToolCatalog() {
       </div>
       <p role="status" className="visually-hidden">{t("count", { count: results.length })}</p>
       <ProductGrid>
-        {results.map(({ id, key, workshop, Icon, title, subtitle, description, accent }) => (
-          <ProductCard key={id} id={id} title={title} subtitle={subtitle} description={description}
-            workshop={<>
-              {workshop === "freelancer" ? <BriefcaseIcon /> : <DiscoveryIcon name="spark" />}
-              {catalog(`workshops.${workshop}`)}
-            </>}
-            accent={accent} icon={<Icon />} previewLabel={catalog("example")}
-            accessiblePreview
-            preview={<ToolExample tool={key} />}
-            action={<Link href={`/products/${id}`} aria-label={t("openTool", { title })}>{t("open")}</Link>}
-          />
+        {results.map((tool) => (
+          <ToolCard key={tool.id} tool={tool} workshop={
+            <WorkshopLink className="catalog-item__workshop" workshop={tool.workshop}>
+              {tool.workshop === "freelancer" ? <BriefcaseIcon /> : <DiscoveryIcon name="spark" />}
+              {catalog(`workshops.${tool.workshop}`)}
+            </WorkshopLink>
+          } />
         ))}
       </ProductGrid>
       {!results.length && (
