@@ -332,6 +332,16 @@ for (const workshop of ["freelancer", "ai"] as const) {
       await expect(page.getByRole("heading", { level: 1 })).toBeFocused();
       await expectWorkshopStart(page, path);
     }
+    if (mobile) {
+      await page.locator(".task-button").last().tap();
+      await expect(page.locator("article[data-highlighted]")).toBeFocused();
+      await footer.evaluate((link) => link.scrollIntoView({ block: "center", behavior: "instant" }));
+      await openHeader(page);
+      await footer.tap();
+      await expect(page.getByRole("heading", { level: 1 })).toBeFocused();
+      await expectWorkshopStart(page, path);
+    }
+
     await page.goto("/ru/welcome");
     await footer.click();
     await expectWorkshopStart(page, path);
