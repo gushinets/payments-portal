@@ -1,7 +1,7 @@
 "use client";
 
 import { DiscoveryIcon } from "./DiscoveryIcon";
-import { blogUrl, type workshopPaths } from "./navigation-links";
+import { blogUrl, workshopHeadingId, type workshopPaths } from "./navigation-links";
 import { WorkshopLink } from "./WorkshopLink";
 import { useTranslations } from "next-intl";
 import { useEffect, useId, useRef, useState, type ReactNode } from "react";
@@ -29,8 +29,8 @@ export function HeaderNavigation({ logo, workshops, children }: {
       const target = event.target;
       // The account dialog is portalled outside the nav and restores focus here.
       if (!(target instanceof Element) || navigation.current?.contains(target) || target.closest("dialog")) return;
-      // A task moves focus to its card even when activated by touch.
-      if (!target.matches(":focus-visible, .product-card")) return;
+      // Task selection and workshop re-entry move focus even on touch devices.
+      if (target.id !== workshopHeadingId && !target.matches(":focus-visible, .product-card")) return;
       close();
     }
     document.addEventListener("focusin", closeOnFocusExit);
