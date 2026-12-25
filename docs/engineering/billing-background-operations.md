@@ -422,23 +422,24 @@ priority. The same transaction advances the queue's next attempt time if it
 falls after the saved regular due time. A matching live inventory can record
 its wait before the first pickup. The wakeup becomes eligible after all
 recorded owners finish, expire or are superseded. An independent reconciliation
-hint or a due ordinary check can run on its own. When local contention prevents
-a Widget-only attempt from acquiring the subscription source lease, its retry
-is due no later than the saved regular check if the attempt started before
-that check was due. This also applies when the lock wait crosses the saved due
-time. A current grant for the selected subscription satisfies the wakeup even
-if it commits before the first pickup. The worker restores the ordinary
+hint or a due ordinary check can run on its own. When a source lease or local
+contention blocks an early reconciliation attempt before the source claim, the
+retry for either wakeup format keeps the earlier saved regular due time for the
+same generation. This also applies when the lock wait crosses that due time.
+A current grant for the selected subscription satisfies the Widget-only wakeup
+even if it commits before the first pickup. The worker restores the ordinary
 schedule in that case and uses the ordinary proof path when more evidence is
 needed.
 
 The reconciliation row records wakeup coverage independently of the cabinet's
 inventory link, without locking the Widget row. After a positive signal, the
 cabinet tracks a reconciliation and its first-primary inventory through the
-matching Widget wakeup. The first claim for that wakeup can keep `checking`
-after the preceding ordinary claim expires. Reclaiming the Widget's own
-expired attempt leaves `unconfirmed`. The cabinet treats a claim taken at or
-after the saved ordinary due time as ordinary. The worker clears that wakeup
-when acquiring the source lease if the ordinary check is due by then. Ordinary
+matching Widget window, including when it is recorded in `activation_wakeup`.
+The first claim for a Widget-only wakeup can keep `checking` after the preceding
+ordinary claim expires. Reclaiming the Widget's own expired attempt leaves
+`unconfirmed`. The cabinet treats a claim taken at or after the saved ordinary
+due time as ordinary. The worker clears a Widget-only wakeup when acquiring
+the source lease if the ordinary check is due by then. Ordinary
 reconciliation and the primary selection it queues leave the cabinet at
 `unconfirmed` after the window.
 Paid access and purchased allowances are written by standard reconciliation and
@@ -571,11 +572,7 @@ concurrent changes require a fresh attempt.
 
 ## Polling-only operation
 
-This MVP build has no webhook receiver. `POST /api/billing/lbx/webhook` is
-unavailable/404, has no handler, and cannot enqueue work or mutate billing facts.
-There is no receiver enablement or authentication configuration in Settings,
-env examples, Compose or harness propagation. An old deployment variable cannot
-activate an endpoint in this build. Do not configure an LBX delivery URL for it.
+`POST /api/billing/lbx/webhook` returns 404 by default.
 
 Keep `BILLING_WORKER_ENABLED=true` with the configured contour-local LBX
 connection. Durable enrollment/repair, source reads, uncertain-create recovery,
@@ -587,13 +584,100 @@ Incomplete/conflicting customer inventory has urgent priority and a due time
 within five minutes. A clean pass returns to normal priority/six-hour inventory
 only when no newer generation is pending.
 
-The `external_billing_webhook_deliveries` table and its existing schema are
-retained as history. This build neither receives new rows nor processes or
-marks retained inbox rows. Historical pending/processed/ignored values remain
-unchanged by polling. Do not drop/truncate history or manually clear it as a
-worker recovery action. Source reconciliation and paid-access authority remain
-independent of receipt state. Any future receiver requires a separate scoped
-implementation and real provider authentication/delivery evidence.
+## LBX first-activation webhook
+
+Enable only for the approved isolated Step 4 verification or after its
+sign-off and separate operator approval. Set `LBX_WEBHOOK_ENABLED=true` and
+provide a dedicated `LBX_WEBHOOK_SECRET` via the deployment secret mechanism.
+Configure the account's `create_subscription` rule to deliver over HTTPS with
+the same opaque token. The Step 2 evidence established the `api_key` query
+transport and numeric agreement/subscription pair. Keep query strings out of
+proxy, application, tracing, error reporting and QA capture.
+
+For a valid `create_subscription` event, HTTP `204` follows the commit of the
+receipt and queue decision or recognition of an exact repeat of a committed
+receipt. An ineligible pair commits an ignored receipt. Other well-formed
+event types return `204` without a receipt or queue work. The receiver uses
+`Cache-Control: no-store` and an empty `204` body. For refusals, `detail.code`
+is `webhook_unavailable` (`404`), `webhook_authentication_failed` (`401`),
+`webhook_event_invalid` (`400`), `webhook_event_too_large` (`413`) or
+`webhook_temporarily_unavailable` (`503`).
+
+If a transport error or a `5xx` response leaves the outcome uncertain, use the
+exact original payload for a controlled retry. Recovery does not depend on
+automatic LBX redelivery. The versioned receipt stores the scoped pair,
+fingerprint, local subscription reference and decision. Historical receipts
+stay inert in the same table.
+
+Correlate the safe `lbx_activation_webhook` log's request, receipt and local
+subscription IDs with the existing subscription reconciliation work key and
+Widget job. The `activation_wakeup` queue metadata records the most recent
+signal time, receipt reference and Widget window when present, plus any saved
+ordinary due time and priority. Worker attempts and authoritative observations
+record the application reads. Keep independent QA observer requests in a
+separate client log.
+
+For an early activation check, `inventory_wait` identifies the live customer
+inventory by key, lease owner and generation. The queue can resume when that
+attempt releases its lease, expires or is superseded, or when ordinary work
+becomes due. If a concurrent read covers the signal after queue pickup but
+before the subscription claim, `covered_through` records which signal it
+satisfied. At pickup or when saving a busy retry, the worker adopts the
+concurrent read's schedule only if it still covers the latest signal, the
+generation matches and the next check is still in the future.
+
+After `subscription_reconciliation_busy`, the worker checks for an uncovered
+`activation_wakeup` of the same generation when saving the retry. It reads
+the subscription lease without taking another lock. A released or expired
+lease leaves the job due immediately. With a live lease, an advanced check
+falls back to lease expiry or the earlier saved ordinary check. A signal
+that joined already-due work has no saved schedule and keeps the normal
+worker retry. An older waiting or incomplete read wakes the pending job
+immediately in either case. A fresh waiting result preserves an earlier
+ordinary check.
+
+For a matching `activation_wakeup`, a full authoritative read that confirms
+eligibility for the first grant replaces both the saved ordinary check and
+any provisional busy retry. The next check follows the existing urgent
+cadence (4–5 minutes from the start of that read, subject to the earlier
+trust boundary). This applies whether the read commits before or after the
+worker saves the retry. For example, if inventory starts 38 seconds after
+confirmation, a superseded check at 39 seconds cannot invalidate that
+inventory attempt.
+
+The covered signal travels with the linked inventory in
+`first_activation_inventory.activation`. It is no longer a pending wakeup.
+When that inventory confirms the subscription again, its read starts a new
+urgent interval even if the previous interval elapsed in the queue. For a
+check already picked up, the worker uses `covered_through` before taking a
+subscription lease or saving a busy retry. This handoff requires matching
+inventory and subscription job generations. An independent enrollment keeps
+its own schedule even when the two due times are identical. Older inventory
+links without the optional signal retain their existing schedule. Paid
+deadlines remain independent. First access still requires the inventory
+decision.
+
+The cabinet uses `followup_due_at` for the pending check after an earlier
+read returned waiting or incomplete evidence. A retry blocked by an HTTP
+subscription read can also show `checking` while that source lease is live,
+within the existing pickup grace. A retry timestamp alone does not extend
+the wait. Neither status grants access.
+
+To roll back webhook delivery, turn off the LBX delivery rule and set
+`LBX_WEBHOOK_ENABLED=false` in the deployment environment. In Compose, recreate
+the API service with the updated environment using the existing project,
+environment file and overlays.
+After the API is ready, verify that `POST /api/billing/lbx/webhook` returns
+HTTP `404` without a credential and revoke the dedicated token. Committed hints
+finish through the ordinary worker in the same application revision. Keep
+polling enabled and retain both receipt formats for diagnosis.
+
+Use the [reviewed-image deployment procedure](../architecture/deployment.md#reviewed-image-installation-any-766-step-17)
+to stop the old API and embedded worker before starting this version on retained
+data. For image rollback, use a matching application and database backup pair.
+An older worker can discard the extended queue payload when reclaiming work.
+First-primary reconciliation can write the extended inventory metadata even
+with webhook ingress disabled.
 
 ## Startup, inspection and shutdown
 

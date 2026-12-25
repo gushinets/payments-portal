@@ -166,6 +166,15 @@ export function useAccountPurchases(enabled: boolean, onSessionRefused: OnBillin
     if (!readFollows(listed.completeRead, status.read)) return { ...status, checking: true };
   }
 
+  function paymentSelectionLost(purchaseId: string, productId: string, openedAt: number): boolean {
+    if (observed.get(purchaseId)?.scope_held === false) return true;
+    const current = findPurchase(purchaseId);
+    if (current && !current.checking && current.state !== "linked") return true;
+    if (listed.completeRead && listed.completeRead.startedAt > openedAt && !current) return true;
+    return listed.entries.some(({ purchase, read }) => read.startedAt > openedAt
+      && purchase.product_id === productId && purchase.purchase_intent_id !== purchaseId);
+  }
+
   function findReleasedPurchase(purchaseId: string): PurchaseSummary | undefined {
     const status = observed.get(purchaseId);
     return status && purchaseReleased(status) ? status : undefined;
@@ -173,5 +182,5 @@ export function useAccountPurchases(enabled: boolean, onSessionRefused: OnBillin
 
   const refresh = () => fetchPage(undefined, true);
   const retry = () => { if (state.status === "error") fetchPage(state.after, state.refresh); };
-  return { items, cursor, observeAccess, refresh, retry, status: state.status, requestId: state.status === "error" ? state.requestId : "", load, applyStatus, findPurchase, findReleasedPurchase };
+  return { items, cursor, observeAccess, refresh, retry, status: state.status, requestId: state.status === "error" ? state.requestId : "", load, applyStatus, findPurchase, findReleasedPurchase, paymentSelectionLost };
 }

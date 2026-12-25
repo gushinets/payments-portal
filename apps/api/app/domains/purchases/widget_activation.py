@@ -51,19 +51,8 @@ def awaiting_first_activation(
     *,
     existing_window: bool = False,
 ) -> bool:
-    if subscription.commercial_access_status != Commercial.ELIGIBLE:
-        return False
-    if subscription.lifecycle_status == Lifecycle.INACTIVE:
-        expected_reason = SubscriptionLifecycleReason.WAITING
-    elif existing_window and subscription.lifecycle_status == Lifecycle.ACTIVE:
-        if subscription.financial_access_status == Financial.BLOCKED:
-            expected_reason = SubscriptionLifecycleReason.FINANCIAL_BLOCK
-        elif subscription.financial_access_status == Financial.ALLOWED:
-            # Regular reconciliation can verify activation before inventory selects the first primary.
-            expected_reason = SubscriptionLifecycleReason.ACTIVE
-        else:
-            return False
-    else:
+    expected_reason = first_activation_reason(subscription, existing_window=existing_window)
+    if expected_reason is None:
         return False
     observation = (
         db.get(BillingStateObservation, subscription.latest_observation_id)
@@ -84,6 +73,24 @@ def awaiting_first_activation(
         and scope.primary_subscription_id is None
         and not queries.has_primary_selection(db, subscription.subscription_id)
     )
+
+
+def first_activation_reason(
+    subscription: ExternalSubscription,
+    *,
+    existing_window: bool = False,
+) -> SubscriptionLifecycleReason | None:
+    if subscription.commercial_access_status != Commercial.ELIGIBLE:
+        return None
+    if subscription.lifecycle_status == Lifecycle.INACTIVE:
+        return SubscriptionLifecycleReason.WAITING
+    if existing_window and subscription.lifecycle_status == Lifecycle.ACTIVE:
+        if subscription.financial_access_status == Financial.BLOCKED:
+            return SubscriptionLifecycleReason.FINANCIAL_BLOCK
+        if subscription.financial_access_status == Financial.ALLOWED:
+            # Regular reconciliation can verify activation before inventory selects the first primary.
+            return SubscriptionLifecycleReason.ACTIVE
+    return None
 
 
 def enqueue_widget_activation(

@@ -105,11 +105,11 @@ For a [funded one-time purchase](docs/engineering/billing-background-operations.
 the `one_time_purchase` worker can create the subscription on the purchase's
 dedicated agreement and assign its one-time service. Each send requires its
 own claim. An uncertain send is recovered by reading the original objects.
-Cross-product adoption remains prohibited. The ANY-715 MVP
-rebuild is polling-only: `/api/billing/lbx/webhook` has no route or enablement
-configuration. Existing inbox tables/history remain, but this build neither
-receives nor processes receipts. Shared scoped inventory uses permanent
-bindings and claimed reconciliation; operator exits reuse that same inventory.
+Cross-product adoption remains prohibited. Polling remains
+the default. The opt-in LBX `create_subscription` receiver commits a redacted
+receipt and queues an exact first-activation hint in one transaction. Shared
+scoped inventory uses permanent bindings and claimed reconciliation. Operator
+exits reuse that same inventory.
 See [billing operations](docs/engineering/billing-background-operations.md).
 
 The privileged purchase CLI supplies local inspection, GET-only
@@ -577,8 +577,8 @@ commercial behavior:
 - immutable mapping revisions and purchase snapshots preserve accepted
   commercial/legal provenance;
 - external create operations preserve uncertain outcomes for safe recovery;
-- webhook delivery rows preserve retained bounded/redacted history, not authority;
-  polling-only runtime neither receives nor processes them;
+- webhook delivery rows retain redacted receipts and historical evidence.
+  The opt-in LBX receiver writes its own versioned receipts alongside the queue hint.
 - work items are scheduling state, not business truth;
 - subscription and observation rows use shared ANY-715 reconciliation;
   ANY-765 derives immutable allowances from accepted terms and proven cycles;

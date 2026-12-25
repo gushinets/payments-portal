@@ -1,6 +1,7 @@
 """Worker entrypoints for bounded billing source work."""
 
 from collections.abc import Awaitable, Callable
+from datetime import datetime
 from typing import Any
 from uuid import UUID
 
@@ -16,6 +17,7 @@ from app.domains.billing.discovery import persist_discoveries, apply_inventory
 from app.domains.billing import background_recovery as recovery, work
 from app.domains.billing.work_contracts import WorkAttemptOutcome, WorkClaim
 from app.domains.catalog.publication import SessionFactory
+from app.domains.identity.services.auth import as_utc
 from app.domains.purchases.widget_activation_poll import (
     MAX_READ_CLEANUP_SECONDS,
     WidgetActivationReadFailure,
@@ -34,7 +36,23 @@ from app.integrations.lbx.errors import LbxError, LbxScopeMismatch
 from app.integrations.lbx.financial import subscription_lifecycle
 from app.integrations.lbx.reconciliation import timely_point
 from app.infrastructure.sentry import report_billing_recovery_exhausted
+from app.infrastructure.queries import billing_work
 from app.models import ExternalCreateOperationKind as Kind, ExternalCreateOperationState as State
+
+
+def reconciliation_outcome(factory: SessionFactory, observation_id: UUID) -> tuple[str, datetime]:
+    """Telemetry reads committed evidence; queue progress is not proof success."""
+    with factory() as db:
+        observation = billing_work.observation(db, observation_id)
+        outcome = (
+            "verified"
+            if observation.completeness_classification == "complete"
+            and observation.result_classification == "COMPLETE_MATCH"
+            else "incomplete"
+            if observation.completeness_classification == "incomplete"
+            else "conflict"
+        )
+        return outcome, as_utc(observation.observed_at)
 
 
 async def check_widget_activation(
