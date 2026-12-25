@@ -250,6 +250,48 @@ for (const source of ["/en", "/en/products"]) {
   });
 }
 
+test("entering a workshop preserves the catalog scroll position on Back", async ({ page }, testInfo) => {
+  const mobile = testInfo.project.use.isMobile;
+  await page.setViewportSize(mobile ? { width: 390, height: 844 } : { width: 1280, height: 600 });
+  const source = "/en/products?category=analysis";
+  const destination = "/en/workshops/freelancer";
+  const release = Promise.withResolvers<void>();
+  await page.route("**/api/catalog/products", (route) => route.fulfill({ json: { products: [] } }));
+  // Hold both prefetch and navigation responses so the source page stays mounted after activation.
+  await page.route((url) => url.pathname === destination, async (route) => {
+    await release.promise;
+    await route.continue();
+  });
+  const main = page.getByRole("main");
+
+  let beforeClick: number;
+  try {
+    await page.goto(source);
+    await page.locator(".cookie-banner button").click();
+    await fontsReady(page);
+    const card = main.locator("article#acceptance_builder");
+    await card.evaluate((node) => node.scrollIntoView({ block: "center" }));
+    const link = main.getByRole("listitem").filter({ has: page.locator("article#acceptance_builder") })
+      .getByRole("link", { name: en.Catalog.workshops.freelancer });
+    await link.scrollIntoViewIfNeeded();
+    beforeClick = await page.evaluate(() => window.scrollY);
+    expect(beforeClick).toBeGreaterThan(0);
+    if (mobile) await link.tap();
+    else await link.click();
+    await page.evaluate(() => new Promise<void>((resolve) => requestAnimationFrame(() => requestAnimationFrame(() => resolve()))));
+    await expect(page).toHaveURL(new URL(source, process.env.APP_PUBLIC_BASE_URL).href);
+    expect(await page.evaluate(() => window.scrollY)).toBe(beforeClick);
+  } finally {
+    release.resolve();
+  }
+
+  await expectWorkshopStart(page, destination);
+  await page.goBack();
+  await expect(page).toHaveURL(new URL(source, process.env.APP_PUBLIC_BASE_URL).href);
+  await expect(main.getByRole("article")).toHaveCount(2);
+  await expect.poll(() => page.evaluate(() => window.scrollY)).toBe(beforeClick);
+});
+
 for (const workshop of ["freelancer", "ai"] as const) {
   test(`header and footer enter and reset the ${workshop} workshop`, async ({ page }, testInfo) => {
     const mobile = testInfo.project.use.isMobile;
