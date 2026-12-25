@@ -139,6 +139,7 @@ for (const workshop of ["freelancer", "ai"] as const) {
 
 async function expectWorkshopStart(page: Page, path: string) {
   await expect(page).toHaveURL(new URL(path, process.env.APP_PUBLIC_BASE_URL).href);
+  await fontsReady(page);
   await expect(page.getByRole("heading", { level: 1 })).toBeInViewport({ ratio: 1 });
   await expect(page.locator("article[data-highlighted]")).toHaveCount(0);
   await expect(page.locator(".menu-toggle")).toHaveAttribute("aria-expanded", "false");
