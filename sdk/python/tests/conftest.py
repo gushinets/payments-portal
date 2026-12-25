@@ -62,11 +62,14 @@ class Script:
 
 
 class Stream(httpx.AsyncByteStream):
-    def __init__(self, *chunks):
+    def __init__(self, *chunks, delay=0):
         self.chunks = chunks
+        self.delay = delay
         self.closed = False
 
     async def __aiter__(self):
+        if self.delay:
+            await asyncio.sleep(self.delay)
         for chunk in self.chunks:
             if isinstance(chunk, Exception):
                 raise chunk

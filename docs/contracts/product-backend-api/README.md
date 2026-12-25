@@ -457,8 +457,19 @@ consumer, tenant, region and UUID before checking expiry or granting access.
 Replay the [portable session sequences](session-examples.json) using their
 synthetic headers, bodies, clock and outcomes. Use the step's `request_body`
 when present. Otherwise, resolve the operation's `body_fixture` against the
-listed relative fixture files. Apply any response field override before
-serializing. Feed a `raw` body unchanged. Use `pad_to` to append ASCII spaces.
+listed relative fixture files. Apply response `override` and remove `omit`
+fields before serializing the object. Encode a `raw` string as UTF-8 without
+parsing it, or decode `raw_hex` directly to bytes. Use `pad_to` to append ASCII
+spaces to the decoded byte length. For `Content-Encoding: gzip`, compress that
+body before splitting the wire bytes at `chunk_size`. A streamed response omits
+`Content-Length` unless the fixture specifies it.
+
+`delay_seconds` delays headers and `body_delay_seconds` delays the first body
+chunk. `budget_seconds` applies to each request from send through body read.
+`transport_error` prevents headers from arriving. `body_error` interrupts the
+stream after the supplied bytes. A `429` here models an upstream dependency
+response during replay.
+
 For example, replay the two 200 responses in `C03-required-verification`, then
 replay `D06-temporary-introspection-outage`. The second sequence returns a
 verified owner, blocks a protected request on 503 while preserving the local

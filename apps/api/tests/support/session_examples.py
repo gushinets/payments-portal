@@ -19,32 +19,57 @@ def _unique(items: list[tuple[str, Any]]) -> dict[str, Any]:
     return result
 
 
+def _reject_constant(_value: str) -> None:
+    raise ValueError("invalid JSON constant")
+
+
 def _step(
     step: dict[str, Any],
     fixtures: dict[str, Any],
     scope: dict[str, str],
-    budget: float,
+    budget: float | None,
 ) -> BackendExchangeResponse | BackendIntrospectionResponse | str:
     if "transport_error" in step:
         assert step["transport_error"] in {"disconnect", "timeout"}
         return "transport"
     response = step["response"]
     assert response["headers"].get("Cache-Control") == "no-store"
-    if response.get("delay_seconds", 0) > budget or response.get("pad_to", 0) > 16_384:
+    operation = step["operation"]
+    if budget is None:
+        budget = 5 if operation == "exchange" else 2
+    header_delay = response.get("delay_seconds", 0)
+    if header_delay > budget:
         return "transport"
     if response["status"] not in {200, 401}:
         return "dependency"
-    if response["headers"].get("Content-Type") != "application/json":
+    media = response["headers"].get("Content-Type", "").partition(";")[0].strip().lower()
+    if media != "application/json":
         return "schema"
-    raw = response.get("raw")
-    if raw is None:
-        body = fixtures[response["fixture"]] if "fixture" in response else response["body"]
-        raw = json.dumps(body | response.get("override", {}))
+    if "body_error" in response:
+        assert response["body_error"] in {"disconnect", "timeout"}
+        return "transport"
+    if header_delay + response.get("body_delay_seconds", 0) > budget:
+        return "transport"
+    if "raw_hex" in response:
+        raw = bytes.fromhex(response["raw_hex"])
+    elif "raw" in response:
+        raw = response["raw"].encode("utf-8")
+    else:
+        base = fixtures[response["fixture"]] if "fixture" in response else response["body"]
+        body = base | response.get("override", {})
+        for field in response.get("omit", []):
+            del body[field]
+        raw = json.dumps(body).encode("utf-8")
+    # Fixtures describe the decoded body, including for gzip and chunked responses.
+    raw = raw.ljust(response.get("pad_to", 0))
+    if len(raw) > 16_384:
+        return "transport"
     try:
-        parsed = json.loads(raw, object_pairs_hook=_unique)
+        parsed = json.loads(raw.decode("utf-8"), object_pairs_hook=_unique, parse_constant=_reject_constant)
     except ValueError:
         return "schema"
-    operation = step["operation"]
+    if not isinstance(parsed, dict):
+        return "schema"
     if response["status"] == 401:
         if parsed == {"detail": {"code": "backend_delegation_expired"}}:
             return "expired"
@@ -92,7 +117,7 @@ def validate_session_examples(path: Path) -> None:
                 validate_contract(contracts[step["operation"]], json.dumps(step["request_body"]))
         steps = iter(case["steps"])
         scope = data["scope"] | case.get("scope", {})
-        budget = case.get("budget_seconds", 2)
+        budget = case.get("budget_seconds")
         for action, expected in zip(case["actions"], case["outcomes"], strict=True):
             step = next(steps)
             assert step["operation"] == action, case["id"]

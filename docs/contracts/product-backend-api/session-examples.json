@@ -844,7 +844,8 @@
               "Content-Type": "application/json",
               "Cache-Control": "no-store"
             },
-            "fixture": "platform-kernel-introspection-response-v2"
+            "fixture": "platform-kernel-introspection-response-v2",
+            "delay_seconds": 0.01
           }
         }
       ],
@@ -854,6 +855,23 @@
           "deadline": "2026-11-09T04:29:55Z"
         }
       ]
+    },
+    {
+      "id": "C03-refusal-after-verification-request",
+      "actions": ["exchange"],
+      "steps": [
+        {"operation": "exchange", "response": {
+          "status": 200,
+          "headers": {"Content-Type": "application/json", "Cache-Control": "no-store"},
+          "fixture": "platform-kernel-exchange-response-v2"
+        }},
+        {"operation": "introspect", "response": {
+          "status": 401,
+          "headers": {"Content-Type": "application/json", "Cache-Control": "no-store", "WWW-Authenticate": "Bearer"},
+          "body": {"detail": {"code": "backend_parent_authority_invalid"}}
+        }}
+      ],
+      "outcomes": ["revoked"]
     },
     {
       "id": "C04-equal",
@@ -1269,6 +1287,19 @@
       ]
     },
     {
+      "id": "C06-lost-exchange-during-body",
+      "actions": ["exchange"],
+      "steps": [
+        {"operation": "exchange", "response": {
+          "status": 200,
+          "headers": {"Content-Type": "application/json", "Cache-Control": "no-store"},
+          "raw": "{",
+          "body_error": "disconnect"
+        }}
+      ],
+      "outcomes": ["transport"]
+    },
+    {
       "id": "C07-protected-reads",
       "actions": [
         "exchange",
@@ -1400,6 +1431,285 @@
       ]
     },
     {
+      "id": "D01-exchange-consumer_policy_revision-too-large",
+      "actions": ["exchange"],
+      "steps": [
+        {"operation": "exchange", "response": {
+          "status": 200,
+          "headers": {"Content-Type": "application/json", "Cache-Control": "no-store"},
+          "fixture": "platform-kernel-exchange-response-v2",
+          "override": {"consumer_policy_revision": 9007199254740992}
+        }}
+      ],
+      "outcomes": ["schema"]
+    },
+    {
+      "id": "D01-exchange-missing-access_token",
+      "actions": ["exchange"],
+      "steps": [
+        {"operation": "exchange", "response": {
+          "status": 200,
+          "headers": {"Content-Type": "application/json", "Cache-Control": "no-store"},
+          "fixture": "platform-kernel-exchange-response-v2",
+          "omit": ["access_token"]
+        }}
+      ],
+      "outcomes": ["schema"]
+    },
+    {
+      "id": "D01-exchange-missing-expires_at",
+      "actions": ["exchange"],
+      "steps": [
+        {"operation": "exchange", "response": {
+          "status": 200,
+          "headers": {"Content-Type": "application/json", "Cache-Control": "no-store"},
+          "fixture": "platform-kernel-exchange-response-v2",
+          "omit": ["expires_at"]
+        }}
+      ],
+      "outcomes": ["schema"]
+    },
+    {
+      "id": "D01-exchange-missing-region",
+      "actions": ["exchange"],
+      "steps": [
+        {"operation": "exchange", "response": {
+          "status": 200,
+          "headers": {"Content-Type": "application/json", "Cache-Control": "no-store"},
+          "fixture": "platform-kernel-exchange-response-v2",
+          "omit": ["region"]
+        }}
+      ],
+      "outcomes": ["schema"]
+    },
+    {
+      "id": "D01-exchange-missing-schema_version",
+      "actions": ["exchange"],
+      "steps": [
+        {"operation": "exchange", "response": {
+          "status": 200,
+          "headers": {"Content-Type": "application/json", "Cache-Control": "no-store"},
+          "fixture": "platform-kernel-exchange-response-v2",
+          "omit": ["schema_version"]
+        }}
+      ],
+      "outcomes": ["schema"]
+    },
+    {
+      "id": "D01-exchange-missing-tenant_id",
+      "actions": ["exchange"],
+      "steps": [
+        {"operation": "exchange", "response": {
+          "status": 200,
+          "headers": {"Content-Type": "application/json", "Cache-Control": "no-store"},
+          "fixture": "platform-kernel-exchange-response-v2",
+          "omit": ["tenant_id"]
+        }}
+      ],
+      "outcomes": ["schema"]
+    },
+    {
+      "id": "D01-exchange-missing-token_type",
+      "actions": ["exchange"],
+      "steps": [
+        {"operation": "exchange", "response": {
+          "status": 200,
+          "headers": {"Content-Type": "application/json", "Cache-Control": "no-store"},
+          "fixture": "platform-kernel-exchange-response-v2",
+          "omit": ["token_type"]
+        }}
+      ],
+      "outcomes": ["schema"]
+    },
+    {
+      "id": "D01-exchange-missing-user_id",
+      "actions": ["exchange"],
+      "steps": [
+        {"operation": "exchange", "response": {
+          "status": 200,
+          "headers": {"Content-Type": "application/json", "Cache-Control": "no-store"},
+          "fixture": "platform-kernel-exchange-response-v2",
+          "omit": ["user_id"]
+        }}
+      ],
+      "outcomes": ["schema"]
+    },
+    {
+      "id": "D01-exchange-schema_version-string",
+      "actions": ["exchange"],
+      "steps": [
+        {"operation": "exchange", "response": {
+          "status": 200,
+          "headers": {"Content-Type": "application/json", "Cache-Control": "no-store"},
+          "fixture": "platform-kernel-exchange-response-v2",
+          "override": {"schema_version": "2"}
+        }}
+      ],
+      "outcomes": ["schema"]
+    },
+    {
+      "id": "D01-exchange-schema_version-three",
+      "actions": ["exchange"],
+      "steps": [
+        {"operation": "exchange", "response": {
+          "status": 200,
+          "headers": {"Content-Type": "application/json", "Cache-Control": "no-store"},
+          "fixture": "platform-kernel-exchange-response-v2",
+          "override": {"schema_version": 3}
+        }}
+      ],
+      "outcomes": ["schema"]
+    },
+    {
+      "id": "D01-introspect-consumer_policy_revision-too-large",
+      "actions": ["introspect"],
+      "steps": [
+        {"operation": "introspect", "response": {
+          "status": 200,
+          "headers": {"Content-Type": "application/json", "Cache-Control": "no-store"},
+          "fixture": "platform-kernel-introspection-response-v2",
+          "override": {"consumer_policy_revision": 9007199254740992}
+        }}
+      ],
+      "outcomes": ["schema"]
+    },
+    {
+      "id": "D01-introspect-missing-region",
+      "actions": ["introspect"],
+      "steps": [
+        {"operation": "introspect", "response": {
+          "status": 200,
+          "headers": {"Content-Type": "application/json", "Cache-Control": "no-store"},
+          "fixture": "platform-kernel-introspection-response-v2",
+          "omit": ["region"]
+        }}
+      ],
+      "outcomes": ["schema"]
+    },
+    {
+      "id": "D01-introspect-missing-schema_version",
+      "actions": ["introspect"],
+      "steps": [
+        {"operation": "introspect", "response": {
+          "status": 200,
+          "headers": {"Content-Type": "application/json", "Cache-Control": "no-store"},
+          "fixture": "platform-kernel-introspection-response-v2",
+          "omit": ["schema_version"]
+        }}
+      ],
+      "outcomes": ["schema"]
+    },
+    {
+      "id": "D01-introspect-missing-tenant_id",
+      "actions": ["introspect"],
+      "steps": [
+        {"operation": "introspect", "response": {
+          "status": 200,
+          "headers": {"Content-Type": "application/json", "Cache-Control": "no-store"},
+          "fixture": "platform-kernel-introspection-response-v2",
+          "omit": ["tenant_id"]
+        }}
+      ],
+      "outcomes": ["schema"]
+    },
+    {
+      "id": "D01-introspect-missing-user_id",
+      "actions": ["introspect"],
+      "steps": [
+        {"operation": "introspect", "response": {
+          "status": 200,
+          "headers": {"Content-Type": "application/json", "Cache-Control": "no-store"},
+          "fixture": "platform-kernel-introspection-response-v2",
+          "omit": ["user_id"]
+        }}
+      ],
+      "outcomes": ["schema"]
+    },
+    {
+      "id": "D01-introspect-missing-valid_until",
+      "actions": ["introspect"],
+      "steps": [
+        {"operation": "introspect", "response": {
+          "status": 200,
+          "headers": {"Content-Type": "application/json", "Cache-Control": "no-store"},
+          "fixture": "platform-kernel-introspection-response-v2",
+          "omit": ["valid_until"]
+        }}
+      ],
+      "outcomes": ["schema"]
+    },
+    {
+      "id": "D01-introspect-schema_version-string",
+      "actions": ["introspect"],
+      "steps": [
+        {"operation": "introspect", "response": {
+          "status": 200,
+          "headers": {"Content-Type": "application/json", "Cache-Control": "no-store"},
+          "fixture": "platform-kernel-introspection-response-v2",
+          "override": {"schema_version": "2"}
+        }}
+      ],
+      "outcomes": ["schema"]
+    },
+    {
+      "id": "D01-introspect-schema_version-three",
+      "actions": ["introspect"],
+      "steps": [
+        {"operation": "introspect", "response": {
+          "status": 200,
+          "headers": {"Content-Type": "application/json", "Cache-Control": "no-store"},
+          "fixture": "platform-kernel-introspection-response-v2",
+          "override": {"schema_version": 3}
+        }}
+      ],
+      "outcomes": ["schema"]
+    },
+    {
+      "id": "D01-introspect-unexpected-token",
+      "actions": ["introspect"],
+      "steps": [
+        {"operation": "introspect", "response": {
+          "status": 200,
+          "headers": {"Content-Type": "application/json", "Cache-Control": "no-store"},
+          "fixture": "platform-kernel-introspection-response-v2",
+          "override": {"access_token": "synthetic-never-a-credential-DDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDD"}
+        }}
+      ],
+      "outcomes": ["schema"]
+    },
+    {
+      "id": "D01-introspect-unexpected-token-type",
+      "actions": ["introspect"],
+      "steps": [
+        {"operation": "introspect", "response": {
+          "status": 200,
+          "headers": {"Content-Type": "application/json", "Cache-Control": "no-store"},
+          "fixture": "platform-kernel-introspection-response-v2",
+          "override": {"token_type": "Bearer"}
+        }}
+      ],
+      "outcomes": ["schema"]
+    },
+    {
+      "id": "D01-max-integer",
+      "actions": ["exchange"],
+      "steps": [
+        {"operation": "exchange", "response": {
+          "status": 200,
+          "headers": {"Content-Type": "application/json", "Cache-Control": "no-store"},
+          "fixture": "platform-kernel-exchange-response-v2",
+          "override": {"consumer_policy_revision": 9007199254740991}
+        }},
+        {"operation": "introspect", "response": {
+          "status": 200,
+          "headers": {"Content-Type": "application/json", "Cache-Control": "no-store"},
+          "fixture": "platform-kernel-introspection-response-v2",
+          "override": {"consumer_policy_revision": 9007199254740991}
+        }}
+      ],
+      "outcomes": [{"revision": 9007199254740991, "deadline": "2026-11-09T04:29:55Z"}]
+    },
+    {
       "id": "D02-truncated",
       "actions": [
         "exchange"
@@ -1467,6 +1777,162 @@
       ]
     },
     {
+      "id": "D02-exchange-array",
+      "actions": ["exchange"],
+      "steps": [
+        {"operation": "exchange", "response": {
+          "status": 200,
+          "headers": {"Content-Type": "application/json", "Cache-Control": "no-store"},
+          "raw": "[]"
+        }}
+      ],
+      "outcomes": ["schema"]
+    },
+    {
+      "id": "D02-exchange-duplicate",
+      "actions": ["exchange"],
+      "steps": [
+        {"operation": "exchange", "response": {
+          "status": 200,
+          "headers": {"Content-Type": "application/json", "Cache-Control": "no-store"},
+          "raw": "{\"schema_version\":2,\"schema_version\":2,\"tenant_id\":\"anytoolai\",\"region\":\"ru\",\"user_id\":\"11111111-1111-4111-8111-111111111111\",\"access_token\":\"synthetic-never-a-credential-DDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDD\",\"token_type\":\"Bearer\",\"expires_at\":\"2026-11-09T04:30:00Z\",\"consumer_policy_revision\":1,\"consumer_id\":\"platform-kernel\"}"
+        }}
+      ],
+      "outcomes": ["schema"]
+    },
+    {
+      "id": "D02-exchange-invalid-utf8",
+      "actions": ["exchange"],
+      "steps": [
+        {"operation": "exchange", "response": {
+          "status": 200,
+          "headers": {"Content-Type": "application/json", "Cache-Control": "no-store"},
+          "raw_hex": "7b2261223a22ff227d"
+        }}
+      ],
+      "outcomes": ["schema"]
+    },
+    {
+      "id": "D02-exchange-empty-media",
+      "actions": ["exchange"],
+      "steps": [
+        {"operation": "exchange", "response": {
+          "status": 200,
+          "headers": {"Content-Type": "", "Cache-Control": "no-store"},
+          "fixture": "platform-kernel-exchange-response-v2"
+        }}
+      ],
+      "outcomes": ["schema"]
+    },
+    {
+      "id": "D02-exchange-nan",
+      "actions": ["exchange"],
+      "steps": [
+        {"operation": "exchange", "response": {
+          "status": 200,
+          "headers": {"Content-Type": "application/json", "Cache-Control": "no-store"},
+          "raw": "{\"value\":NaN}"
+        }}
+      ],
+      "outcomes": ["schema"]
+    },
+    {
+      "id": "D02-exchange-wrong-media",
+      "actions": ["exchange"],
+      "steps": [
+        {"operation": "exchange", "response": {
+          "status": 200,
+          "headers": {"Content-Type": "text/html", "Cache-Control": "no-store"},
+          "fixture": "platform-kernel-exchange-response-v2"
+        }}
+      ],
+      "outcomes": ["schema"]
+    },
+    {
+      "id": "D02-introspect-array",
+      "actions": ["introspect"],
+      "steps": [
+        {"operation": "introspect", "response": {
+          "status": 401,
+          "headers": {"Content-Type": "application/json", "Cache-Control": "no-store", "WWW-Authenticate": "Bearer"},
+          "raw": "[]"
+        }}
+      ],
+      "outcomes": ["schema"]
+    },
+    {
+      "id": "D02-introspect-invalid-utf8",
+      "actions": ["introspect"],
+      "steps": [
+        {"operation": "introspect", "response": {
+          "status": 401,
+          "headers": {"Content-Type": "application/json", "Cache-Control": "no-store", "WWW-Authenticate": "Bearer"},
+          "raw_hex": "7b2261223a22ff227d"
+        }}
+      ],
+      "outcomes": ["schema"]
+    },
+    {
+      "id": "D02-introspect-empty-media",
+      "actions": ["introspect"],
+      "steps": [
+        {"operation": "introspect", "response": {
+          "status": 401,
+          "headers": {"Content-Type": "", "Cache-Control": "no-store", "WWW-Authenticate": "Bearer"},
+          "body": {"detail": {"code": "backend_delegation_expired"}}
+        }}
+      ],
+      "outcomes": ["schema"]
+    },
+    {
+      "id": "D02-introspect-nan",
+      "actions": ["introspect"],
+      "steps": [
+        {"operation": "introspect", "response": {
+          "status": 401,
+          "headers": {"Content-Type": "application/json", "Cache-Control": "no-store", "WWW-Authenticate": "Bearer"},
+          "raw": "{\"value\":NaN}"
+        }}
+      ],
+      "outcomes": ["schema"]
+    },
+    {
+      "id": "D02-introspect-truncated",
+      "actions": ["introspect"],
+      "steps": [
+        {"operation": "introspect", "response": {
+          "status": 401,
+          "headers": {"Content-Type": "application/json", "Cache-Control": "no-store", "WWW-Authenticate": "Bearer"},
+          "raw": "{"
+        }}
+      ],
+      "outcomes": ["schema"]
+    },
+    {
+      "id": "D02-json-charset",
+      "actions": ["introspect"],
+      "steps": [
+        {"operation": "introspect", "response": {
+          "status": 200,
+          "headers": {"Content-Type": "application/json; charset=utf-8", "Cache-Control": "no-store"},
+          "fixture": "platform-kernel-introspection-response-v2"
+        }}
+      ],
+      "outcomes": [{"revision": 1, "deadline": "2026-11-09T04:29:55Z"}]
+    },
+    {
+      "id": "D02-refusal-json-charset",
+      "actions": ["introspect"],
+      "steps": [
+        {"operation": "introspect", "response": {
+          "status": 401,
+          "headers": {"Content-Type": "application/json; charset=utf-8", "Cache-Control": "no-store", "WWW-Authenticate": "Bearer"},
+          "body": {"detail": {"code": "backend_delegation_expired"}}
+        }}
+      ],
+      "outcomes": ["expired"]
+    },
+    {
       "id": "D03-non-utc",
       "actions": [
         "exchange"
@@ -1501,6 +1967,226 @@
       "outcomes": [
         "schema"
       ]
+    },
+    {
+      "id": "D03-deadline-fractional",
+      "actions": ["exchange"],
+      "steps": [
+        {"operation": "exchange", "response": {
+          "status": 200,
+          "headers": {"Content-Type": "application/json", "Cache-Control": "no-store"},
+          "fixture": "platform-kernel-exchange-response-v2",
+          "override": {"expires_at": "2026-11-09T04:30:00.123Z"}
+        }},
+        {"operation": "introspect", "response": {
+          "status": 200,
+          "headers": {"Content-Type": "application/json", "Cache-Control": "no-store"},
+          "fixture": "platform-kernel-introspection-response-v2",
+          "override": {"valid_until": "2026-11-09T04:29:55.123Z"}
+        }}
+      ],
+      "outcomes": [{"revision": 1, "deadline": "2026-11-09T04:29:55.123Z"}]
+    },
+    {
+      "id": "D03-deadline-zero-offset",
+      "actions": ["exchange"],
+      "steps": [
+        {"operation": "exchange", "response": {
+          "status": 200,
+          "headers": {"Content-Type": "application/json", "Cache-Control": "no-store"},
+          "fixture": "platform-kernel-exchange-response-v2",
+          "override": {"expires_at": "2026-11-09T04:30:00+00:00"}
+        }},
+        {"operation": "introspect", "response": {
+          "status": 200,
+          "headers": {"Content-Type": "application/json", "Cache-Control": "no-store"},
+          "fixture": "platform-kernel-introspection-response-v2",
+          "override": {"valid_until": "2026-11-09T04:29:55+00:00"}
+        }}
+      ],
+      "outcomes": [{"revision": 1, "deadline": "2026-11-09T04:29:55Z"}]
+    },
+    {
+      "id": "D03-exchange-deadline-impossible-date",
+      "actions": ["exchange"],
+      "steps": [
+        {"operation": "exchange", "response": {
+          "status": 200,
+          "headers": {"Content-Type": "application/json", "Cache-Control": "no-store"},
+          "fixture": "platform-kernel-exchange-response-v2",
+          "override": {"expires_at": "2026-02-30T00:00:00Z"}
+        }}
+      ],
+      "outcomes": ["schema"]
+    },
+    {
+      "id": "D03-exchange-deadline-no-zone",
+      "actions": ["exchange"],
+      "steps": [
+        {"operation": "exchange", "response": {
+          "status": 200,
+          "headers": {"Content-Type": "application/json", "Cache-Control": "no-store"},
+          "fixture": "platform-kernel-exchange-response-v2",
+          "override": {"expires_at": "2026-11-09T04:30:00"}
+        }}
+      ],
+      "outcomes": ["schema"]
+    },
+    {
+      "id": "D03-exchange-deadline-number",
+      "actions": ["exchange"],
+      "steps": [
+        {"operation": "exchange", "response": {
+          "status": 200,
+          "headers": {"Content-Type": "application/json", "Cache-Control": "no-store"},
+          "fixture": "platform-kernel-exchange-response-v2",
+          "override": {"expires_at": 123}
+        }}
+      ],
+      "outcomes": ["schema"]
+    },
+    {
+      "id": "D03-exchange-deadline-offset",
+      "actions": ["exchange"],
+      "steps": [
+        {"operation": "exchange", "response": {
+          "status": 200,
+          "headers": {"Content-Type": "application/json", "Cache-Control": "no-store"},
+          "fixture": "platform-kernel-exchange-response-v2",
+          "override": {"expires_at": "2026-11-09T07:30:00+03:00"}
+        }}
+      ],
+      "outcomes": ["schema"]
+    },
+    {
+      "id": "D03-exchange-uuid-null",
+      "actions": ["exchange"],
+      "steps": [
+        {"operation": "exchange", "response": {
+          "status": 200,
+          "headers": {"Content-Type": "application/json", "Cache-Control": "no-store"},
+          "fixture": "platform-kernel-exchange-response-v2",
+          "override": {"user_id": null}
+        }}
+      ],
+      "outcomes": ["schema"]
+    },
+    {
+      "id": "D03-exchange-uuid-unhyphenated",
+      "actions": ["exchange"],
+      "steps": [
+        {"operation": "exchange", "response": {
+          "status": 200,
+          "headers": {"Content-Type": "application/json", "Cache-Control": "no-store"},
+          "fixture": "platform-kernel-exchange-response-v2",
+          "override": {"user_id": "11111111111141118111111111111111"}
+        }}
+      ],
+      "outcomes": ["schema"]
+    },
+    {
+      "id": "D03-exchange-uuid-uppercase",
+      "actions": ["exchange"],
+      "steps": [
+        {"operation": "exchange", "response": {
+          "status": 200,
+          "headers": {"Content-Type": "application/json", "Cache-Control": "no-store"},
+          "fixture": "platform-kernel-exchange-response-v2",
+          "override": {"user_id": "AAAAAAAA-AAAA-4AAA-8AAA-AAAAAAAAAAAA"}
+        }}
+      ],
+      "outcomes": ["schema"]
+    },
+    {
+      "id": "D03-introspect-deadline-impossible-date",
+      "actions": ["introspect"],
+      "steps": [
+        {"operation": "introspect", "response": {
+          "status": 200,
+          "headers": {"Content-Type": "application/json", "Cache-Control": "no-store"},
+          "fixture": "platform-kernel-introspection-response-v2",
+          "override": {"valid_until": "2026-02-30T00:00:00Z"}
+        }}
+      ],
+      "outcomes": ["schema"]
+    },
+    {
+      "id": "D03-introspect-deadline-no-zone",
+      "actions": ["introspect"],
+      "steps": [
+        {"operation": "introspect", "response": {
+          "status": 200,
+          "headers": {"Content-Type": "application/json", "Cache-Control": "no-store"},
+          "fixture": "platform-kernel-introspection-response-v2",
+          "override": {"valid_until": "2026-11-09T04:30:00"}
+        }}
+      ],
+      "outcomes": ["schema"]
+    },
+    {
+      "id": "D03-introspect-deadline-number",
+      "actions": ["introspect"],
+      "steps": [
+        {"operation": "introspect", "response": {
+          "status": 200,
+          "headers": {"Content-Type": "application/json", "Cache-Control": "no-store"},
+          "fixture": "platform-kernel-introspection-response-v2",
+          "override": {"valid_until": 123}
+        }}
+      ],
+      "outcomes": ["schema"]
+    },
+    {
+      "id": "D03-introspect-deadline-offset",
+      "actions": ["introspect"],
+      "steps": [
+        {"operation": "introspect", "response": {
+          "status": 200,
+          "headers": {"Content-Type": "application/json", "Cache-Control": "no-store"},
+          "fixture": "platform-kernel-introspection-response-v2",
+          "override": {"valid_until": "2026-11-09T07:30:00+03:00"}
+        }}
+      ],
+      "outcomes": ["schema"]
+    },
+    {
+      "id": "D03-introspect-uuid-null",
+      "actions": ["introspect"],
+      "steps": [
+        {"operation": "introspect", "response": {
+          "status": 200,
+          "headers": {"Content-Type": "application/json", "Cache-Control": "no-store"},
+          "fixture": "platform-kernel-introspection-response-v2",
+          "override": {"user_id": null}
+        }}
+      ],
+      "outcomes": ["schema"]
+    },
+    {
+      "id": "D03-introspect-uuid-unhyphenated",
+      "actions": ["introspect"],
+      "steps": [
+        {"operation": "introspect", "response": {
+          "status": 200,
+          "headers": {"Content-Type": "application/json", "Cache-Control": "no-store"},
+          "fixture": "platform-kernel-introspection-response-v2",
+          "override": {"user_id": "11111111111141118111111111111111"}
+        }}
+      ],
+      "outcomes": ["schema"]
+    },
+    {
+      "id": "D03-introspect-uuid-uppercase",
+      "actions": ["introspect"],
+      "steps": [
+        {"operation": "introspect", "response": {
+          "status": 200,
+          "headers": {"Content-Type": "application/json", "Cache-Control": "no-store"},
+          "fixture": "platform-kernel-introspection-response-v2",
+          "override": {"user_id": "AAAAAAAA-AAAA-4AAA-8AAA-AAAAAAAAAAAA"}
+        }}
+      ],
+      "outcomes": ["schema"]
     },
     {
       "id": "D04-bearer-length-43",
@@ -1612,6 +2298,71 @@
       ]
     },
     {
+      "id": "D04-bearer-long",
+      "actions": ["exchange"],
+      "steps": [
+        {"operation": "exchange", "response": {
+          "status": 200,
+          "headers": {"Content-Type": "application/json", "Cache-Control": "no-store"},
+          "fixture": "platform-kernel-exchange-response-v2",
+          "override": {"access_token": "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx"}
+        }}
+      ],
+      "outcomes": ["schema"]
+    },
+    {
+      "id": "D04-bearer-newline",
+      "actions": ["exchange"],
+      "steps": [
+        {"operation": "exchange", "response": {
+          "status": 200,
+          "headers": {"Content-Type": "application/json", "Cache-Control": "no-store"},
+          "fixture": "platform-kernel-exchange-response-v2",
+          "override": {"access_token": "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx\n"}
+        }}
+      ],
+      "outcomes": ["schema"]
+    },
+    {
+      "id": "D04-bearer-padding-only",
+      "actions": ["exchange"],
+      "steps": [
+        {"operation": "exchange", "response": {
+          "status": 200,
+          "headers": {"Content-Type": "application/json", "Cache-Control": "no-store"},
+          "fixture": "platform-kernel-exchange-response-v2",
+          "override": {"access_token": "==========================================="}
+        }}
+      ],
+      "outcomes": ["schema"]
+    },
+    {
+      "id": "D04-bearer-short",
+      "actions": ["exchange"],
+      "steps": [
+        {"operation": "exchange", "response": {
+          "status": 200,
+          "headers": {"Content-Type": "application/json", "Cache-Control": "no-store"},
+          "fixture": "platform-kernel-exchange-response-v2",
+          "override": {"access_token": "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx"}
+        }}
+      ],
+      "outcomes": ["schema"]
+    },
+    {
+      "id": "D04-bearer-space",
+      "actions": ["exchange"],
+      "steps": [
+        {"operation": "exchange", "response": {
+          "status": 200,
+          "headers": {"Content-Type": "application/json", "Cache-Control": "no-store"},
+          "fixture": "platform-kernel-exchange-response-v2",
+          "override": {"access_token": "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx "}
+        }}
+      ],
+      "outcomes": ["schema"]
+    },
+    {
       "id": "D05-expired",
       "actions": [
         "exchange"
@@ -1713,6 +2464,30 @@
       "outcomes": [
         "dependency"
       ]
+    },
+    {
+      "id": "D05-expired-at-exchange",
+      "actions": ["exchange"],
+      "steps": [
+        {"operation": "exchange", "response": {
+          "status": 401,
+          "headers": {"Content-Type": "application/json", "Cache-Control": "no-store", "WWW-Authenticate": "Bearer"},
+          "body": {"detail": {"code": "backend_delegation_expired"}}
+        }}
+      ],
+      "outcomes": ["expired"]
+    },
+    {
+      "id": "D05-revoked-at-exchange",
+      "actions": ["exchange"],
+      "steps": [
+        {"operation": "exchange", "response": {
+          "status": 401,
+          "headers": {"Content-Type": "application/json", "Cache-Control": "no-store", "WWW-Authenticate": "Bearer"},
+          "body": {"detail": {"code": "backend_parent_authority_invalid"}}
+        }}
+      ],
+      "outcomes": ["revoked"]
     },
     {
       "id": "D06-upstream-service-rejection",
@@ -1837,6 +2612,145 @@
       ]
     },
     {
+      "id": "D06-extra-detail-field",
+      "actions": ["exchange"],
+      "steps": [
+        {"operation": "exchange", "response": {
+          "status": 401,
+          "headers": {"Content-Type": "application/json", "Cache-Control": "no-store", "WWW-Authenticate": "Bearer"},
+          "body": {"detail": {"code": "backend_parent_authority_invalid", "extra": 0}}
+        }}
+      ],
+      "outcomes": ["dependency"]
+    },
+    {
+      "id": "D06-extra-error-field",
+      "actions": ["exchange"],
+      "steps": [
+        {"operation": "exchange", "response": {
+          "status": 401,
+          "headers": {"Content-Type": "application/json", "Cache-Control": "no-store", "WWW-Authenticate": "Bearer"},
+          "body": {"detail": {"code": "backend_parent_authority_invalid"}, "extra": 0}
+        }}
+      ],
+      "outcomes": ["dependency"]
+    },
+    {
+      "id": "D06-forbidden",
+      "actions": ["exchange"],
+      "steps": [
+        {"operation": "exchange", "response": {
+          "status": 403,
+          "headers": {"Content-Type": "application/json", "Cache-Control": "no-store"},
+          "body": {"detail": {"code": "backend_session_forbidden"}}
+        }}
+      ],
+      "outcomes": ["dependency"]
+    },
+    {
+      "id": "D06-internal-error",
+      "actions": ["exchange"],
+      "steps": [
+        {"operation": "exchange", "response": {
+          "status": 500,
+          "headers": {"Content-Type": "application/json", "Cache-Control": "no-store"},
+          "body": {"detail": {"code": "unknown"}}
+        }}
+      ],
+      "outcomes": ["dependency"]
+    },
+    {
+      "id": "D06-introspection-disconnect",
+      "actions": ["introspect"],
+      "steps": [
+        {"operation": "introspect", "transport_error": "disconnect"}
+      ],
+      "outcomes": ["transport"]
+    },
+    {
+      "id": "D06-introspection-timeout",
+      "actions": ["introspect"],
+      "steps": [
+        {"operation": "introspect", "transport_error": "timeout"}
+      ],
+      "outcomes": ["transport"]
+    },
+    {
+      "id": "D06-invalid-request",
+      "actions": ["exchange"],
+      "steps": [
+        {"operation": "exchange", "response": {
+          "status": 422,
+          "headers": {"Content-Type": "application/json", "Cache-Control": "no-store"},
+          "body": {"detail": {"code": "backend_session_request_invalid"}}
+        }}
+      ],
+      "outcomes": ["dependency"]
+    },
+    {
+      "id": "D06-rate-limit-exchange",
+      "actions": ["exchange"],
+      "steps": [
+        {"operation": "exchange", "response": {
+          "status": 429,
+          "headers": {"Content-Type": "application/json", "Cache-Control": "no-store"},
+          "body": {"detail": {"code": "rate_limit"}}
+        }}
+      ],
+      "outcomes": ["dependency"]
+    },
+    {
+      "id": "D06-rate-limit-protected-read",
+      "actions": ["exchange", "introspect", "introspect"],
+      "steps": [
+        {"operation": "exchange", "response": {
+          "status": 200,
+          "headers": {"Content-Type": "application/json", "Cache-Control": "no-store"},
+          "fixture": "platform-kernel-exchange-response-v2"
+        }},
+        {"operation": "introspect", "response": {
+          "status": 200,
+          "headers": {"Content-Type": "application/json", "Cache-Control": "no-store"},
+          "fixture": "platform-kernel-introspection-response-v2"
+        }},
+        {"operation": "introspect", "response": {
+          "status": 429,
+          "headers": {"Content-Type": "application/json", "Cache-Control": "no-store"},
+          "body": {"detail": {"code": "rate_limit"}}
+        }},
+        {"operation": "introspect", "response": {
+          "status": 200,
+          "headers": {"Content-Type": "application/json", "Cache-Control": "no-store"},
+          "fixture": "platform-kernel-introspection-response-v2"
+        }}
+      ],
+      "outcomes": [{"revision": 1, "deadline": "2026-11-09T04:29:55Z"}, "dependency", {"revision": 1, "deadline": "2026-11-09T04:29:55Z"}]
+    },
+    {
+      "id": "D06-revocation-code-on-503",
+      "actions": ["exchange"],
+      "steps": [
+        {"operation": "exchange", "response": {
+          "status": 503,
+          "headers": {"Content-Type": "application/json", "Cache-Control": "no-store"},
+          "body": {"detail": {"code": "backend_parent_authority_invalid"}}
+        }}
+      ],
+      "outcomes": ["dependency"]
+    },
+    {
+      "id": "D06-unknown-401",
+      "actions": ["exchange"],
+      "steps": [
+        {"operation": "exchange", "response": {
+          "status": 401,
+          "headers": {"Content-Type": "application/json", "Cache-Control": "no-store", "WWW-Authenticate": "Bearer"},
+          "body": {"detail": {"code": "unknown"}}
+        }}
+      ],
+      "outcomes": ["dependency"]
+    },
+    {
       "id": "D07-byte-limit",
       "actions": [
         "exchange"
@@ -1930,6 +2844,159 @@
         "transport"
       ],
       "budget_seconds": 0.01
+    },
+    {
+      "id": "D07-200-gzip-16384",
+      "actions": ["introspect"],
+      "steps": [
+        {"operation": "introspect", "response": {
+          "status": 200,
+          "headers": {"Content-Type": "application/json", "Cache-Control": "no-store", "Content-Encoding": "gzip"},
+          "fixture": "platform-kernel-introspection-response-v2",
+          "pad_to": 16384,
+          "chunk_size": 32
+        }}
+      ],
+      "outcomes": [{"revision": 1, "deadline": "2026-11-09T04:29:55Z"}]
+    },
+    {
+      "id": "D07-200-gzip-16385",
+      "actions": ["introspect"],
+      "steps": [
+        {"operation": "introspect", "response": {
+          "status": 200,
+          "headers": {"Content-Type": "application/json", "Cache-Control": "no-store", "Content-Encoding": "gzip"},
+          "fixture": "platform-kernel-introspection-response-v2",
+          "pad_to": 16385,
+          "chunk_size": 32
+        }}
+      ],
+      "outcomes": ["transport"]
+    },
+    {
+      "id": "D07-200-streamed-16384",
+      "actions": ["introspect"],
+      "steps": [
+        {"operation": "introspect", "response": {
+          "status": 200,
+          "headers": {"Content-Type": "application/json", "Cache-Control": "no-store"},
+          "fixture": "platform-kernel-introspection-response-v2",
+          "pad_to": 16384,
+          "chunk_size": 128
+        }}
+      ],
+      "outcomes": [{"revision": 1, "deadline": "2026-11-09T04:29:55Z"}]
+    },
+    {
+      "id": "D07-200-streamed-16385",
+      "actions": ["introspect"],
+      "steps": [
+        {"operation": "introspect", "response": {
+          "status": 200,
+          "headers": {"Content-Type": "application/json", "Cache-Control": "no-store"},
+          "fixture": "platform-kernel-introspection-response-v2",
+          "pad_to": 16385,
+          "chunk_size": 128
+        }}
+      ],
+      "outcomes": ["transport"]
+    },
+    {
+      "id": "D07-401-buffered-16384",
+      "actions": ["introspect"],
+      "steps": [
+        {"operation": "introspect", "response": {
+          "status": 401,
+          "headers": {"Content-Type": "application/json", "Cache-Control": "no-store", "WWW-Authenticate": "Bearer"},
+          "pad_to": 16384,
+          "body": {"detail": {"code": "backend_delegation_expired"}}
+        }}
+      ],
+      "outcomes": ["expired"]
+    },
+    {
+      "id": "D07-401-buffered-16385",
+      "actions": ["introspect"],
+      "steps": [
+        {"operation": "introspect", "response": {
+          "status": 401,
+          "headers": {"Content-Type": "application/json", "Cache-Control": "no-store", "WWW-Authenticate": "Bearer"},
+          "pad_to": 16385,
+          "body": {"detail": {"code": "backend_delegation_expired"}}
+        }}
+      ],
+      "outcomes": ["transport"]
+    },
+    {
+      "id": "D07-401-gzip-16384",
+      "actions": ["introspect"],
+      "steps": [
+        {"operation": "introspect", "response": {
+          "status": 401,
+          "headers": {"Content-Type": "application/json", "Cache-Control": "no-store", "WWW-Authenticate": "Bearer", "Content-Encoding": "gzip"},
+          "pad_to": 16384,
+          "chunk_size": 32,
+          "body": {"detail": {"code": "backend_delegation_expired"}}
+        }}
+      ],
+      "outcomes": ["expired"]
+    },
+    {
+      "id": "D07-401-gzip-16385",
+      "actions": ["introspect"],
+      "steps": [
+        {"operation": "introspect", "response": {
+          "status": 401,
+          "headers": {"Content-Type": "application/json", "Cache-Control": "no-store", "WWW-Authenticate": "Bearer", "Content-Encoding": "gzip"},
+          "pad_to": 16385,
+          "chunk_size": 32,
+          "body": {"detail": {"code": "backend_delegation_expired"}}
+        }}
+      ],
+      "outcomes": ["transport"]
+    },
+    {
+      "id": "D07-401-streamed-16384",
+      "actions": ["introspect"],
+      "steps": [
+        {"operation": "introspect", "response": {
+          "status": 401,
+          "headers": {"Content-Type": "application/json", "Cache-Control": "no-store", "WWW-Authenticate": "Bearer"},
+          "pad_to": 16384,
+          "chunk_size": 128,
+          "body": {"detail": {"code": "backend_delegation_expired"}}
+        }}
+      ],
+      "outcomes": ["expired"]
+    },
+    {
+      "id": "D07-401-streamed-16385",
+      "actions": ["introspect"],
+      "steps": [
+        {"operation": "introspect", "response": {
+          "status": 401,
+          "headers": {"Content-Type": "application/json", "Cache-Control": "no-store", "WWW-Authenticate": "Bearer"},
+          "pad_to": 16385,
+          "chunk_size": 128,
+          "body": {"detail": {"code": "backend_delegation_expired"}}
+        }}
+      ],
+      "outcomes": ["transport"]
+    },
+    {
+      "id": "D07-combined-header-and-body-deadline",
+      "budget_seconds": 0.3,
+      "actions": ["introspect"],
+      "steps": [
+        {"operation": "introspect", "response": {
+          "status": 200,
+          "headers": {"Content-Type": "application/json", "Cache-Control": "no-store"},
+          "fixture": "platform-kernel-introspection-response-v2",
+          "delay_seconds": 0.2,
+          "body_delay_seconds": 0.2
+        }}
+      ],
+      "outcomes": ["transport"]
     }
   ]
 }

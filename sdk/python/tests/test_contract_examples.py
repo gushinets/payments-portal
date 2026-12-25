@@ -1,10 +1,12 @@
 import asyncio
+import gzip
 import json
 from datetime import datetime
+from functools import partial
 
 import httpx
 
-from conftest import ROOT, Script
+from conftest import ROOT, Script, Stream
 
 
 def test_b01_b02_portable_http_examples(sdk, connect, run):
@@ -22,24 +24,35 @@ def test_b01_b02_portable_http_examples(sdk, connect, run):
     def body(step):
         return step.get("request_body", fixtures[request(step)["body_fixture"]])
 
-    def response(step):
-        value = step.get("response", {})
+    transport_errors = {"disconnect": httpx.ReadError, "timeout": httpx.ReadTimeout}
+
+    async def response(step, _request):
         if "transport_error" in step:
-            return {"disconnect": httpx.ReadError, "timeout": httpx.ReadTimeout}[step["transport_error"]]("synthetic")
-        raw = value.get("raw")
-        if raw is None:
-            payload = (fixtures[value["fixture"]] if "fixture" in value else value["body"]) | value.get("override", {})
-            raw = json.dumps(payload)
-        if "pad_to" in value:
-            raw = raw.ljust(value["pad_to"])
+            raise transport_errors[step["transport_error"]]("synthetic")
+        value = step["response"]
         if "delay_seconds" in value:
-
-            async def delay(_):
-                await asyncio.sleep(value["delay_seconds"])
-                return httpx.Response(value["status"], content=raw, headers=value["headers"])
-
-            return delay
-        return httpx.Response(value["status"], content=raw, headers=value["headers"])
+            await asyncio.sleep(value["delay_seconds"])
+        if "raw_hex" in value:
+            raw = bytes.fromhex(value["raw_hex"])
+        elif "raw" in value:
+            raw = value["raw"].encode("utf-8")
+        else:
+            payload = (fixtures[value["fixture"]] if "fixture" in value else value["body"]) | value.get("override", {})
+            for field in value.get("omit", []):
+                del payload[field]
+            raw = json.dumps(payload).encode("utf-8")
+        raw = raw.ljust(value.get("pad_to", 0))
+        headers = value["headers"]
+        if headers.get("Content-Encoding") == "gzip":
+            raw = gzip.compress(raw, mtime=0)
+        if "chunk_size" in value or "body_delay_seconds" in value or "body_error" in value:
+            size = value.get("chunk_size", len(raw) or 1)
+            chunks = [raw[offset : offset + size] for offset in range(0, len(raw), size)]
+            if "body_error" in value:
+                chunks.append(transport_errors[value["body_error"]]("synthetic"))
+            stream = Stream(*chunks, delay=value.get("body_delay_seconds", 0))
+            return httpx.Response(value["status"], headers=headers, stream=stream)
+        return httpx.Response(value["status"], headers=headers, content=raw)
 
     errors = {
         "invalid_code": sdk.PortalCodeInvalid,
@@ -53,10 +66,11 @@ def test_b01_b02_portable_http_examples(sdk, connect, run):
 
     async def exercise(case):
         steps = case["steps"]
-        script = Script(*(response(step) for step in steps))
+        script = Script(*(partial(response, step) for step in steps))
         observed = []
         scope = data["scope"] | case.get("scope", {})
-        timeout = {"exchange_timeout": case["budget_seconds"]} if "budget_seconds" in case else {}
+        budget = case.get("budget_seconds")
+        timeout = {} if budget is None else {"exchange_timeout": budget, "introspect_timeout": budget}
         headers = data["request_headers"]
         async with connect(
             script, service_key=headers["Authorization"].removeprefix("Bearer "), **scope, **timeout
