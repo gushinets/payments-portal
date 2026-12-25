@@ -10,6 +10,7 @@ import { Footer, FooterContent } from "./Footer";
 import { HeaderAccount } from "./HeaderAccount";
 import { HeaderNavigation } from "./HeaderNavigation";
 import { LocaleSwitcher } from "./LocaleSwitcher";
+import { WorkshopEntryScroll } from "./WorkshopLink";
 
 export async function SiteShell({
   children,
@@ -33,7 +34,7 @@ export async function SiteShell({
         }}
       >
         <header className="top-nav site-header">
-          <HeaderNavigation logo={messages.Footer.brand}>
+          <HeaderNavigation logo={messages.Footer.brand} workshops={messages.Catalog.workshops}>
             <Suspense fallback={null}>
               <LocaleSwitcher locale={locale} />
             </Suspense>
@@ -47,6 +48,7 @@ export async function SiteShell({
         <CookieBanner />
       </NextIntlClientProvider>
       <main id="main" tabIndex={-1} className="site-main">{children}</main>
+      <WorkshopEntryScroll />
       <Footer {...footer} />
     </div>
   );

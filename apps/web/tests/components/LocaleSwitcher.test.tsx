@@ -61,6 +61,17 @@ describe("LocaleSwitcher", () => {
     );
   });
 
+  it.each(["freelancer", "ai"])("keeps the %s workshop across all languages", async (workshop) => {
+    globalThis.__NEXT_INTL_PATHNAME__ = `/workshops/${workshop}`;
+    renderWithIntl(<LocaleSwitcher locale="en" />, { locale: "en", messages: enMessages });
+    await userEvent.setup().click(screen.getByLabelText(enMessages.Navigation.localeSwitcher.summaryAriaLabel
+      .replace("{language}", DISPLAY_NAME_BY_ROUTE_LOCALE.en)));
+    for (const locale of SUPPORTED_ROUTE_LOCALES) {
+      expect(screen.getByRole("link", { name: DISPLAY_NAME_BY_ROUTE_LOCALE[locale] }))
+        .toHaveAttribute("href", `/${locale}/workshops/${workshop}`);
+    }
+  });
+
   it("localizes presentation without replacing generated language names", async () => {
     const user = userEvent.setup();
     const { container } = renderWithIntl(<LocaleSwitcher locale="de" />, {

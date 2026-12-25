@@ -1,3 +1,4 @@
+import { WorkshopLink } from "./WorkshopLink";
 import { blogUrl } from "./navigation-links";
 import Image from "next/image";
 import LegalLink from "next/link";
@@ -121,8 +122,9 @@ export async function Footer({
   legalLinks,
   paymentMethods
 }: FooterContent) {
-  const [t, nav, auth] = await Promise.all([
-    getTranslations("Footer"), getTranslations("Navigation"), getTranslations("Auth.header")
+  const [t, nav, auth, workshops] = await Promise.all([
+    getTranslations("Footer"), getTranslations("Navigation"), getTranslations("Auth.header"),
+    getTranslations("Catalog.workshops")
   ]);
 
   return (
@@ -137,6 +139,8 @@ export async function Footer({
           <ul className="site-footer__links">
             <li><Link href="/">{t("home")}</Link></li>
             <li><Link href="/products">{t("catalog")}</Link></li>
+            <li><WorkshopLink workshop="freelancer">{workshops("freelancer")}</WorkshopLink></li>
+            <li><WorkshopLink workshop="ai">{workshops("ai")}</WorkshopLink></li>
             <li><a href={blogUrl}>{nav("blog")}</a></li>
             <li><Link href="/account">{auth("account")}</Link></li>
             <li><Link href="/welcome">{t("about")}</Link></li>

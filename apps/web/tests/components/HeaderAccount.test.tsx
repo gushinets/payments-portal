@@ -210,6 +210,7 @@ describe("header account session", () => {
 
       const accountLink = screen.getByRole("link", { name: /new@example.com/ });
       expect(accountLink).toBeVisible();
+      expect(accountLink).toHaveAttribute("href", "/ru/account");
       const expectedFocus = focus === "is left alone" ? accountLink
         : focus === "moves to another control" ? otherAction : document.body;
       expect(expectedFocus).toHaveFocus();

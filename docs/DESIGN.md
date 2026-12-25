@@ -90,7 +90,8 @@ these expectations with the corresponding implementation, retaining coverage.
   [catalog-preview.spec.ts](../apps/web/e2e/catalog-preview.spec.ts).
   Cover the six product destinations and the static About example in
   [portal-ru.spec.ts](../apps/web/e2e/portal-ru.spec.ts).
-- **1.3 — workshops.** Check workshop links and task focus on all six cards.
+- **1.3 — workshops.** Check workshop links, repeat navigation and task focus on all
+  six cards in [workshops.spec.ts](../apps/web/e2e/workshops.spec.ts).
 - **3 — Account Subscriptions.** Verify that the signed-in account shows owned
   products, current terms and supported actions. Keep the direct public Pricing
   route and its placeholder checks. **4.2 — Purchase and activation.** Verify
@@ -104,7 +105,9 @@ The indigo background, teal highlights, translucent cards and opaque raised
 surfaces replace the ANY-539 palette. The [shared UI](../apps/web/src/shared/ui/index.ts)
 provides form controls, compact cards and discovery controls. DEV-1070 uses
 them on Home C and the catalog, adds interim product descriptions and a
-localized About page, and updates header and footer navigation. See the [as-built handoff](product/ru-mvp.md) for existing
+localized About page, and updates header and footer navigation. DEV-1071 links
+both workshops from the header, footer and discovery cards. See the
+[as-built handoff](product/ru-mvp.md) for existing
 interactions and data sources.
 
 ### Font delivery

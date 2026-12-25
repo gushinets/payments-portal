@@ -1,6 +1,8 @@
 /* Tab and Shift+Tab scroll the focused control. Leave room for the sticky
    header above it and the focus ring at the bottom of the viewport. */
 .product-card,
+.catalog-item__workshop,
+.collection__step-title a,
 .ui-button,
 .chip,
 :where(.search-field, .form-field, .segmented-tabs) :is(button, input) {
@@ -50,6 +52,12 @@
     display: grid;
     grid-template-columns: minmax(0, 1fr);
     gap: var(--space-2);
+  }
+
+  .site-nav {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr);
+    gap: 0;
   }
 
   .site-nav__link {

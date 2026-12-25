@@ -22,8 +22,8 @@ baseline as each screen changes.
 
 | Surface | Implemented today | Target for DEV-1041 |
 | --- | --- | --- |
-| Home and menu | Home C, linked logo, fixed `https://anytoolai.ru/ru/blog`, language and account controls, mobile disclosure | Add workshop navigation in stage 1.3. |
-| Discovery | Six searchable tools, category links, interim product details and About at `/[locale]/welcome` | Add workshop tasks and full product instructions. |
+| Home and menu | Home C, linked logo, both workshops, fixed `https://anytoolai.ru/ru/blog`, language and account controls, mobile disclosure | Preserve workshop, Blog, language and account navigation as the redesign progresses. |
+| Discovery | Six searchable tools, category links, workshop tasks and workflows, interim product details and About at `/[locale]/welcome` | Add full product instructions. |
 | Guest account | Header dialog and direct account entry | Use the localized account page for sign-in and registration. Return to the original Portal action after authentication. |
 | Public `/[locale]/pricing` | Localized placeholder reachable by direct URL | Preserve direct access to the placeholder. |
 | Authenticated `/[locale]/account` | Purchase cards, access, usage and a shared billing Widget | Provide navigable Overview, Subscriptions, History and Profile sections for the signed-in user. |
@@ -38,8 +38,8 @@ baseline as each screen changes.
   existing product URLs working. The A/B/C switcher is for design review only.
 - Each compact card has a short description, a result example and one primary
   action linking to that product's Portal details. Show prices and remaining
-  usage only when applicable and backed by real data. DEV-1070 shows plain workshop labels.
-  Stage 1.3 adds workshop links above cards and in the main menu.
+  usage only when applicable and backed by real data. DEV-1071 links both
+  workshops from the main menu, footer and labels above discovery cards.
 - Selecting a workshop task scrolls to its card, highlights it and moves
   keyboard focus there. Provide four tasks in the Freelancer workshop and two
   in the AI Workshop. Users choose a mode inside the tool. Workshop tasks

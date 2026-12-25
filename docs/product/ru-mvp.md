@@ -57,6 +57,8 @@ confirmation through the separate Region Resolver remains planned.
 | --- | --- |
 | `/[locale]` | Home C with the six tools, search and task filters |
 | `/[locale]/products` | Short introduction and the same catalog |
+| `/[locale]/workshops/freelancer` | Four tasks and the workflow from brief to delivery |
+| `/[locale]/workshops/ai` | Two tasks and the workflow from a document to a prompt |
 | `/[locale]/welcome` | About both workshops, static Brief Decoder example and links to the localized catalog |
 | `/[locale]/products/[product_id]` | Public details, current LBX offer when available for a confirmed identity, authenticated review, preparation and payment entry |
 | `/[locale]/pricing` | Localized presentation-only not-ready state and home/products navigation |
@@ -126,7 +128,7 @@ the mockup's remote CSS import.
   commercial/access/usage readiness slots. The illustration is explicitly not
   a working extension interface. No install, web-app or execution destination
   is fabricated.
-- Pricing is localized public navigation and an honest not-ready page with
+- Pricing stays reachable by direct URL and shows a localized placeholder with
   localized metadata and safe home/products links. Its feature makes no API
   calls and displays no offers, prices, tariff names, billing periods,
   sellability, subscription/provider state or purchase controls.
@@ -150,10 +152,12 @@ documents remain drafts.
 1. Guests and signed-in users open the same six cards on Home C and the
    catalog. Each card opens local details. A current offer allows sign-in
    or authenticated review. Previously saved purchases retain recovery.
-   The logo returns home. The header contains the fixed
-   `https://anytoolai.ru/ru/blog` destination, language and account controls
-   in a disclosure at widths up to 1100px. The footer links to About and the
-   catalog separately from the six Russian legal documents.
+   The logo returns home. The header lists the Freelancer and AI workshops
+   before the fixed `https://anytoolai.ru/ru/blog` link, language and account
+   controls. A disclosure groups them at widths up to 1100px. The current
+   workshop is underlined and marked with `aria-current="page"`. The footer
+   lists both workshops after the catalog and before Blog. The six Russian
+   legal links remain separate.
 2. A signed-out user signs in or registers directly on `/[locale]/account`
    through the existing `AuthForm`. The header sign-in modal remains available.
 3. Registration requires explicit, initially unchecked personal-data and offer
@@ -313,6 +317,18 @@ mount. The URL keeps `category=analysis`, `client_texts`, `documents` or
 Missing or unknown categories show all tools. Clearing the category removes
 that parameter. Partial data, loading and retryable errors are independent of
 empty search results. The list supplies no prices or usage.
+
+DEV-1071 links each card's workshop label to the start of its localized
+workshop. Search and category stay on the discovery page. The first four tools
+belong to the Freelancer workshop and the last two to the AI workshop. Both
+pages use the registry without fetching commercial data. Selecting a task
+focuses and highlights just its card, leaving the URL and list intact. Tab
+reaches Open. Following the current workshop link in the header or footer
+clears selection and returns focus to the heading at the top.
+
+Both the card and the numbered workflow link to the same localized product
+description for guests and signed-in visitors. Users copy any material
+between tools themselves. No navigation action starts generation or purchase.
 
 Known details retain their example and catalog link on a missing product.
 A temporary failure offers retry. The provisional `document_summary` key

@@ -46,7 +46,7 @@ export function ProductCard({
 
   return (
     <>
-      {workshop && <span className="catalog-item__workshop">{workshop}</span>}
+      {workshop}
       <article
         className="product-card"
         id={id}

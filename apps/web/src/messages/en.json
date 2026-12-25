@@ -601,6 +601,31 @@
     "empty": "Nothing found",
     "emptyHint": "Try another word or choose “All”."
   },
+  "Workshop": {
+    "question": "What do you need to do?",
+    "tasks": {
+      "briefDecoder": "Decode a brief",
+      "proposalAi": "Write a proposal",
+      "clientUpdateWriter": "Message a client",
+      "acceptanceBuilder": "Deliver work",
+      "documentSummary": "Summarize a document",
+      "promptOptimizer": "Improve a prompt"
+    },
+    "freelancer": {
+      "lead": "Client work from brief to delivery. Results usually in 10–40 seconds."
+    },
+    "ai": {
+      "lead": "Boil a long document down to what matters and make a prompt precise. Results usually in 10–40 seconds.",
+      "collection": "From a document to a ready prompt",
+      "collectionLead": "Summarize the document and paste the summary into your prompt as context. Each tool also works on its own.",
+      "documentSummary": {
+        "step": "Boil the document down: gist, figures, action items."
+      },
+      "promptOptimizer": {
+        "step": "Turn a rough prompt into a precise one, with facts from the document."
+      }
+    }
+  },
   "Welcome": {
     "heading": "All your client work, fast and in one place",
     "intro": "AnytoolAI has two workshops. One helps you manage projects and communicate with clients. The other helps you read documents and give AI clearer instructions.",
