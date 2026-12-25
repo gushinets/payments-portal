@@ -125,6 +125,8 @@ test("the mobile disclosure preserves dialog and keyboard focus through resize a
   await expect(banner.getByRole("link", { name: ru.Navigation.blog })).toHaveCount(0);
   await toggle.click();
   const login = banner.getByRole("button", { name: ru.Auth.header.signIn });
+  await banner.locator("summary").click();
+  await expect(banner.locator("details")).toHaveAttribute("open", "");
   await login.click();
   const dialog = page.getByRole("dialog");
   await expect(dialog).toBeVisible();
@@ -150,4 +152,26 @@ test("closing a desktop login after narrowing returns focus to the visible menu 
   await page.keyboard.press("Escape");
   await expect(page.getByRole("dialog")).toHaveCount(0);
   await expect(banner.getByRole("button", { name: ru.Navigation.openMenu })).toBeFocused();
+});
+
+test("desktop language list closes on Escape and when tabbing to search", async ({ page }) => {
+  await page.setViewportSize({ width: 1280, height: 720 });
+  await page.route("**/api/catalog/products", (route) => route.fulfill({ json: { products: [] } }));
+  await page.goto("/ru/products");
+  await page.getByRole("button", { name: ru.CookieBanner.acceptAction }).click();
+  const languages = page.locator("header details");
+  const summary = languages.locator("summary");
+  await summary.press("Enter");
+  await page.keyboard.press("Tab");
+  await expect(languages.getByRole("link").first()).toBeFocused();
+  await page.keyboard.press("Escape");
+  await expect(languages).not.toHaveAttribute("open", "");
+  await expect(summary).toBeFocused();
+
+  await summary.press("Enter");
+  await languages.getByRole("link").last().press("Tab");
+  await expect(page.getByRole("button", { name: ru.Auth.header.signIn })).toBeFocused();
+  await page.keyboard.press("Tab");
+  await expect(page.getByRole("searchbox")).toBeFocused();
+  await expect(languages).not.toHaveAttribute("open", "");
 });

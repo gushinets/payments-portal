@@ -412,6 +412,7 @@
         "goalValue": "Web de la panadería",
         "deadline": "Plazo",
         "deadlineValue": "«antes de las fiestas»",
+        "deadlineWarning": "Hay que aclarar el plazo.",
         "budget": "Presupuesto",
         "budgetValue": "Sin especificar"
       },

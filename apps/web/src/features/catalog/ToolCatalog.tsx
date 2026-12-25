@@ -64,10 +64,15 @@ export function ToolCatalog() {
     const strip = filters.current;
     const active = strip?.querySelector('[aria-pressed="true"]');
     if (!strip || !active) return;
-    const bounds = strip.getBoundingClientRect();
-    const chip = active.getBoundingClientRect();
-    if (chip.left < bounds.left) strip.scrollLeft += chip.left - bounds.left;
-    else if (chip.right > bounds.right) strip.scrollLeft += chip.right - bounds.right;
+    const reveal = () => {
+      const bounds = strip.getBoundingClientRect();
+      const chip = active.getBoundingClientRect();
+      if (chip.left < bounds.left) strip.scrollLeft += chip.left - bounds.left;
+      else if (chip.right > bounds.right) strip.scrollLeft += chip.right - bounds.right;
+    };
+    reveal();
+    window.addEventListener("resize", reveal);
+    return () => window.removeEventListener("resize", reveal);
   }, [category]);
   const [query, setQuery] = useState("");
   const search = query.trim().toLocaleLowerCase(locale);

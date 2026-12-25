@@ -44,7 +44,15 @@ export function LocaleSwitcher({ locale }: { locale: RouteLocale }) {
   const destination = query ? `${pathname}?${query}` : pathname;
 
   return (
-    <details className="lang-switch locale-switcher">
+    <details
+      className="lang-switch locale-switcher"
+      onKeyDown={(event) => {
+        if (event.key !== "Escape" || !event.currentTarget.open) return;
+        event.preventDefault();
+        event.currentTarget.open = false;
+        event.currentTarget.querySelector("summary")?.focus();
+      }}
+    >
       <summary
         className="locale-switcher-summary"
         aria-label={t("summaryAriaLabel", {

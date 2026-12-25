@@ -412,6 +412,7 @@
         "goalValue": "Website einer Bäckerei",
         "deadline": "Termin",
         "deadlineValue": "„vor den Feiertagen“",
+        "deadlineWarning": "Frist noch zu klären.",
         "budget": "Budget",
         "budgetValue": "Nicht angegeben"
       },

@@ -412,6 +412,7 @@
         "goalValue": "Bakery website",
         "deadline": "Deadline",
         "deadlineValue": "“before the holidays”",
+        "deadlineWarning": "Deadline needs clarification.",
         "budget": "Budget",
         "budgetValue": "Not provided"
       },

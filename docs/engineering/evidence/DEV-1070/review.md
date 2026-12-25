@@ -71,8 +71,8 @@ Each set covers home, catalog, combined filters, Brief Decoder, Document
 Summary and About. Mobile sets also include the expanded menu. Captures
 used reduced motion, dismissed cookie notices and a hidden Next.js dev
 indicator. Desktop actions aligned within each row, card actions measured
-44px high, and no capture had horizontal page overflow. Compact previews
-fade at the bottom. Details display the full example. The mobile category
+44px high, and no capture had horizontal page overflow. In this initial pass, compact previews
+faded at the bottom. Details display the full example. The mobile category
 strip scrolls independently. Public-route axe scans included the cookie
 notice and checked for serious and critical findings.
 
@@ -294,7 +294,9 @@ fit horizontally. Browser tests exercised keyboard navigation, visible focus
 in forced colors, and touch activation. Axe found no `color-contrast`
 violations in the captured states. Separately measured 147 gradient-button,
 filter label/count and workshop-label cases that include the conditions axe
-could not resolve. The lowest text contrast was 4.70:1. Screenshots and
+could not resolve. The original manual results are invalid. The script
+misread fractional CSS `color(srgb … / …)` channels as integer RGB values
+and ignored the color alpha. This produced 92 ratios above 21:1. Screenshots and
 contrast results are in the local ignored `.harness/dev1070-followup.97rY53/`
 directory. The browser used the existing local Cabinet font copy.
 
@@ -302,3 +304,26 @@ The web component suite passed all 612 cases. The 46 web boundary checks,
 type checking, lint, the production build, documentation and architecture
 checks passed. All 24 targeted Portal Playwright cases and the three targeted
 Kernel web denial cases passed.
+
+## Accessibility corrections on 25 December 2026
+
+Rechecked the working changes against DEV-1070 `ceaa6022` with a local
+Next.js 16.4.6 production build, local fonts and simulated API responses.
+The 24 targeted desktop and mobile Chromium tests passed. The desktop
+language list closes on focus exit and Escape. Clicking sign-in below an
+expanded mobile language list still opens the dialog. Resizing from 844×390
+to 390×844 reveals the selected Prompts filter without moving search focus.
+
+Chromium accessibility snapshots of RU Home, Catalog, Brief Decoder and About
+include the clarification warning in the deadline definition. This verifies
+the browser's accessible text. Screen reader speech was not tested.
+
+Replaced the invalid manual contrast evidence with 156 RU/EN checks at
+1280×600 and 390×844 across Home, the filtered catalog and About. The check
+resolved CSS colors to RGBA using canvas, combined alpha with element opacity
+and composited against sampled backgrounds with text hidden. The minimum
+including gradient button endpoints was 4.70:1. The first inactive RU Home
+filter count measured 7.48:1 at 1280×600. On both RU catalog surfaces at
+390×844, 70 pixels below the top of the Prompt Optimizer frame, the strongest
+text pixel in the first 45 pixels of the task line rose from 2.86:1 to 16.52:1.
+These spot checks cover the reported examples only.

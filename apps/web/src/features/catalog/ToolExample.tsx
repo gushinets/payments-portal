@@ -7,14 +7,14 @@ type ToolKey = typeof tools[number]["key"];
 const statusIcon = { ok: "check", warn: "alert", miss: "close" } as const;
 
 function ResultRows({ rows }: {
-  rows: [string, string, "ok" | "warn" | "miss"][];
+  rows: [label: string, value: string, status: "ok" | "warn" | "miss", warning?: string][];
 }) {
   return (
     <dl className="preview__rows">
-      {rows.map(([label, value, status]) => (
+      {rows.map(([label, value, status, warning]) => (
         <div className="preview__row" key={label}>
           <dt>{label}</dt>
-          <dd>{value}</dd>
+          <dd>{value}{warning && <span className="visually-hidden"> {warning}</span>}</dd>
           <span className={`preview__status preview__status--${status}`} aria-hidden="true">
             <DiscoveryIcon name={statusIcon[status]} />
           </span>
@@ -43,7 +43,7 @@ function ExampleContent({ tool, standalone }: { tool: ToolKey; standalone: boole
         <div className="preview__bar"><span>{t("briefDecoder.bar")}</span></div>
         <ResultRows rows={[
           [t("briefDecoder.goal"), t("briefDecoder.goalValue"), "ok"],
-          [t("briefDecoder.deadline"), t("briefDecoder.deadlineValue"), "warn"],
+          [t("briefDecoder.deadline"), t("briefDecoder.deadlineValue"), "warn", t("briefDecoder.deadlineWarning")],
           [t("briefDecoder.budget"), t("briefDecoder.budgetValue"), "miss"]
         ]} />
         <p className="preview__foot">{example}</p>

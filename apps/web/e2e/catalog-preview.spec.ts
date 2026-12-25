@@ -336,3 +336,18 @@ for (const signedIn of [false, true]) {
     expect(purchases).toEqual([]);
   });
 }
+
+test("rotation keeps the selected category visible without moving focus", async ({ page }) => {
+  await page.setViewportSize({ width: 844, height: 390 });
+  await page.route("**/api/catalog/products", (route) => route.fulfill({ json: { products: [] } }));
+  await page.goto("/ru/products?category=prompts");
+  await page.getByRole("button", { name: ru.CookieBanner.acceptAction }).click();
+  const selected = page.getByRole("button", { pressed: true });
+  await expect(page.getByRole("article")).toHaveAttribute("id", "prompt_optimizer");
+  await page.evaluate(async () => { await document.fonts.ready; });
+  const search = page.getByRole("searchbox");
+  await search.focus();
+  await page.setViewportSize({ width: 390, height: 844 });
+  await expect(selected).toBeInViewport({ ratio: 1 });
+  await expect(search).toBeFocused();
+});

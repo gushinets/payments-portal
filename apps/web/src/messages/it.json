@@ -412,6 +412,7 @@
         "goalValue": "Sito del panificio",
         "deadline": "Scadenza",
         "deadlineValue": "“prima delle feste”",
+        "deadlineWarning": "Scadenza da chiarire.",
         "budget": "Budget",
         "budgetValue": "Non indicato"
       },

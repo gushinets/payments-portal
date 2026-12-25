@@ -412,6 +412,7 @@
         "goalValue": "Site da padaria",
         "deadline": "Prazo",
         "deadlineValue": "“antes das festas”",
+        "deadlineWarning": "É preciso esclarecer o prazo.",
         "budget": "Orçamento",
         "budgetValue": "Não informado"
       },

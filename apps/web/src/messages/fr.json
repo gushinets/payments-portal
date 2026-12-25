@@ -412,6 +412,7 @@
         "goalValue": "Site de la boulangerie",
         "deadline": "Délai",
         "deadlineValue": "« avant les fêtes »",
+        "deadlineWarning": "Délai à préciser.",
         "budget": "Budget",
         "budgetValue": "Non précisé"
       },

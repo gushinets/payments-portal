@@ -74,7 +74,14 @@ export function HeaderNavigation({ logo, children }: { logo: string; children: R
         <div className="site-nav">
           <a className="site-nav__link" href={blogUrl}>{t("blog")}</a>
         </div>
-        <div className="site-header__actions">{children}</div>
+        <div className="site-header__actions" onBlur={({ target, relatedTarget }) => {
+          // Collapsing the inline mobile list on pointer down would move the login button before click.
+          if (button.current?.getClientRects().length) return;
+          const languages = target.closest("details");
+          if (languages && !languages.contains(relatedTarget)) languages.open = false;
+        }}>
+          {children}
+        </div>
       </div>
     </nav>
   );

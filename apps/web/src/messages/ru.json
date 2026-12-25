@@ -412,6 +412,7 @@
         "goalValue": "Сайт пекарни",
         "deadline": "Срок",
         "deadlineValue": "«до праздников»",
+        "deadlineWarning": "Срок нужно уточнить.",
         "budget": "Бюджет",
         "budgetValue": "Не указано"
       },

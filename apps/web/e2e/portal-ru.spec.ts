@@ -567,6 +567,7 @@ test("home and catalog show a readable reply and expose their sample results", a
     const snapshot = await analysis.ariaSnapshot();
     expect(snapshot).toContain(brief.goalValue);
     expect(snapshot).toContain(brief.deadlineValue);
+    expect(snapshot).toContain(brief.deadlineWarning);
 
     const visual = main.getByRole("article", { name: writer.name }).locator(".product-card__preview");
     const reply = visual.getByText(writer.example, { exact: true });
@@ -584,4 +585,20 @@ test("home and catalog show a readable reply and expose their sample results", a
   const fullExample = main.getByRole("figure", { name: sampleLabel });
   await expect(fullExample.getByText(writer.incoming)).toBeVisible();
   await expect(fullExample.getByText(writer.example)).toBeVisible();
+});
+
+test("catalog samples and filter counts keep their full text opacity", async ({ page }, testInfo) => {
+  await page.setViewportSize(testInfo.project.use.isMobile ? { width: 390, height: 844 } : { width: 1280, height: 600 });
+  for (const route of ["/ru", "/ru/products"]) {
+    await page.goto(route);
+    const preview = page.locator("#prompt_optimizer .product-card__preview");
+    await expect(preview).toBeVisible();
+    await page.evaluate(async () => { await document.fonts.ready; });
+    await expect(preview).toHaveCSS("mask-image", "none");
+    const task = preview.getByText(ruMessages.Catalog.products.promptOptimizer.task, { exact: true });
+    expect(await task.evaluate((line) =>
+      line.getBoundingClientRect().bottom <= line.closest(".product-card__preview")!.getBoundingClientRect().bottom
+    )).toBe(true);
+    await expect(page.locator('.chip[aria-pressed="false"] .chip__count').first()).toHaveCSS("opacity", "1");
+  }
 });
