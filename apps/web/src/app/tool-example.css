@@ -1,0 +1,195 @@
+.preview {
+  width: 100%;
+  display: grid;
+  gap: 10px;
+  padding: var(--space-4);
+  border: 1px solid var(--border-decorative);
+  border-bottom: 0;
+  border-radius: 14px 14px 0 0;
+  background: var(--surface-preview);
+  font-size: var(--text-caption);
+  line-height: 1.45;
+  box-shadow: var(--shadow-preview);
+}
+
+.preview--standalone {
+  border-bottom: 1px solid var(--border-decorative);
+  border-radius: 14px;
+}
+
+.preview__bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-2);
+  color: var(--showcase-secondary);
+  font-size: var(--text-label);
+  font-weight: var(--weight-semibold);
+  letter-spacing: 0.02em;
+}
+
+.preview__meta {
+  color: var(--product-accent);
+  font-weight: var(--weight-semibold);
+  letter-spacing: 0;
+}
+
+.preview__rows {
+  display: grid;
+  gap: 6px;
+  margin: 0;
+}
+
+.preview__row {
+  display: grid;
+  grid-template-columns: 92px minmax(0, 1fr) auto;
+  align-items: center;
+  gap: var(--space-2);
+}
+.preview__row dt { color: var(--showcase-secondary); }
+
+.preview__row dd {
+  margin: 0;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.preview__status {
+  display: inline-grid;
+  place-items: center;
+  width: 18px;
+  height: 18px;
+  border-radius: 50%;
+}
+
+.preview__status .icon {
+  width: 12px;
+  height: 12px;
+  stroke-width: 2.4;
+}
+
+.preview__status--ok {
+  background: var(--green-bg);
+  color: var(--green);
+}
+
+.preview__status--warn {
+  background: var(--amber-bg);
+  color: var(--amber);
+}
+
+.preview__status--miss {
+  background: color-mix(in srgb, var(--red) 15%, transparent);
+  color: var(--red);
+}
+
+.preview__letter {
+  padding: 10px 12px;
+  border-radius: 10px;
+  background: var(--surf1);
+  color: var(--txt);
+  display: -webkit-box;
+  -webkit-line-clamp: 4;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
+}
+
+.preview__bubble {
+  justify-self: start;
+  max-width: 92%;
+  padding: 8px 12px;
+  border-radius: 12px 12px 12px 4px;
+  background: var(--surf2);
+  color: var(--showcase-secondary);
+}
+
+.preview__bubble--out {
+  justify-self: end;
+  border-radius: 12px 12px 4px 12px;
+  background: color-mix(in srgb, var(--product-accent) 20%, rgb(from var(--surface-preview) r g b / 60%));
+  color: var(--txt);
+}
+
+.preview__tabs {
+  display: flex;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+
+.preview__tab {
+  padding: 2px 8px;
+  border-radius: var(--radius-pill);
+  border: 1px solid var(--border);
+  color: var(--showcase-secondary);
+  font-size: 11px;
+}
+
+.preview__tab--on {
+  border-color: var(--product-accent);
+  color: var(--product-accent);
+}
+
+.preview__foot {
+  color: var(--product-accent);
+  font-weight: var(--weight-semibold);
+}
+.preview__letter--short { -webkit-line-clamp: 2; }
+
+.preview__points {
+  display: grid;
+  gap: 4px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+  color: var(--showcase-secondary);
+}
+
+.preview__points li {
+  display: grid;
+  grid-template-columns: 6px minmax(0, 1fr);
+  gap: 8px;
+  align-items: baseline;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.preview__points li::before {
+  content: "";
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: var(--product-accent);
+  transform: translateY(-1px);
+}
+
+.preview__code {
+  display: grid;
+  gap: 4px;
+  padding: 10px 12px;
+  border-radius: 10px;
+  border-left: 2px solid var(--product-accent);
+  background: var(--surface-control);
+  background: rgb(from var(--surface-control) r g b / 55%);
+  font-family: var(--font-mono);
+  font-size: 12px;
+  line-height: 1.5;
+  color: var(--txt);
+}
+
+.preview__code span {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.preview__code span:first-child { color: var(--product-accent); }
+
+/* Keep the complete example readable on the detail and About pages. */
+.preview, .preview__code, .preview__points { min-width: 0; }
+.preview--standalone :is(.preview__row dd, .preview__points li, .preview__code span) {
+  white-space: normal;
+  overflow: visible;
+}
+.preview--standalone .preview__letter { display: block; }

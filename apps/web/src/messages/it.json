@@ -6,7 +6,11 @@
     "localeSwitcher": {
       "summaryAriaLabel": "Scegli la lingua. Lingua attuale: {language}",
       "menuAriaLabel": "Scegli la lingua"
-    }
+    },
+    "blog": "Blog",
+    "openMenu": "Apri menu",
+    "closeMenu": "Chiudi menu",
+    "skip": "Vai al contenuto"
   },
   "Pricing": {
     "title": "Tariffe",
@@ -262,25 +266,18 @@
     "settingsAction": "Impostazioni"
   },
   "Home": {
-    "eyebrow": "Strumenti IA",
+    "eyebrow": "Strumenti web con IA",
     "hero": {
-      "heading": "Strumenti di IA per <em>il lavoro quotidiano</em>",
-      "description": "Esplora gli strumenti IA attivi e le condizioni attuali nei dettagli. Scegli uno strumento per la tua attività.",
-      "primaryAction": "Apri l’account",
-      "secondaryAction": "Scopri gli strumenti"
-    },
-    "products": {
-      "eyebrow": "Raccolta",
-      "title": "Strumenti di IA",
-      "description": "Strumenti IA pubblicati e relative condizioni in un unico posto.",
-      "action": "Tutti gli strumenti"
+      "heading": "Testi di lavoro in un minuto invece di una serata",
+      "description": "Analizza un brief, rispondi al cliente, riassumi un lungo documento o migliora un prompt. Ogni attività ha il suo strumento nel browser.",
+      "note": "Prove gratuite per ogni strumento, senza carta."
     }
   },
   "CatalogPreview": {
-    "partial": "Una parte del catalogo è temporaneamente non disponibile.",
-    "loading": "Caricamento prodotti…",
+    "partial": "Alcune condizioni di acquisto sono temporaneamente indisponibili.",
+    "loading": "Caricamento delle condizioni di acquisto…",
     "empty": "Nessun prodotto attivo disponibile.",
-    "failed": "Prodotti o offerte attuali non disponibili. Riprova.",
+    "failed": "Impossibile caricare le condizioni di acquisto. Riprova.",
     "retry": "Riprova",
     "notFound": "Questo prodotto non è disponibile.",
     "ambiguous": "Non disponibile: esistono più offerte approvate per questo prodotto.",
@@ -326,8 +323,8 @@
   "Catalog": {
     "page": {
       "eyebrow": "Catalogo",
-      "title": "Strumenti di IA",
-      "description": "Esplora i prodotti attivi e le loro condizioni di fatturazione attuali."
+      "title": "Tutti gli strumenti AnytoolAI",
+      "description": "Entrambi i laboratori in una pagina. Scegli un’attività o cerca uno strumento per nome."
     },
     "signInAction": "Apri l’account",
     "backToCatalog": "Torna ai prodotti",
@@ -356,8 +353,8 @@
       "documentSummary": {
         "name": "Document Summary",
         "type": "Estensione Chrome",
-        "tagline": "Riassunti istantanei di qualsiasi documento",
-        "description": "L’estensione riassume rapidamente documenti e pagine web senza passaggi manuali superflui.",
+        "tagline": "Riassunto del documento",
+        "description": "Estrae punti chiave, cifre, date e attività con i responsabili da un documento lungo.",
         "detail": {
           "previewCaption": "Documenti e i loro riassunti",
           "focus": {
@@ -372,13 +369,18 @@
             "title": "Meno passaggi manuali",
             "description": "Ti aiuta a ottenere un riassunto senza passaggi manuali superflui."
           }
-        }
+        },
+        "example": "Progetto pilota riuscito. 61% dei dialoghi risolti senza operatore, risposta in 20 secondi.",
+        "bar": "Riassunto",
+        "update": "Aggiornare la base entro il 20 marzo",
+        "decision": "Decidere sulle email entro il 25 marzo",
+        "summary": "6 cifre · 3 attività"
       },
       "promptOptimizer": {
         "name": "Prompt Optimizer",
         "type": "Estensione Chrome",
-        "tagline": "Migliora i prompt per l’IA con un clic",
-        "description": "L’estensione migliora i prompt nell’interfaccia che usi già e mostra esattamente cosa è cambiato.",
+        "tagline": "Miglioramento del prompt",
+        "description": "Aggiunge ruolo, dati, requisiti e formato della risposta e mostra le modifiche.",
         "detail": {
           "previewCaption": "Prompt e il loro miglioramento",
           "focus": {
@@ -393,10 +395,65 @@
             "title": "Modifiche visibili",
             "description": "L’estensione mostra esattamente cosa è migliorato nel tuo prompt."
           }
-        }
+        },
+        "example": "Gestisci i social di una scuola online.",
+        "bar": "Prompt migliorato",
+        "changes": "4 modifiche",
+        "task": "Compito: post Instagram sull’inizio del corso.",
+        "format": "Formato: solo il testo del post."
+      },
+      "briefDecoder": {
+        "name": "Brief Decoder",
+        "bar": "Brief decodificato",
+        "tagline": "Analisi del brief",
+        "description": "Individua i dati mancanti nel brief e prepara le domande per il cliente.",
+        "example": "4 domande di chiarimento",
+        "goal": "Obiettivo",
+        "goalValue": "Sito del panificio",
+        "deadline": "Scadenza",
+        "deadlineValue": "“prima delle feste”",
+        "deadlineWarning": "Scadenza da chiarire.",
+        "budget": "Budget",
+        "budgetValue": "Non indicato"
+      },
+      "proposalAi": {
+        "name": "ProposalAI",
+        "tagline": "Proposte per i clienti",
+        "description": "Scrivi una proposta basata sul brief e sulla tua esperienza.",
+        "example": "Ciao Anna, sarei felice di creare una pagina per il tuo studio di yoga con prenotazione semplice. Progetto pagine in Figma per piccole imprese…",
+        "bar": "Proposta",
+        "tone": "Tono cordiale"
+      },
+      "clientUpdateWriter": {
+        "name": "Client Update Writer",
+        "tagline": "Messaggi al cliente",
+        "description": "Scrivi aggiornamenti sul progetto con il tono giusto.",
+        "example": "Certo. Il blog è fuori dall’ambito concordato. Ti mando un preventivo oggi.",
+        "update": "Aggiornamento",
+        "replyDraft": "Bozza di risposta",
+        "prepaidRequest": "Richiesta di pagamento anticipato",
+        "incoming": "Possiamo aggiungere un blog e finire una settimana prima?"
+      },
+      "acceptanceBuilder": {
+        "name": "Acceptance Builder",
+        "tagline": "Criteri di accettazione",
+        "description": "Definisci i criteri di accettazione e verifica che il lavoro li rispetti.",
+        "example": "Soddisfa in parte le aspettative",
+        "bar": "Verifica del lavoro",
+        "scope": "Ambito",
+        "scopeValue": "rispettato",
+        "requirements": "Requisiti",
+        "requirementsValue": "in parte",
+        "completeness": "Completezza",
+        "completenessValue": "in parte"
       }
     },
-    "detailsAction": "Scopri di più"
+    "detailsAction": "Scopri di più",
+    "example": "Esempio di risultato",
+    "workshops": {
+      "freelancer": "Laboratorio freelance",
+      "ai": "Laboratorio IA"
+    }
   },
   "Footer": {
     "registrationNumbers": "INN (ИНН): {inn} · OGRNIP (ОГРНИП): {ogrnip}",
@@ -404,7 +461,14 @@
     "supportEmail": "Email di assistenza: <email>{supportEmail}</email>",
     "legalLinksAriaLabel": "Documenti legali in russo",
     "paymentMethodsTitle": "Metodi di pagamento supportati",
-    "paymentMethodsAriaLabel": "Metodi di pagamento"
+    "paymentMethodsAriaLabel": "Metodi di pagamento",
+    "brand": "AnytoolAI",
+    "about": "Informazioni sul servizio",
+    "service": "Sezioni",
+    "catalog": "Tutti gli strumenti",
+    "description": "IA per lavorare con clienti, documenti e prompt.",
+    "home": "Home",
+    "documents": "Documenti"
   },
   "Metadata": {
     "title": "AnytoolAI — Servizi digitali",
@@ -518,5 +582,69 @@
     "loading": "Autorizzazione…",
     "failed": "Autorizzazione non riuscita. Controlla la sessione e riprova.",
     "rateLimited": "Troppe richieste di autorizzazione. Riprova più tardi."
+  },
+  "Discovery": {
+    "title": "Catalogo",
+    "search": "Cerca uno strumento",
+    "clear": "Cancella ricerca",
+    "task": "Attività",
+    "categories": {
+      "all": "Tutti",
+      "analysis": "Analisi e verifica",
+      "client_texts": "Testi per clienti",
+      "documents": "Documenti",
+      "prompts": "Prompt"
+    },
+    "open": "Apri",
+    "openTool": "Apri {title}",
+    "count": "Strumenti trovati — {count}",
+    "empty": "Nessun risultato",
+    "emptyHint": "Prova un’altra parola o seleziona “Tutti”."
+  },
+  "Welcome": {
+    "heading": "Tutto il lavoro con i clienti in un unico posto",
+    "intro": "AnytoolAI offre due laboratori. Uno aiuta a gestire i progetti e a comunicare con i clienti. L’altro aiuta a leggere i documenti e a dare istruzioni precise all’IA.",
+    "action": "Apri il catalogo",
+    "audienceTitle": "A chi è rivolto",
+    "audience": "A freelance, piccoli studi e chiunque lavori con i testi e usi l’IA ogni giorno.",
+    "tasks": "Cosa puoi fare",
+    "workflow": "Come funziona",
+    "choose": "Scegli un’attività nel catalogo e apri lo strumento.",
+    "prepare": "Prepara il testo di partenza, ad esempio una mail del cliente o i tuoi appunti.",
+    "review": "Confronta il risultato con l’originale e modificalo prima dell’invio.",
+    "demo": "Esempio di risultato",
+    "input": "Cosa inserisci",
+    "brief": "Vorremmo un nuovo sito moderno per il nostro panificio, come quello dei concorrenti. Vogliamo lanciarlo prima delle feste. Ci mandi un preventivo.",
+    "briefLabel": "Brief del cliente",
+    "chooseTitle": "Scegli uno strumento",
+    "prepareTitle": "Prepara il testo",
+    "reviewTitle": "Verifica il risultato",
+    "note": "Senza carta. Ogni strumento ha un esempio.",
+    "output": "Cosa ottieni",
+    "collection": "Dal brief alla consegna",
+    "collectionLead": "Usa i quattro strumenti in sequenza o separatamente.",
+    "step": "Passo {n}",
+    "briefDecoder": {
+      "title": "Brief vago",
+      "text": "Individua i dati mancanti nel brief e prepara le domande per il cliente.",
+      "step": "Analisi del brief"
+    },
+    "proposalAi": {
+      "title": "Proposta",
+      "text": "Scrivi una proposta basata sul brief e sulla tua esperienza.",
+      "step": "Proposte per i clienti"
+    },
+    "clientUpdateWriter": {
+      "title": "Messaggi",
+      "text": "Scrivi aggiornamenti sul progetto con il tono giusto.",
+      "step": "Messaggi al cliente"
+    },
+    "acceptanceBuilder": {
+      "title": "Consegna",
+      "text": "Definisci i criteri di accettazione e verifica che il lavoro li rispetti.",
+      "step": "Criteri di accettazione"
+    },
+    "ai": "Trova scadenze e responsabili in un rapporto o trasforma un’idea in un prompt preciso.",
+    "freelancer": "Analizza il brief, prepara una proposta, comunica i progressi e controlla il lavoro prima di consegnarlo."
   }
 }

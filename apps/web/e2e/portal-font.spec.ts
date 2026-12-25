@@ -38,9 +38,9 @@ async function checkRenderedFonts(page: Page, testInfo: TestInfo, locale: "ru" |
 
   const expectedFonts = {
     "main h1": ["Noto Sans"],
-    "main h1 em": ["Noto Sans"],
+    ".home-hero__note": locale === "ru" ? ["DM Sans", "Noto Sans"] : ["DM Sans"],
     "main p": locale === "ru" ? ["DM Sans", "Noto Sans"] : ["DM Sans"],
-    ".logo": ["DM Sans"],
+    ".brand": ["DM Sans"],
     "#display-latin": ["Noto Sans"],
     "#display-cyrillic": ["Noto Sans"],
     "#body-latin": ["DM Sans"],
@@ -127,7 +127,7 @@ for (const locale of ["ru", "en"] as const) {
       if (!fallback) expect((await request.response())?.ok()).toBe(true);
       await expect(heading).toBeInViewport({ ratio: 1 });
       // Glyphs can extend beyond the tight display line box. Check the actual
-      // text against its neighbours, including the second line in <em>.
+      // text against its neighbours, including wrapped lines.
       const layout = await heading.evaluate((el) => {
         const range = document.createRange();
         range.selectNodeContents(el);

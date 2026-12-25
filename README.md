@@ -204,6 +204,7 @@ same `ru` contour, with `ru` as the default locale:
 ```text
 /[locale]
 /[locale]/products
+/[locale]/welcome
 /[locale]/products/[product_id]
 /[locale]/pricing
 /[locale]/account
@@ -227,8 +228,11 @@ The transitional pre-production `/{locale}/auth-checkout` and
 routes because there is no production compatibility obligation for them. Future
 production route changes require their own compatibility decision.
 
-Product discovery uses the Portal catalog API. The `[product]` route segment
-receives a real `product_id`. Existing generated auth contracts and canonical
+Home and the catalog share six localized tool presentations. Product details
+read the Portal catalog API. The `[product]` segment accepts a source
+`product_id` or the presentation-only `document_summary` key. The localized
+`/[locale]/welcome` page introduces both workshops and links to the catalog.
+Existing generated auth contracts and canonical
 legal assets retain their ownership. Future web-consumed Portal APIs follow the
 ANY-541 backend Pydantic → named OpenAPI → repository generation → generated
 TypeScript wire contracts → shared API transport trust boundary.

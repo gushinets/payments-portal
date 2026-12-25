@@ -1,5 +1,5 @@
 import AxeBuilder from "@axe-core/playwright";
-import { expect, test } from "./portal-test";
+import { expect, openHeader, test } from "./portal-test";
 import { capturePortalScreenshot } from "./visual-review";
 import type { Locator, Page, TestInfo } from "@playwright/test";
 
@@ -29,6 +29,9 @@ const portalRoutes = [
   "/ru",
   "/ru/products",
   "/ru/pricing",
+  "/ru/welcome",
+  "/ru/products/document_summary",
+  "/ru/products/prompt_optimizer",
   "/ru/products/document-summary",
   "/ru/products/prompt-optimizer",
   "/ru/account"
@@ -114,7 +117,7 @@ async function expectPortalBoundary(
   await expect(main).not.toContainText(
     /\d[\d\s.,]*\s*(?:₽|руб|RUB|€|\$)|[€$₽]\s*\d/i
   );
-  await expect(main).not.toContainText(/\b(?:free|pro|default)\b|бесплатн[а-яё]*|по умолчанию/i);
+  expect((await main.innerText()).replace(ruMessages.Home.hero.note, "")).not.toMatch(/\b(?:free|pro|default)\b|бесплатн[а-яё]*|по умолчанию/i);
   await expect(main).not.toContainText(
     /(?:^|\D)0\s*(?:\/\s*\d+|(?:из|of)\s+\d+|(?:запрос|использован|usage|quota))/i
   );
@@ -176,8 +179,11 @@ for (const route of portalRoutes) {
       ).toBeVisible();
     }
     if (route === "/ru" || route === "/ru/products") {
-      await expect(page.getByRole("main").getByRole("status")).toHaveText(ruMessages.CatalogPreview.empty);
-      await expect(page.getByRole("main").getByRole("article")).toHaveCount(0);
+      await expect(page.getByRole("main").getByRole("article")).toHaveCount(6);
+    } else if (route.includes("/products/")) {
+      const known = route.includes("_");
+      await expect(page.getByText(ruMessages.CatalogPreview.notFound)).toHaveCount(known ? 0 : 1);
+      await expect(page.getByText(ruMessages.Purchase.guest)).toHaveCount(0);
     }
     expect(traffic.apiRequests.filter((request) => !request.startsWith("GET /api/catalog/products"))).toEqual([]);
 
@@ -185,7 +191,55 @@ for (const route of portalRoutes) {
   });
 }
 
-test("home preserves account entry and discovery with an empty technical catalog", async ({
+test("About uses a static example and both actions open the catalog", async ({ page }, testInfo) => {
+  const traffic = observePortalTraffic(page);
+  await page.goto("/ru/welcome");
+  const main = page.getByRole("main");
+  const { Welcome, Catalog, CookieBanner } = ruMessages;
+  await expect(main.getByRole("heading", { level: 1 })).toHaveText(Welcome.heading);
+  for (const name of Object.values(Catalog.workshops)) {
+    await expect(main.getByRole("heading", { name, exact: true })).toBeVisible();
+  }
+  await expect(main.locator(".landing-steps > li")).toHaveCount(3);
+  await expect(main.locator(".collection a")).toHaveCount(4);
+  await expect(main.locator(".io .preview__rows dt")).toHaveCount(3);
+  await expect(main).toContainText(Welcome.brief);
+  await expect(main).toContainText(Catalog.products.briefDecoder.example);
+  await expect(main.locator("form, button, input")).toHaveCount(0);
+  await page.getByRole("button", { name: CookieBanner.acceptAction, exact: true }).click();
+  expect(traffic.apiRequests).toEqual([]);
+  const actions = main.getByRole("link", { name: Welcome.action });
+  await expect(actions).toHaveCount(2);
+  if (testInfo.project.use.hasTouch) {
+    await actions.last().tap();
+  } else {
+    await actions.first().focus();
+    await page.keyboard.press("Enter");
+  }
+  await expect(page).toHaveURL(/\/ru\/products$/);
+  await expect(main.getByRole("article")).toHaveCount(6);
+});
+
+test("About tool cards retain visible keyboard focus in forced colors", async ({ page }, testInfo) => {
+  await page.emulateMedia({ forcedColors: "active" });
+  await page.goto("/ru/welcome");
+  await page.getByRole("button", { name: ruMessages.CookieBanner.acceptAction, exact: true }).click();
+  await page.evaluate(async () => { await document.fonts.ready; });
+
+  const main = page.getByRole("main");
+  const cards = main.locator(".collection__step");
+  await expect(cards).toHaveCount(4);
+  await main.getByRole("link", { name: ruMessages.Welcome.action }).last().focus();
+  for (const card of await cards.all()) {
+    await page.keyboard.press("Tab");
+    await expect(card.getByRole("link")).toBeFocused();
+    await expect(card).toHaveCSS("outline-style", "solid");
+    await expect(card).toHaveCSS("outline-width", "2px");
+  }
+  await capturePortalScreenshot(page, testInfo, "welcome-forced-colors-focus", "local-ofl", cards.last());
+});
+
+test("home provides keyboard discovery with an empty technical catalog", async ({
   page
 }, testInfo) => {
   const traffic = observePortalTraffic(page);
@@ -194,49 +248,35 @@ test("home preserves account entry and discovery with an empty technical catalog
   const main = page.getByRole("main");
   const heading = main.getByRole("heading", {
     level: 1,
-    name: ruMessages.Home.hero.heading.replace(/<\/?em>/g, ""),
+    name: ruMessages.Home.hero.heading,
     exact: true
   });
   const hero = main.locator("section").filter({ has: page.getByRole("heading", { level: 1 }) });
   await expect(heading).toBeVisible();
   await expect(hero.getByText(ruMessages.Home.hero.description, { exact: true })).toBeVisible();
-  await expect(hero.getByRole("link")).toHaveText([
-    ruMessages.Home.hero.primaryAction,
-    ruMessages.Home.hero.secondaryAction
-  ]);
-  const accountAction = hero.getByRole("link", { name: ruMessages.Home.hero.primaryAction });
-  const discoveryAction = hero.getByRole("link", { name: ruMessages.Home.hero.secondaryAction });
-  await expect(accountAction).toHaveAttribute("href", "/ru/account");
-  await expect(discoveryAction).toHaveAttribute("href", "#products");
-
+  await expect(hero.getByText(ruMessages.Home.hero.note)).toBeVisible();
+  await expect(hero.getByRole("link")).toHaveCount(0);
   const discovery = main.locator("#products");
-  await expect(discovery.getByRole("heading", {
-    level: 2,
-    name: ruMessages.Home.products.title,
-    exact: true
-  })).toBeVisible();
-  await expect(discovery.getByRole("link", { name: ruMessages.Home.products.action, exact: true }))
-    .toHaveAttribute("href", "/ru/products");
-  await expect(discovery.getByRole("status")).toHaveText(ruMessages.CatalogPreview.empty);
-  await expect(discovery.getByRole("article")).toHaveCount(0);
+  await expect(discovery.getByRole("heading", { level: 2, name: ruMessages.Discovery.title })).toBeVisible();
+  await expect(discovery.getByRole("article")).toHaveCount(6);
   await expect(main).not.toContainText(/Proposal Checker|Scope Guard|следующий инструмент|лист ожидания/i);
-
-  const navigation = page.getByRole("navigation", { name: ruMessages.Navigation.mainAriaLabel });
-  await expectKeyboardFocus(page, navigation.getByRole("link", { name: ruMessages.Navigation.products, exact: true }));
-  await expectKeyboardFocus(page, accountAction);
-  await expectKeyboardFocus(page, discoveryAction);
+  await expectKeyboardFocus(page, discovery.getByRole("searchbox"));
+  await expectKeyboardFocus(page, discovery.getByRole("link", { name: /Brief Decoder/ }));
   await page.keyboard.press("Enter");
-  await expect(page).toHaveURL(/\/ru#products$/);
-  await expect(discovery.getByRole("heading", { level: 2 })).toBeInViewport();
+  await expect(page).toHaveURL(/\/ru\/products\/brief_decoder$/);
+  await expect(main.getByRole("heading", { level: 1, name: "Brief Decoder" })).toBeVisible();
   await expectNoHorizontalOverflow(page);
   expect(traffic.apiRequests).toContain("GET /api/catalog/products");
   await expectPortalBoundary(page, traffic, testInfo);
 });
 
-for (const authenticated of [false, true]) {
-  test(`home account entry and product purchase controls preserve account navigation (authenticated: ${authenticated})`, async ({
+for (const [authenticated, entry] of [
+  [false, "/ru"], [false, "/ru/products"], [true, "/ru"], [true, "/ru/products"]
+] as const) {
+  test(`all six tools remain readable without commercial entries from ${entry} (authenticated: ${authenticated})`, async ({
     page
   }) => {
+    const traffic = observePortalTraffic(page);
     const email = "cta-portal@example.com";
     if (authenticated) {
       await page.addInitScript(() => {
@@ -260,35 +300,39 @@ for (const authenticated of [false, true]) {
       });
     }
 
-    for (const pathname of ["/ru", "/ru/products/proposal_ai"]) {
-      await page.goto(pathname, { waitUntil: "networkidle" });
-      if (pathname === "/ru") {
-        await page.getByRole("button", { name: ruMessages.CookieBanner.acceptAction, exact: true }).click();
-      }
-      const main = page.getByRole("main");
-      let accountAction: Locator;
-      if (pathname === "/ru") {
-        accountAction = main.getByRole("link", { name: ruMessages.Catalog.signInAction, exact: true });
-      } else {
-        const purchase = main.getByRole("region", { name: ruMessages.Purchase.title });
-        if (authenticated) {
-          await expect(purchase.getByRole("button", { name: ruMessages.Purchase.buy, exact: true })).toBeDisabled();
-          await expect(purchase.getByRole("button", { name: ruMessages.Billing.open, exact: true })).toHaveCount(0);
-          accountAction = page.getByRole("navigation", { name: ruMessages.Navigation.mainAriaLabel })
-            .getByRole("link", { name: `${email} ${ruMessages.Auth.header.accountArea}`, exact: true });
-        } else {
-          accountAction = purchase.getByRole("link", { name: ruMessages.Purchase.signIn, exact: true });
-        }
-      }
+    const main = page.getByRole("main");
+    const tools = [
+      ["brief_decoder", ruMessages.Catalog.products.briefDecoder],
+      ["proposal_ai", ruMessages.Catalog.products.proposalAi],
+      ["client_update_writer", ruMessages.Catalog.products.clientUpdateWriter],
+      ["acceptance_builder", ruMessages.Catalog.products.acceptanceBuilder],
+      ["document_summary", ruMessages.Catalog.products.documentSummary],
+      ["prompt_optimizer", ruMessages.Catalog.products.promptOptimizer]
+    ] as const;
+    await page.goto(entry);
+    await page.getByRole("button", { name: ruMessages.CookieBanner.acceptAction }).click();
+    for (const [id, product] of tools) {
+      if (new URL(page.url()).pathname !== entry) await page.goto(entry);
+      const link = main.getByRole("link", { name: `Открыть ${product.name}` });
+      await expect(link).toHaveAttribute("href", `/ru/products/${id}`);
+      await link.click();
+      await expect(page).toHaveURL(new RegExp(`/ru/products/${id}$`));
+      await expect(main.getByRole("heading", { level: 1, name: product.name })).toBeVisible();
+      await expect(main.getByText(product.example)).toBeVisible();
+      await expect(main.getByText(ruMessages.CatalogPreview.loading)).toHaveCount(0);
+      await expect(main.getByText(ruMessages.CatalogPreview.notFound)).toHaveCount(0);
+      await expect(main.getByText(ruMessages.Purchase.guest)).toHaveCount(0);
+      await expect(main.getByRole("button", { name: ruMessages.Purchase.buy })).toHaveCount(0);
+      await main.getByRole("link", { name: ruMessages.Catalog.backToCatalog }).click();
+      await expect(page).toHaveURL(/\/ru\/products$/);
+    }
+    expect(traffic.apiRequests.filter((request) => !/^(GET|HEAD|OPTIONS) /.test(request))).toEqual([]);
+    if (authenticated) {
+      const accountAction = (await openHeader(page)).getByRole("link", { name: new RegExp(email) });
       await expect(accountAction).toHaveAttribute("href", "/ru/account");
       await accountAction.click();
-      await expect(page).toHaveURL(/\/ru\/account$/);
-      if (authenticated) {
-        await expect(main.getByText(email, { exact: true })).toBeVisible();
-        await expect(main.getByRole("heading", { name: ruMessages.Account.title, exact: true })).toBeVisible();
-      } else {
-        await expect(main.getByRole("heading", { name: "Вход или регистрация", exact: true })).toBeVisible();
-      }
+      await expect(main.getByText(email, { exact: true })).toBeVisible();
+      await expect(main.getByRole("heading", { name: ruMessages.Account.title, exact: true })).toBeVisible();
     }
   });
 }
@@ -430,26 +474,24 @@ test("RU Portal navigation, product discovery and account forms remain usable at
   await page.goto("/ru", { waitUntil: "networkidle" });
   await page.getByRole("button", { name: "Принять", exact: true }).click();
 
-  const navigation = page.getByRole("navigation", { name: "Основная навигация" });
-  await expect(navigation.getByRole("button", { name: "Войти", exact: true })).toBeEnabled();
-  const catalogLink = navigation.getByRole("link", { name: "AI-утилиты", exact: true });
-  await expect(catalogLink).toBeInViewport();
   await expectMobileLayout(page, testInfo, "home");
-  await catalogLink.click();
+  const banner = await openHeader(page);
+  await expect(banner.getByRole("button", { name: "Войти", exact: true })).toBeEnabled();
+  await page.keyboard.press("Escape");
+  await page.getByRole("link", { name: /Brief Decoder/ }).click();
+  await page.getByRole("link", { name: ruMessages.Catalog.backToCatalog }).click();
   await expect(page).toHaveURL(/\/ru\/products$/);
 
   const main = page.getByRole("main");
-  await expect(main.getByRole("heading", { level: 1, name: "AI-утилиты" })).toBeVisible();
-  await expect(main.getByRole("status")).toHaveText(ruMessages.CatalogPreview.empty);
-  await expectMobileLayout(page, testInfo, "catalog-empty");
-  await page.goto("/ru/products/proposal_ai", { waitUntil: "networkidle" });
-  await expect(main.getByRole("heading", { level: 1, name: ruMessages.CatalogPreview.productTitle })).toBeVisible();
-  await expect(main.getByRole("status")).toHaveText(ruMessages.CatalogPreview.notFound);
-  await expectMobileLayout(page, testInfo, "product-not-found");
-
-  await expectKeyboardFocus(page, main.getByRole("link", { name: ruMessages.Purchase.signIn, exact: true }));
-  await page.keyboard.press("Enter");
-  await expect(page).toHaveURL(/\/ru\/account$/);
+  await expect(main.getByRole("heading", { level: 1, name: ruMessages.Catalog.page.title })).toBeVisible();
+  await expect(main.getByRole("article")).toHaveCount(6);
+  await expectMobileLayout(page, testInfo, "catalog");
+  await main.getByRole("link", { name: /ProposalAI/ }).click();
+  await expect(main.getByRole("heading", { level: 1, name: "ProposalAI" })).toBeVisible();
+  await expect(main.getByText(ruMessages.Catalog.products.proposalAi.example)).toBeVisible();
+  await expectMobileLayout(page, testInfo, "product-example");
+  await expectKeyboardFocus(page, main.getByRole("link", { name: ruMessages.Catalog.backToCatalog }));
+  await page.goto("/ru/account");
   await expect(main.getByRole("heading", { name: "Вход или регистрация" })).toBeVisible();
   await expectKeyboardFocus(page, main.getByLabel("Email"));
   await main.getByLabel("Email").fill("mobile-portal@example.com");
@@ -472,4 +514,91 @@ test("RU Portal navigation, product discovery and account forms remain usable at
   await expect(main.getByRole("button", { name: "Создать аккаунт", exact: true })).toBeEnabled();
   await expectMobileLayout(page, testInfo, "account-registration");
   await expectPortalBoundary(page, traffic, testInfo);
+});
+
+test("discovery keeps controls clear of the cookie notice and exposes all six sample formats", async ({ page }, testInfo) => {
+  const mobile = testInfo.project.use.isMobile;
+  await page.setViewportSize(mobile ? { width: 390, height: 844 } : { width: 1280, height: 600 });
+  await page.goto("/ru");
+  const main = page.getByRole("main");
+  const notice = page.locator(".cookie-banner");
+  await expect(notice).toBeVisible();
+  await expect(main.getByRole("article")).toHaveCount(6);
+  await page.evaluate(async () => { await document.fonts.ready; });
+  const box = await notice.boundingBox();
+  const search = await main.getByRole("searchbox").boundingBox();
+  expect(box!.y + box!.height).toBeLessThanOrEqual(search!.y);
+  await notice.getByRole("button").click();
+  await expect(page.locator("header .brand")).toHaveAttribute("aria-current", "page");
+  await page.getByRole("link", { name: ruMessages.Navigation.skip }).press("Enter");
+  await expect(main).toBeFocused();
+  await expect(main.locator(".product-grid > li.catalog-item > article")).toHaveCount(6);
+  await expect(main.locator(".product-card__preview dl")).toHaveCount(2);
+  await expect(main.locator(".product-card__preview .preview__letter")).toHaveCount(2);
+  await expect(main.locator(".product-card__preview .preview__bubble")).toHaveCount(1);
+  await expect(main.locator(".product-card__preview .preview__code span")).toHaveCount(3);
+  await main.getByRole("searchbox").fill("Decoder Разбор");
+  await expect(main.getByRole("article")).toHaveAttribute("id", "brief_decoder");
+  await main.getByRole("searchbox").fill("zzz999");
+  await expect(main.getByRole("heading", { name: ruMessages.Discovery.empty })).toBeVisible();
+  await expect(main.getByText(ruMessages.Discovery.emptyHint)).toBeVisible();
+});
+
+test("home and catalog show a readable reply and expose their sample results", async ({ page }, testInfo) => {
+  const mobile = testInfo.project.use.isMobile;
+  await page.setViewportSize(mobile ? { width: 390, height: 844 } : { width: 1280, height: 600 });
+  const writer = ruMessages.Catalog.products.clientUpdateWriter;
+  const sampleLabel = ruMessages.Catalog.example;
+  const main = page.getByRole("main");
+
+  for (const route of ["/ru", "/ru/products"]) {
+    await page.goto(route);
+    await expect(main.getByRole("article")).toHaveCount(6);
+    await page.evaluate(async () => { await document.fonts.ready; });
+
+    for (const { name, example } of Object.values(ruMessages.Catalog.products)) {
+      const card = main.getByRole("article", { name });
+      const sample = card.getByRole("figure", { name: sampleLabel });
+      expect(await sample.ariaSnapshot()).toContain(example);
+    }
+
+    const brief = ruMessages.Catalog.products.briefDecoder;
+    const analysis = main.getByRole("article", { name: brief.name }).getByRole("figure", { name: sampleLabel });
+    const snapshot = await analysis.ariaSnapshot();
+    expect(snapshot).toContain(brief.goalValue);
+    expect(snapshot).toContain(brief.deadlineValue);
+    expect(snapshot).toContain(brief.deadlineWarning);
+
+    const visual = main.getByRole("article", { name: writer.name }).locator(".product-card__preview");
+    const reply = visual.getByText(writer.example, { exact: true });
+    const firstLineFits = await reply.evaluate((element) => {
+      const range = document.createRange();
+      range.selectNodeContents(element);
+      const firstLine = range.getClientRects()[0];
+      const frame = element.closest(".product-card__preview")!.getBoundingClientRect();
+      return firstLine.bottom <= frame.bottom;
+    });
+    expect(firstLineFits).toBe(true);
+  }
+
+  await page.goto("/ru/products/client_update_writer");
+  const fullExample = main.getByRole("figure", { name: sampleLabel });
+  await expect(fullExample.getByText(writer.incoming)).toBeVisible();
+  await expect(fullExample.getByText(writer.example)).toBeVisible();
+});
+
+test("catalog samples and filter counts keep their full text opacity", async ({ page }, testInfo) => {
+  await page.setViewportSize(testInfo.project.use.isMobile ? { width: 390, height: 844 } : { width: 1280, height: 600 });
+  for (const route of ["/ru", "/ru/products"]) {
+    await page.goto(route);
+    const preview = page.locator("#prompt_optimizer .product-card__preview");
+    await expect(preview).toBeVisible();
+    await page.evaluate(async () => { await document.fonts.ready; });
+    await expect(preview).toHaveCSS("mask-image", "none");
+    const task = preview.getByText(ruMessages.Catalog.products.promptOptimizer.task, { exact: true });
+    expect(await task.evaluate((line) =>
+      line.getBoundingClientRect().bottom <= line.closest(".product-card__preview")!.getBoundingClientRect().bottom
+    )).toBe(true);
+    await expect(page.locator('.chip[aria-pressed="false"] .chip__count').first()).toHaveCSS("opacity", "1");
+  }
 });

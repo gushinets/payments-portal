@@ -1,6 +1,6 @@
 "use client";
 
-import { Search, X } from "lucide-react";
+import { DiscoveryIcon } from "./DiscoveryIcon";
 import { useId, useRef } from "react";
 import { Button, ButtonVariant } from "./Button";
 import { accentStyle, type ProductMark } from "./ProductCard";
@@ -28,7 +28,7 @@ export function TaskNavigation({ label, tasks, onSelect }: TaskNavigationProps) 
               style={accentStyle(accent)}
               onClick={() => onSelect(id)}
             >
-              <span className="product-mark" aria-hidden="true">{icon}</span>
+              <span className="product-icon product-icon--sm" aria-hidden="true">{icon}</span>
               <span>{label}</span>
             </Button>
           </li>
@@ -49,11 +49,11 @@ type SearchFieldProps = {
 export function SearchField({ label, placeholder, clearLabel, value, onChange }: SearchFieldProps) {
   const input = useRef<HTMLInputElement>(null);
   return (
-    <div className="discovery-search" role="search" aria-label={label}>
-      <Search size={18} aria-hidden="true" />
+    <div className="search-field" role="search" aria-label={label}>
+      <DiscoveryIcon name="search" />
       <input
         ref={input}
-        className="input"
+        className="control"
         type="search"
         aria-label={label}
         autoComplete="off"
@@ -70,7 +70,7 @@ export function SearchField({ label, placeholder, clearLabel, value, onChange }:
             input.current?.focus();
           }}
         >
-          <X size={18} aria-hidden="true" />
+          <DiscoveryIcon name="close" />
         </button>
       )}
     </div>
@@ -86,13 +86,12 @@ type CategoryFilterProps = {
 
 export function CategoryFilter({ label, categories, value, onChange }: CategoryFilterProps) {
   return (
-    <div className="category-filter" role="group" aria-label={label}>
+    <div className="chip-group" role="group" aria-label={label}>
       {categories.map(({ id, label, count }) => (
-        <Button
+        <button
           key={id}
           type="button"
-          variant={ButtonVariant.Secondary}
-          className="category-button"
+          className="chip"
           aria-pressed={id === value}
           onFocus={({ currentTarget }) => {
             if (currentTarget.matches(":focus-visible")) {
@@ -102,8 +101,8 @@ export function CategoryFilter({ label, categories, value, onChange }: CategoryF
           onClick={() => onChange(id)}
         >
           <span>{label}</span>
-          {count != null && <span className="category-count">{count}</span>}
-        </Button>
+          {count != null && <span className="chip__count">{count}</span>}
+        </button>
       ))}
     </div>
   );

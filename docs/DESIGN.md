@@ -1,7 +1,7 @@
 # Design System
 
 Status: authoritative entry point
-Last updated: 2026-12-22
+Last updated: 2026-12-23
 
 Bundle 3 is the Portal's single design system. For a DEV-1041 delivery ticket,
 use the planned direction below on the affected screens. For maintenance of
@@ -83,31 +83,28 @@ these expectations with the corresponding implementation, retaining coverage.
   [legal link](../apps/web/e2e/auth-legal-links.spec.ts) journeys. Preserve
   [password recovery](../apps/web/e2e/password-reset.spec.ts) and
   [verification](../apps/web/e2e/email-verification.spec.ts) coverage.
-- **2.1.1 — navigation.** Replace the two-link expectation in
-  [HeaderNavigation.test.tsx](../apps/web/tests/components/HeaderNavigation.test.tsx)
-  and the old menu checks in `public-routes.spec.ts`. Check keyboard access,
-  [narrow layouts](../apps/web/e2e/header-responsive.spec.ts), locale-aware
-  destinations and the fixed Blog link.
-- **2.1.2, 2.4 and 3.3 — discovery.** Update home actions in `portal-ru.spec.ts`
-  and catalog expectations in [catalog-preview.spec.ts](../apps/web/e2e/catalog-preview.spec.ts).
-  Cover combined search and filtering, shared category links, empty and partial
-  results, navigation to both workshops, and task focus on all six cards.
-  Check that a task selection stays on the page and that each card opens
-  the correct product details.
-- **3.5 — Subscriptions.** Replace `public-routes.spec.ts` assertions for the
-  placeholder and absence of offers with checks for eligible individual offers
-  and unavailable states. Update placeholder keys in
-  [i18n-contract.test.mjs](../apps/web/tests/i18n-contract.test.mjs) across
-  all seven locales. Verify the selected product survives sign-in without
-  starting payment.
+- **1.2 — discovery and navigation.** Check desktop and mobile navigation,
+  login focus, locale switching and the fixed Blog link in
+  [header-responsive.spec.ts](../apps/web/e2e/header-responsive.spec.ts).
+  Verify category URLs and commercial source failures in
+  [catalog-preview.spec.ts](../apps/web/e2e/catalog-preview.spec.ts).
+  Cover the six product destinations and the static About example in
+  [portal-ru.spec.ts](../apps/web/e2e/portal-ru.spec.ts).
+- **1.3 — workshops.** Check workshop links and task focus on all six cards.
+- **3 — Account Subscriptions.** Verify that the signed-in account shows owned
+  products, current terms and supported actions. Keep the direct public Pricing
+  route and its placeholder checks. **4.2 — Purchase and activation.** Verify
+  that the selected product survives sign-in and checkout starts only after
+  the user chooses to proceed.
 
 ## Current baseline
 
 DEV-1068 applies the 19 December shared theme to the existing Portal.
 The indigo background, teal highlights, translucent cards and opaque raised
 surfaces replace the ANY-539 palette. The [shared UI](../apps/web/src/shared/ui/index.ts)
-provides form controls, compact cards and discovery controls for later screen
-migrations. See the [as-built handoff](product/ru-mvp.md) for existing
+provides form controls, compact cards and discovery controls. DEV-1070 uses
+them on Home C and the catalog, adds interim product descriptions and a
+localized About page, and updates header and footer navigation. See the [as-built handoff](product/ru-mvp.md) for existing
 interactions and data sources.
 
 ### Font delivery

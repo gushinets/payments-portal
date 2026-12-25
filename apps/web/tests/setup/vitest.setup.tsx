@@ -60,6 +60,8 @@ vi.mock("@/i18n/navigation", () => ({
 }));
 
 beforeAll(() => {
+  // jsdom has no modal dialog implementation. Chromium covers native focus and inertness.
+  HTMLDialogElement.prototype.showModal ??= function () { this.open = true; };
   window.HTMLElement.prototype.scrollIntoView = vi.fn();
   server.listen({ onUnhandledRequest: "error" });
   installFetchAbortSignalCompatibility();
