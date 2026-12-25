@@ -270,10 +270,13 @@ test("home provides keyboard discovery with an empty technical catalog", async (
   await expectPortalBoundary(page, traffic, testInfo);
 });
 
-for (const authenticated of [false, true]) {
-  test(`all six tools remain readable without commercial entries (authenticated: ${authenticated})`, async ({
+for (const [authenticated, entry] of [
+  [false, "/ru"], [false, "/ru/products"], [true, "/ru"], [true, "/ru/products"]
+] as const) {
+  test(`all six tools remain readable without commercial entries from ${entry} (authenticated: ${authenticated})`, async ({
     page
   }) => {
+    const traffic = observePortalTraffic(page);
     const email = "cta-portal@example.com";
     if (authenticated) {
       await page.addInitScript(() => {
@@ -306,10 +309,10 @@ for (const authenticated of [false, true]) {
       ["document_summary", ruMessages.Catalog.products.documentSummary],
       ["prompt_optimizer", ruMessages.Catalog.products.promptOptimizer]
     ] as const;
-    const entry = authenticated ? "/ru/products" : "/ru";
     await page.goto(entry);
     await page.getByRole("button", { name: ruMessages.CookieBanner.acceptAction }).click();
     for (const [id, product] of tools) {
+      if (new URL(page.url()).pathname !== entry) await page.goto(entry);
       const link = main.getByRole("link", { name: `Открыть ${product.name}` });
       await expect(link).toHaveAttribute("href", `/ru/products/${id}`);
       await link.click();
@@ -323,6 +326,7 @@ for (const authenticated of [false, true]) {
       await main.getByRole("link", { name: ruMessages.Catalog.backToCatalog }).click();
       await expect(page).toHaveURL(/\/ru\/products$/);
     }
+    expect(traffic.apiRequests.filter((request) => !/^(GET|HEAD|OPTIONS) /.test(request))).toEqual([]);
     if (authenticated) {
       const accountAction = (await openHeader(page)).getByRole("link", { name: new RegExp(email) });
       await expect(accountAction).toHaveAttribute("href", "/ru/account");
@@ -557,6 +561,12 @@ test("home and catalog show a readable reply and expose their sample results", a
       const sample = card.getByRole("figure", { name: sampleLabel });
       expect(await sample.ariaSnapshot()).toContain(example);
     }
+
+    const brief = ruMessages.Catalog.products.briefDecoder;
+    const analysis = main.getByRole("article", { name: brief.name }).getByRole("figure", { name: sampleLabel });
+    const snapshot = await analysis.ariaSnapshot();
+    expect(snapshot).toContain(brief.goalValue);
+    expect(snapshot).toContain(brief.deadlineValue);
 
     const visual = main.getByRole("article", { name: writer.name }).locator(".product-card__preview");
     const reply = visual.getByText(writer.example, { exact: true });

@@ -91,12 +91,11 @@ these expectations with the corresponding implementation, retaining coverage.
   Cover the six product destinations and the static About example in
   [portal-ru.spec.ts](../apps/web/e2e/portal-ru.spec.ts).
 - **1.3 — workshops.** Check workshop links and task focus on all six cards.
-- **3.5 — Subscriptions.** Replace `public-routes.spec.ts` assertions for the
-  placeholder and absence of offers with checks for eligible individual offers
-  and unavailable states. Update placeholder keys in
-  [i18n-contract.test.mjs](../apps/web/tests/i18n-contract.test.mjs) across
-  all seven locales. Verify the selected product survives sign-in without
-  starting payment.
+- **3 — Account Subscriptions.** Verify that the signed-in account shows owned
+  products, current terms and supported actions. Keep the direct public Pricing
+  route and its placeholder checks. **4.2 — Purchase and activation.** Verify
+  that the selected product survives sign-in and checkout starts only after
+  the user chooses to proceed.
 
 ## Current baseline
 

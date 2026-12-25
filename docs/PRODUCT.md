@@ -22,10 +22,10 @@ baseline as each screen changes.
 
 | Surface | Implemented today | Target for DEV-1041 |
 | --- | --- | --- |
-| Home and menu | Home C, linked logo, fixed `https://anytoolai.ru/ru/blog`, language and account controls, mobile disclosure | Add workshop and Subscriptions navigation as their routes ship. |
+| Home and menu | Home C, linked logo, fixed `https://anytoolai.ru/ru/blog`, language and account controls, mobile disclosure | Add workshop navigation in stage 1.3. |
 | Discovery | Six searchable tools, category links, interim product details and About at `/[locale]/welcome` | Add workshop tasks and full product instructions. |
 | Guest account | Header dialog and direct account entry | Use the localized account page for sign-in and registration. Return to the original Portal action after authentication. |
-| Public `/[locale]/pricing` | Localized placeholder | Show Subscriptions with current individual offers for eligible tools across both workshops. |
+| Public `/[locale]/pricing` | Localized placeholder reachable by direct URL | Preserve direct access to the placeholder. |
 | Authenticated `/[locale]/account` | Purchase cards, access, usage and a shared billing Widget | Provide navigable Overview, Subscriptions, History and Profile sections for the signed-in user. |
 
 ### Catalog and workshops
@@ -173,9 +173,8 @@ only their source-read/admission strategy.
   readable independently of commercial availability. The Portal catalog API
   reads configured technical sources and selected LBX offers. Immutable links/history are in PostgreSQL.
   New purchase admission independently revalidates sources and consent.
-- `/[locale]/pricing` and localized public Pricing navigation as presentation
-  only: a not-ready state, localized metadata and safe home/products links,
-  without commercial facts, purchase controls or API calls.
+- `/[locale]/pricing` is reachable by direct URL and shows a localized
+  not-ready state with home and catalog links.
 - `/[locale]/account` as the direct sign-in/registration entry and authenticated
   cabinet. Cards link to product details and let users resume unfinished held
   purchases. A separate link opens the full catalog. Every payment action

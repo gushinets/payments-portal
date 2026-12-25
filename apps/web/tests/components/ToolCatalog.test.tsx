@@ -30,7 +30,8 @@ it.each([0, 1, 5, 6, 7])("retains six ordered cards with %i commercial products"
   expect(cards()).toEqual(ids);
   await waitFor(() => expect(screen.queryByText(en.CatalogPreview.loading)).toBeNull());
   expect(cards()).toEqual(ids);
-  expect(within(screen.getByRole("list")).getAllByRole("listitem")).toHaveLength(6);
+  const cardItems = screen.getAllByRole("listitem").filter((item) => within(item).queryByRole("article"));
+  expect(cardItems).toHaveLength(6);
   expect(screen.queryByText(/RUB/)).toBeNull();
   expect(screen.queryByRole("progressbar")).toBeNull();
   expect(screen.getByRole("button", { name: "All 6" })).toHaveAttribute("aria-pressed", "true");
@@ -50,6 +51,17 @@ it("exposes a localized result example for every card", async () => {
     const card = within(screen.getByRole("article", { name }));
     const sample = card.getByRole("figure", { name: en.Catalog.example });
     expect(sample).toHaveTextContent(example);
+  }
+
+  const { briefDecoder, acceptanceBuilder, promptOptimizer } = en.Catalog.products;
+  for (const [name, result] of [
+    [briefDecoder.name, [briefDecoder.goal, briefDecoder.goalValue, briefDecoder.deadline, briefDecoder.deadlineValue]],
+    [acceptanceBuilder.name, [acceptanceBuilder.scope, acceptanceBuilder.scopeValue, acceptanceBuilder.requirements, acceptanceBuilder.requirementsValue]],
+    [promptOptimizer.name, [promptOptimizer.task, promptOptimizer.format]]
+  ] as const) {
+    const card = within(screen.getByRole("article", { name }));
+    const sample = card.getByRole("figure", { name: en.Catalog.example });
+    for (const text of result) expect(sample).toHaveTextContent(text);
   }
 });
 

@@ -264,3 +264,41 @@ All four React runtime tests passed. Another 20 Chromium cases passed after
 the icon and preview color adjustments. Rechecked the English example
 caption and About heading in Chromium at both widths after the last copy
 changes. No API or database suites were repeated for this presentation pass.
+
+## Review follow-up on 25 December 2026
+
+Verified local changes on top of DEV-1070 `e3be2621`. The SHA-256 of the
+uncommitted web diff was
+`7bc15c4e90e135eadff09fbc2302f8b008d589bc302cb99f95e6b62cc3b58f08`.
+Used the existing locked web dependencies and Next.js 16.4.6 in an isolated
+copy. The catalog component regression failed before the fix because the
+accessible preview omitted the Brief Decoder goal. The revised cards expose
+their rendered result once. The browser check also verifies the goal and
+deadline in the Chromium accessibility tree on both catalog entry points.
+
+**Criterion 4.** A temporary Chromium profile loaded the existing unpacked
+PromptTune extension and clicked its purchase button. The new tab opened
+`/ru/products/prompt_optimizer` on the local Portal without a query or fragment.
+A mobile guest walkthrough followed all 12 links from Home and Catalog with the
+real local API, including the Document Summary 404, and observed no Portal API
+writes. The targeted Portal browser suite covers both entry points with guest
+and synthetic signed-in sessions. Kernel web tests covered the recovery link
+after an injected 403, and Portal browser tests covered the account redirect
+after an injected catalog 404. A real paid Kernel denial across both services
+remains unverified. The local Kernel products have no enabled paid metrics.
+
+**Criterion 6.** Captured viewport and full-page images for 24 RU/EN states at
+1280×600 and 390×844 on the production build. Checked the Home, catalog,
+Prompts category, Brief Decoder, Document Summary and About pages. All states
+fit horizontally. Browser tests exercised keyboard navigation, visible focus
+in forced colors, and touch activation. Axe found no `color-contrast`
+violations in the captured states. Separately measured 147 gradient-button,
+filter label/count and workshop-label cases that include the conditions axe
+could not resolve. The lowest text contrast was 4.70:1. Screenshots and
+contrast results are in the local ignored `.harness/dev1070-followup.97rY53/`
+directory. The browser used the existing local Cabinet font copy.
+
+The web component suite passed all 612 cases. The 46 web boundary checks,
+type checking, lint, the production build, documentation and architecture
+checks passed. All 24 targeted Portal Playwright cases and the three targeted
+Kernel web denial cases passed.
