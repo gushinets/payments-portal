@@ -51,6 +51,7 @@ Start with the smallest document that matches the task.
 - [AnyToolAI Portal repository architecture](../ARCHITECTURE.md)
 - [Platform Kernel integration map](integrations/platform-kernel.md) — current/target interfaces, peer evidence and change workflow
 - [External backend integration](integrations/external-backend-integration.md) — choose a sign-in client, register a product, verify access and test a purchase
+- [Server-side Python sign-in SDK](../sdk/python/README.md) — install the candidate wheel and run the offline sign-in example
 - [Product agent assignment](integrations/agent-instructions.md) — copy into a product task and adapt the two pilot examples
 - [External backend acceptance checklist](integrations/acceptance-checklist.md) — record contract, journey and metering evidence
 

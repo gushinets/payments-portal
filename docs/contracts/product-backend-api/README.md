@@ -436,6 +436,49 @@ Permission: `backend-session:introspect`. Check consumer audience, parent sessio
 active user, expiry and current policy on every request. Introspection reads do
 not commit session bookkeeping. Responses have canonical scope/UUID and no PII.
 
+The [V2 exchange schema](../portal-kernel-paid/schemas/exchange-response-v2.schema.json)
+and [V2 introspection schema](../portal-kernel-paid/schemas/introspection-response-v2.schema.json)
+describe closed objects with nonempty scope strings, lowercase hyphenated UUIDs
+and RFC 3339 UTC deadlines using `Z` or `+00:00`. Both require integer `schema_version: 2`.
+Exchange alone requires `token_type: "Bearer"` and the opaque token. Portal
+requires strict integer policy revisions in `1..9007199254740991`. The historical
+schemas retain the original positive-integer minimum.
+
+For the pilot, immediately introspect the returned token before creating
+a local session. Repeat introspection on every protected request. Verify the
+configured consumer, tenant and region on both responses and match the
+introspected UUID to the UUID returned by exchange.
+An equal or higher introspected policy revision succeeds with the introspected
+revision. A decrease fails verification. Use the earlier of `expires_at` and
+`valid_until`. These comparisons require both responses and the requested
+scope. The application separately commits the durable revision floor by
+consumer, tenant, region and UUID before checking expiry or granting access.
+
+Replay the [portable session sequences](session-examples.json) using their
+synthetic headers, bodies, clock and outcomes. Use the step's `request_body`
+when present. Otherwise, resolve the operation's `body_fixture` against the
+listed relative fixture files. Apply response `override` and remove `omit`
+fields before serializing the object. Encode a `raw` string as UTF-8 without
+parsing it, or decode `raw_hex` directly to bytes. Use `pad_to` to append ASCII
+spaces to the decoded byte length. For `Content-Encoding: gzip`, compress that
+body before splitting the wire bytes at `chunk_size`. A streamed response omits
+`Content-Length` unless the fixture specifies it.
+
+`delay_seconds` delays headers and `body_delay_seconds` delays the first body
+chunk. `budget_seconds` applies to each request from send through body read.
+`transport_error` prevents headers from arriving. `body_error` interrupts the
+stream after the supplied bytes. A `429` here models an upstream dependency
+response during replay.
+
+For example, replay the two 200 responses in `C03-required-verification`, then
+replay `D06-temporary-introspection-outage`. The second sequence returns a
+verified owner, blocks a protected request on 503 while preserving the local
+session, and permits a fresh successful check on the next request.
+
+Use the [backend integration guide](../../integrations/external-backend-integration.md#sign-in-through-portal)
+for the application side and the [Python SDK](../../../sdk/python/README.md)
+for the equivalent offline example.
+
 The queue/read wait for introspection is limited to 1.5 seconds, leaving transport
 time within Kernel's two-second timeout. Overload and timeout return
 `503 backend_session_unavailable`, without a cached-auth fallback. Resource
@@ -647,6 +690,10 @@ Retry safe GETs within a bounded deadline. Lost code-exchange response starts a
 new authorization, not code reuse. A paid execution retry preserves its exact
 prepared request/key; HTTP timeout alone cannot prove rejection. Every internal
 response is checked against requested identity, IDs/order, product and full tuple.
+
+The server-side pilot keeps the verifier and delegated credential on the
+application server. The browser receives only an opaque local session cookie.
+The following tab storage rules apply to the existing Kernel browser flow.
 
 Keep primary bearer at Portal and delegated token/owner in tab sessionStorage,
 never URL queries/localStorage/telemetry/product inputs. Persist owner-bound

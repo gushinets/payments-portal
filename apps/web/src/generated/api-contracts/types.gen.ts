@@ -320,7 +320,7 @@ export type BackendExchangeResponse = {
     /**
      * Schema Version
      */
-    schema_version?: 2;
+    schema_version: 2;
     /**
      * Tenant Id
      */
@@ -328,7 +328,7 @@ export type BackendExchangeResponse = {
     /**
      * Token Type
      */
-    token_type?: 'Bearer';
+    token_type: 'Bearer';
     /**
      * User Id
      */
@@ -366,7 +366,7 @@ export type BackendIntrospectionResponse = {
     /**
      * Schema Version
      */
-    schema_version?: 2;
+    schema_version: 2;
     /**
      * Tenant Id
      */

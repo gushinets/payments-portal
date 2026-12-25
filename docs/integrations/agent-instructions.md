@@ -129,6 +129,11 @@ Record results with the
 
 ## Worked examples
 
+For sign-in, choose either the [HTTP protocol and replay data](../contracts/product-backend-api/README.md#identity-and-complete-authaccess-example)
+or the [Python SDK and its offline example](../../sdk/python/README.md).
+Exercise both the post-exchange verification and a dependency outage before
+wiring protected application handlers.
+
 Confirm these proposed test identifiers with each owner before registration.
 Neither example selects a production tariff or decides which actions cost a unit.
 
@@ -139,11 +144,12 @@ Neither example selects a production tariff or decides which actions cost a unit
 
 ### Scope Creep Guard
 
-Keep the identity interface from [DEV-1057](https://linear.app/paveldik/issue/DEV-1057).
 For the [first SDK integration](https://linear.app/paveldik/issue/DEV-1078),
-change the [sign-in client](external-backend-integration.md#choose-the-sign-in-client)
-behind that interface. Compare the verified owner's access to existing
-projects before and after the change.
+replace the [sign-in client](external-backend-integration.md#choose-the-sign-in-client)
+behind Scope's existing `PortalPort` interface. Compare the verified owner's
+access to existing projects before and after the change. Complete this
+verification before starting the [authorization rework](https://linear.app/paveldik/issue/DEV-1057)
+or the FitCheck SDK integration.
 
 Start in [the service tree](https://github.com/gushinets/ScopeCreepGuard/tree/e1ea60a5abd7228f639e1557f376fc719cca6cd6/backend/src/scope_guard/services).
 Trace one project from the client's request through a reply, Change Order
