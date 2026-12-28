@@ -41,7 +41,17 @@ for (const [locale, messages] of [["ru", ru], ["de", de], ["fr", fr], ["pt", pt]
         expect(overlaps(bounds.actions, bounds.links), `${locale}/${authenticated}/${width}: actions/links`).toBe(false);
         for (const box of [bounds.logo, ...bounds.controls]) { expect(box.left).toBeGreaterThanOrEqual(0); expect(box.right).toBeLessThanOrEqual(width); }
         expect(bounds.overflow).toBeLessThanOrEqual(0);
-        if (width <= 1100) expect(bounds.actions.top).toBeGreaterThanOrEqual(bounds.links.bottom);
+        if (width <= 1100) {
+          expect(bounds.actions.top).toBeGreaterThanOrEqual(bounds.links.bottom);
+          const links = await banner.locator(".site-nav a").evaluateAll((items) =>
+            items.map((item) => ({
+              top: item.getBoundingClientRect().top, bottom: item.getBoundingClientRect().bottom,
+              clipped: item.scrollWidth > item.clientWidth || item.scrollHeight > item.clientHeight
+            }))
+          );
+          expect(links).toHaveLength(3);
+          expect(links.every((link, i) => !link.clipped && (!i || link.top >= links[i - 1].bottom))).toBe(true);
+        }
         if ([520, 521, 540, 861].includes(width)) await page.getByRole("banner").screenshot({ path: testInfo.outputPath(`${locale}-${authenticated ? "authenticated" : "signed-out"}-${width}.png`) });
       }
       if (authenticated) {
@@ -118,6 +128,10 @@ test("the mobile disclosure preserves dialog and keyboard focus through resize a
   await toggle.press("Enter");
   const expanded = banner.getByRole("button", { name: ru.Navigation.closeMenu });
   await expect(expanded).toHaveAttribute("aria-expanded", "true");
+  await page.keyboard.press("Tab");
+  await expect(banner.getByRole("link", { name: ru.Catalog.workshops.freelancer })).toBeFocused();
+  await page.keyboard.press("Tab");
+  await expect(banner.getByRole("link", { name: ru.Catalog.workshops.ai })).toBeFocused();
   await page.keyboard.press("Tab");
   await expect(banner.getByRole("link", { name: ru.Navigation.blog })).toBeFocused();
   await page.keyboard.press("Escape");

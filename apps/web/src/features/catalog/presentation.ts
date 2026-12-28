@@ -44,6 +44,12 @@ export const tools = [
   }
 ] as const satisfies readonly Tool[];
 
+export type WorkshopId = typeof tools[number]["workshop"];
+
+export function workshopTools(workshop: WorkshopId) {
+  return tools.filter((tool) => tool.workshop === workshop);
+}
+
 export function findTool(productId: string) {
   return tools.find(({ id }) => id === productId);
 }
