@@ -3,7 +3,7 @@
 from datetime import datetime
 from uuid import UUID
 
-from sqlalchemy import BigInteger, ColumnElement, DateTime, Text, case, exists, false, func, or_, select
+from sqlalchemy import BigInteger, ColumnElement, DateTime, Text, Uuid, case, exists, false, func, or_, select
 from sqlalchemy.orm import Session, aliased
 
 from app.infrastructure.queries import paid_access
@@ -111,6 +111,19 @@ def _activation_wait_is_live(db: Session, now: datetime) -> ColumnElement[bool]:
     return case((still_owned, or_(original_due.is_(None), original_due_is_future)), else_=false())
 
 
+def _paid_subscription_matches(db: Session) -> ColumnElement[bool]:
+    reference = BillingWorkItem.scope_reference
+    if db.get_bind().dialect.name != "postgresql":
+        return ExternalSubscription.subscription_id.cast(Text) == reference
+
+    # Keep the indexed UUID bare. Mixed work keys must match only the exact text
+    # PostgreSQL would emit, and non-UUID references must never reach the cast.
+    canonical = (func.length(reference) == 36) & reference.collate("C").regexp_match(
+        "^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$"
+    )
+    return ExternalSubscription.subscription_id == case((canonical, reference.cast(Uuid)))
+
+
 def claimable(
     db: Session,
     kinds: tuple[str, ...],
@@ -182,7 +195,7 @@ def claimable(
     )
     query = select(BillingWorkItem).where(
         BillingWorkItem.work_kind.in_(kinds),
-        BillingWorkItem.work_state.in_(("pending", "running")),
+        BillingWorkItem.work_state.in_((BillingWorkState.PENDING, BillingWorkState.RUNNING)),
         account_scope,
         ~(
             BillingWorkItem.work_kind.in_(
@@ -209,7 +222,9 @@ def claimable(
     if recipient_id is not None:
         query = query.where(BillingWorkItem.recipient_id == recipient_id)
     activation_check = BillingWorkItem.work_kind == BillingWorkKind.WIDGET_ACTIVATION_CHECK
-    if urgent is not None:
+    if urgent is None:
+        query = query.where(due)
+    else:
         # A normal job can become urgent while waiting, independently of another
         # source attempt or an enrollment sweep. Only the queue row is locked.
         trust_due = exists().where(
@@ -222,31 +237,30 @@ def claimable(
             .correlate(ExternalSubscription)
             .scalar_subquery()
         )
-        paid_scope = (
+        paid_due = exists().where(
             ExternalSubscription.external_billing_account_id == account,
-            func.cast(ExternalSubscription.subscription_id, Text) == BillingWorkItem.scope_reference,
+            _paid_subscription_matches(db),
             BillingProductAccessScope.primary_subscription_id == ExternalSubscription.subscription_id,
             allowance_end <= urgent_before,
         )
-        paid_due = exists().where(*paid_scope)
-        paid_retry_due = exists().where(
-            *paid_scope,
-            func.coalesce(BillingWorkItem.last_attempt_started_at, ExternalSubscription.last_authoritative_read_at)
-            <= urgent_attempt_before,
-        )
-        reconciliation = BillingWorkItem.work_kind == "subscription_reconciliation"
-        # Also promote rows scheduled under the old normal cadence. Retain the
-        # attempt-spacing and live-lease guards; only the queue row is locked.
-        due = or_(due, reconciliation & paid_retry_due)
-        is_urgent = ~activation_check & or_(BillingWorkItem.priority > 0, trust_due, reconciliation & paid_due)
-        query = query.where(
-            is_urgent if urgent else ~is_urgent,
-            or_(~activation_check, BillingWorkItem.coalescing_key == account + ":" + BillingWorkItem.scope_reference),
-        )
+        reconciliation = BillingWorkItem.work_kind == BillingWorkKind.SUBSCRIPTION_RECONCILIATION
+        priority_or_trust = (BillingWorkItem.priority > 0) | trust_due
+        if urgent:
+            # Only paid reconciliation can run early. Check spacing on the same subscription.
+            last_attempt = func.coalesce(
+                BillingWorkItem.last_attempt_started_at, ExternalSubscription.last_authoritative_read_at
+            )
+            paid_due = paid_due.where(due | (last_attempt <= urgent_attempt_before))
+            query = query.where(~activation_check, (due & priority_or_trust) | (reconciliation & paid_due))
+        else:
+            query = query.where(
+                due,
+                activation_check | ~(priority_or_trust | (reconciliation & paid_due)),
+                ~activation_check | (BillingWorkItem.coalescing_key == account + ":" + BillingWorkItem.scope_reference),
+            )
         query = query.where(~_activation_wait_is_live(db, now))
     return db.scalar(
-        query.where(due)
-        .order_by(activation_check, BillingWorkItem.next_attempt_at, BillingWorkItem.work_item_id)
+        query.order_by(activation_check, BillingWorkItem.next_attempt_at, BillingWorkItem.work_item_id)
         .limit(1)
         .with_for_update(skip_locked=True)
     )
