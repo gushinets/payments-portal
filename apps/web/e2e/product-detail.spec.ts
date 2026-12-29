@@ -99,11 +99,13 @@ for (const [index, locale] of SUPPORTED_ROUTE_LOCALES.entries()) {
         await expect(main.getByRole("link", { name: copy.view })).toHaveAttribute("href", "#example");
       }
       await expect(main.locator('#purchase, a[href="#purchase"], .approved-offer-detail')).toHaveCount(0);
+      await expect(conditions.locator('a[href*="/account"]')).toHaveCount(0);
+      const actions = main.locator(".details-hero__actions");
       if (id === "document_summary") {
         await expect(conditions).toContainText(messages.ProductConditions.unavailable);
-        await expect(conditions.locator('a[href*="/account"]')).toHaveCount(0);
+        await expect(main.locator('a[href*="/account"]')).toHaveCount(0);
       } else {
-        await expect(conditions.getByRole("link", { name: messages.ProductConditions.subscribe, exact: true }))
+        await expect(actions.getByRole("link", { name: messages.ProductConditions.subscribe, exact: true }))
           .toHaveAttribute("href", "/" + locale + "/account?product=" + id + "#billing");
       }
       const related = main.getByRole("region", { name: copy.next });
@@ -186,9 +188,9 @@ for (const [id, , next, modes] of details) {
     const audit = await new AxeBuilder({ page }).analyze();
     expect(audit.violations.filter(({ impact }) => impact === "critical" || impact === "serious")).toEqual([]);
     if (id !== "document_summary") {
-      const conditions = main.getByRole("region", { name: ru.ProductConditions.title });
-      const checkout = conditions.getByRole("link", { name: ru.ProductConditions.subscribe });
-      await conditions.getByRole("link", { name: ru.ProductConditions.draft }).focus();
+      const actions = hero.locator(".details-hero__actions");
+      const checkout = actions.getByRole("link", { name: ru.ProductConditions.subscribe });
+      await actions.getByRole("link").first().focus();
       await page.keyboard.press("Tab");
       await expect(checkout).toBeFocused();
       await expect(checkout).toBeInViewport();

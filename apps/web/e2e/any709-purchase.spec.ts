@@ -115,7 +115,7 @@ async function syntheticBilling(page: Page, signedIn = true) {
 async function openProduct(page: Page) {
   await page.goto("/ru/products/proposal_ai");
   await page.getByRole("button", { name: ru.CookieBanner.acceptAction, exact: true }).click();
-  return page.getByRole("region", { name: ru.ProductConditions.title, exact: true });
+  return page.getByRole("main");
 }
 
 async function openCheckout(page: Page, held = false) {
@@ -154,7 +154,9 @@ test("unavailable offers hide new Buy while saved purchases remain resumable", a
     ? { status: 503, json: { detail: { code: "catalog_unavailable" } } }
     : { json: { ...configuredProduct, availability: "UNMAPPED", offer: null } }));
   const panel = await openProduct(page);
-  await expect(panel.getByText(ru.CatalogPreview.purchaseUnavailable)).toBeVisible();
+  await expect(panel.getByRole("region", { name: ru.ProductConditions.title })
+    .getByText(ru.CatalogPreview.purchaseUnavailable)).toBeVisible();
+  await expect(panel.getByRole("link", { name: ru.ProductConditions.subscribe })).toHaveCount(0);
   await expect(panel.getByRole("button", { name: ru.Purchase.buy, exact: true })).toHaveCount(0);
   expect(state.confirmations).toEqual([]);
   expect(state.bootstraps).toEqual([]);

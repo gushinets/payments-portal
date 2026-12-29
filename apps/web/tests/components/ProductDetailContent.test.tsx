@@ -77,8 +77,8 @@ it("keeps public terms identical while a verified customer can continue only the
   expect(conditions()).toHaveTextContent("бразильский португальский");
   expect(conditions()).toHaveTextContent(t.privacy);
   expect(within(conditions()).getByRole("link", { name: t.draft })).toHaveAttribute("href", "/ru/privacy");
-  const copy = conditions().textContent?.replace(t.subscribe, "");
-  expect(conditions()).toContainElement(link(t.subscribe));
+  const copy = conditions().textContent;
+  expect(conditions()).not.toContainElement(link(t.subscribe));
   expect(document.querySelector('#purchase, [href="#purchase"], .approved-offer-detail')).toBeNull();
   expect(screen.queryByText(ru.CatalogPreview.unverified)).toBeNull();
   expect(screen.queryByText(ru.CatalogPreview.previewNote)).toBeNull();
@@ -90,9 +90,9 @@ it("keeps public terms identical while a verified customer can continue only the
   open();
   expect(await screen.findByRole("link", { name: t.continue }))
     .toHaveAttribute("href", `/account?purchase=${savedPurchase.purchase_intent_id}#billing`);
-  expect(conditions().textContent?.replace(t.continue, "")).toBe(copy);
+  expect(conditions().textContent).toBe(copy);
   expect(link(t.subscribe)).toBeNull();
-  expect(conditions()).toContainElement(link(t.continue));
+  expect(conditions()).not.toContainElement(link(t.continue));
   expect(current).toHaveBeenCalledWith("proposal_ai");
   expect(requests).toHaveBeenCalledTimes(6);
   for (const [url, init] of requests.mock.calls) {
@@ -180,7 +180,8 @@ it("allows the unverified buyer to select a package without any personal purchas
   catalog.mockReturnValueOnce(json({ ...configuredProduct, offer: { ...configuredProduct.offer, periodic: undefined,
     one_time: { product_name: "Example", quantity: 42, unit: "generation", amount: "12.00" } } }));
   open();
-  expect(await within(conditions()).findByRole("link", { name: t.buyPackage })).toHaveAttribute("href", "/account?product=proposal_ai#billing");
+  expect(await screen.findByRole("link", { name: t.buyPackage })).toHaveAttribute("href", "/account?product=proposal_ai#billing");
+  expect(conditions()).not.toContainElement(link(t.buyPackage));
   expect(conditions()).toHaveTextContent("42 generation");
   expect(conditions()).toHaveTextContent("12,00 RUB");
   expect(document.body).not.toHaveTextContent(ru.CatalogPreview.recurring);
@@ -277,7 +278,7 @@ it.each([404, 503])("keeps a held purchase actionable on ordinary detail %s with
   open();
   expect(await screen.findByRole("link", { name: t.continue })).toHaveAttribute(
     "href", `/account?purchase=${savedPurchase.purchase_intent_id}#billing`);
-  expect(conditions()).toContainElement(link(t.continue));
+  expect(conditions()).not.toContainElement(link(t.continue));
   expect(link(t.subscribe)).toBeNull();
   expect(conditions()).toHaveTextContent(t.lifetime);
   expect(document.body).not.toHaveTextContent("RUB");

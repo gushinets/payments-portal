@@ -424,8 +424,9 @@ test("public conditions are identical and only the verified owner reads the curr
   await expect(facts).toContainText("17 execuções");
   await expect(facts).toContainText("7 generation");
   await expect(facts.getByRole("link", { name: t.draft })).toHaveAttribute("href", "/ru/privacy");
-  await expect(facts.getByRole("link", { name: t.subscribe })).toHaveAttribute("href", "/pt/account?product=proposal_ai#billing");
-  const guestTerms = (await facts.innerText()).replace(t.subscribe, "");
+  const actions = page.locator(".details-hero__actions");
+  await expect(actions.getByRole("link", { name: t.subscribe })).toHaveAttribute("href", "/pt/account?product=proposal_ai#billing");
+  const guestTerms = await facts.innerText();
   await expect(page.getByRole("checkbox")).toHaveCount(0);
   expect(reads.sort()).toEqual(["GET /api/catalog/free-quota/proposal_ai", "GET /api/catalog/products/proposal_ai"]);
   await page.getByRole("button", { name: pt.CookieBanner.acceptAction, exact: true }).click();
@@ -433,9 +434,9 @@ test("public conditions are identical and only the verified owner reads the curr
   await page.evaluate(() => localStorage.setItem("anytoolai_session_token_v1", "synthetic"));
   reads.length = 0;
   await page.reload();
-  await expect(page.getByRole("link", { name: t.continue })).toHaveAttribute(
+  await expect(actions.getByRole("link", { name: t.continue })).toHaveAttribute(
     "href", `/pt/account?purchase=${savedPurchase.purchase_intent_id}#billing`);
-  await expect.poll(async () => (await facts.innerText()).replace(t.continue, "")).toBe(guestTerms);
+  await expect.poll(() => facts.innerText()).toBe(guestTerms);
   await expect(page.getByRole("link", { name: t.subscribe })).toHaveCount(0);
   await expect(page.getByRole("checkbox")).toHaveCount(0);
   await expect(page.locator("iframe")).toHaveCount(0);

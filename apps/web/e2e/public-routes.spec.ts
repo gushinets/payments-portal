@@ -78,8 +78,8 @@ for (const route of routes) {
       if (catalogPath === "/api/catalog/products") {
         await expect(page.getByRole("main").getByRole("article")).toHaveCount(6);
       } else {
-        const conditions = page.getByRole("region", { name: ruMessages.ProductConditions.title });
-        await expect(conditions.getByRole("link", { name: ruMessages.ProductConditions.subscribe })).toBeVisible();
+        const actions = page.locator(".details-hero__actions");
+        await expect(actions.getByRole("link", { name: ruMessages.ProductConditions.subscribe })).toBeVisible();
         await expect(page.getByRole("main").getByText(ruMessages.CatalogPreview.previewNote)).toHaveCount(0);
       }
     }

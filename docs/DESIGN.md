@@ -116,7 +116,8 @@ both workshops from the header, footer and discovery cards.
 DEV-1089 replaces the interim details with [product descriptions](../apps/web/src/features/catalog/ProductDetail.tsx).
 The catalog and workshop links precede the title and compact preview. The
 primary action shows a local example or opens the appropriate store listing.
-The Conditions panel links directly to the account to start or resume a purchase.
+When available, the link to start or resume a purchase in the account follows
+the primary action in the hero. The Conditions panel shows the public terms.
 The example uses the About input and result layout. Only Client Update Writer
 and Acceptance Builder have mode tabs. Instructions and conditions sit side
 by side above the single next card. The hero, example

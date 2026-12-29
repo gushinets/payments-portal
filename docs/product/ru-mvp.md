@@ -380,7 +380,8 @@ precedence over new sales. While this lookup is unresolved, public terms
 remain visible. A failed lookup offers retry. A held purchase links to
 `/[locale]/account?purchase=<id>#billing` even during a catalog outage.
 A new sale links to `/[locale]/account?product=<encoded-id>#billing`.
-Known tools show the applicable action below the public terms in Conditions. Other IDs use the
+Known tools show the applicable action next to the example or store link
+in the hero. Other IDs use the
 [technical source](../contracts/product-backend-api/README.md#implemented-step-11-technical-sources-and-history)
 and current LBX terms. Additional IDs remain accessible by direct URL.
 The former `document-summary` and `prompt-optimizer` slugs are historical.
