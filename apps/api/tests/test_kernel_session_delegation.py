@@ -17,6 +17,7 @@ from app.core.database import SessionLocal
 from app.composition.backend_consumers import initialize_backend_consumers
 from app.composition.backend_introspection import BackendIntrospectionResources, backend_introspection_resources
 from apps.api.tests.support.backend_consumers import backend_consumer, scg_consumer, second_consumer
+from app.core.observability import JsonFormatter
 from app.core.settings import Settings, settings
 from app.domains.identity.backend_router import BackendExchangeResponse, BackendIntrospectionResponse
 from app.domains.identity.services import backend_delegation as delegation
@@ -512,7 +513,9 @@ def test_scg_registry_rejects_cross_direction_rotation_keys(
     monkeypatch.setenv("BACKEND_CONSUMERS", raw)
     with pytest.raises(ValidationError, match="Backend consumer credentials must not overlap") as error:
         Settings()
-    assert all(value not in str(error.value) + caplog.text for value in (marker, raw, *secrets))
+    formatter = JsonFormatter()
+    evidence = str(error.value) + caplog.text + "".join(formatter.format(record) for record in caplog.records)
+    assert all(value not in evidence for value in (marker, raw, *secrets))
 
 
 def test_scg_can_delegate_before_manifest_publication() -> None:

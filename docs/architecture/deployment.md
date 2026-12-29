@@ -157,12 +157,26 @@ with the supplied settings before activating the product.
    `PAID_ACCESS_CLOCK_SKEW_SECONDS` value in the range 1–299. Keep
    `access-snapshot:read` and `allowance-exhaustion:write` off in Portal and
    `usage:read` off on SCG for this sign-in stage.
-5. Preserve every other consumer. When moving from an empty registry with an
-   active implicit Kernel, add its explicit `platform-kernel` record in the
-   same update. Carry over the full prior permissions, allowed products,
-   source and callback, including allowed products that are absent from the
-   current catalog. Count both entries toward the limit. The first nonempty
-   registry switches discovery to explicit ownership.
+5. Preserve every existing consumer. The first nonempty `BACKEND_CONSUMERS`
+   registry replaces implicit Kernel discovery. If the registry is empty
+   and Kernel serves the catalog, prepare an explicit Kernel entry alongside
+   SCG and count both toward the limit.
+
+   - Set Kernel's `consumer_id` and `technical_source_id` to `platform-kernel`
+     and use the instance tenant and region. Confirm the full
+     `allowed_products` list (including products absent from the current
+     catalog), `permissions` and fixed HTTPS `callback_url` with the Kernel
+     owner. The callback must share the exact origin of `KERNEL_BASE_URL`.
+   - Set `backend_base_url` to `KERNEL_BASE_URL` and keep `KERNEL_SERVICE_TOKEN`
+     as `portal_to_backend_current_secret` (Portal → Kernel). Obtain an
+     independent `backend_to_portal_current_secret` (Kernel → Portal).
+     Check Kernel's policy revision against its stored history as in step 4.
+     Add the Kernel callback pair to `BACKEND_CALLBACKS`.
+
+   Before stopping any instance, validate the complete proposed
+   `BACKEND_CONSUMERS` with API `Settings` and `BACKEND_CALLBACKS` with web's
+   `parseBackendCallbacks`. Require an exact match of all consumer IDs and
+   callback URLs across both registries. Stop here if either check fails.
 6. Stop the old API instances and embedded workers. Apply the private registry
    to API and the public pairs to web together. After restart compare the
    installed pairs, policy revisions, health and worker mode. Verify that SCG
