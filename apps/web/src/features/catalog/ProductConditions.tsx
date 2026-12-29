@@ -59,7 +59,8 @@ function PaidTerms({ offer }: { offer: CatalogOffer }) {
     })}.{" "}
     {t(offer.one_time ? "oneTimePrice" : "recurring")} — {price}.{" "}
     {offer.one_time ? t("oneTimeTerms") : <>
-      {t("period")} — {t(`periodUnits.${offer.period.unit}`, { count: offer.period.length })}.{" "}
+      {t("period")} — {t(`periodUnits.${offer.period.unit}`, { count: offer.period.length })}
+      {" "}({t(`periodAnchors.${offer.period.anchor}`)}).{" "}
       {t("connection")} — {formatCatalogMoney(offer.money.connection_amount, offer.money.currency, locale)}.
     </>}
   </p>;

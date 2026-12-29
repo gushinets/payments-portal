@@ -111,7 +111,7 @@ for (const locale of ["ru", "pt"] as const) {
           await expect(terms).toContainText("7 generation");
           await expect(main.locator(".catalog-product-id, .approved-offer-detail")).toHaveCount(0);
           await expect(main).not.toContainText(messages.CatalogPreview.quantity);
-          await expect(main).not.toContainText(messages.CatalogPreview.periodAnchors.instance_start);
+          await expect(terms).toContainText(messages.CatalogPreview.periodAnchors.instance_start);
           continue;
         }
         const card = main.locator(".tool-card");

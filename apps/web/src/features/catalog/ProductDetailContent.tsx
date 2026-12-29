@@ -30,16 +30,16 @@ type DetailProps = {
   };
 };
 
-function Overview({ guide, children, conditions, purchaseAction }: Pick<DetailProps, "guide" | "children"> & {
+function Overview({ guide, children, conditions, purchaseControl }: Pick<DetailProps, "guide" | "children"> & {
   conditions: ReactNode;
-  purchaseAction?: ReactNode;
+  purchaseControl?: ReactNode;
 }) {
-  if (!guide) return <>{children}{conditions}{purchaseAction}</>;
+  if (!guide) return <>{children}{conditions}{purchaseControl}</>;
   return <>
     <section className="details-hero">
       <div className="details-hero__text">
         {guide.heading}
-        <div className="details-hero__actions">{guide.primary}{purchaseAction}</div>
+        <div className="details-hero__actions">{guide.primary}{purchaseControl}</div>
         {guide.hint}
       </div>
       {guide.preview}
@@ -82,17 +82,17 @@ function CommercialDetail({ productId, redirectUnavailablePurchase, guide, child
     : <OfferDetail productId={productId} {...catalog}
         notFoundFallback={redirectUnavailablePurchase ? <UnavailablePurchaseRedirect productId={productId} />
           : tool ? <p role="status">{preview("purchaseUnavailable")}</p> : undefined} />;
-  const status = <>
-    {offerStatus}
+  const purchaseControl = <>
+    {action}
     {state.kind === "loading" && <p role="status">{t("checking")}</p>}
     {state.kind === "failed" && <div role="status">
       <p>{t("unknown")}</p>
       <button type="button" className="btn-secondary" onClick={retry}>{t("retryPurchase")}</button>
     </div>}
   </>;
-  return <Overview guide={guide} purchaseAction={action} conditions={tool
-    ? <ProductConditions tool={tool} product={product}>{status}</ProductConditions>
-    : status}>
+  return <Overview guide={guide} purchaseControl={purchaseControl} conditions={tool
+    ? <ProductConditions tool={tool} product={product}>{offerStatus}</ProductConditions>
+    : offerStatus}>
     {children}
   </Overview>;
 }

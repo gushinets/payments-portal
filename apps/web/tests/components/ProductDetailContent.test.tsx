@@ -200,7 +200,10 @@ it.each(["session", "current", "wrong product", "no hold"] as const)("keeps fact
   expect(conditions()).toHaveTextContent("7 generation");
   expect(document.querySelector('[href="#purchase"]')).toBeNull();
   expect(link(t.subscribe)).toBeNull();
-  fireEvent.click(screen.getByRole("button", { name: t.retryPurchase }));
+  const retry = screen.getByRole("button", { name: t.retryPurchase });
+  expect(conditions()).not.toHaveTextContent(t.unknown);
+  expect(conditions()).not.toContainElement(retry);
+  fireEvent.click(retry);
   expect(await screen.findByRole("link", { name: t.subscribe })).toBeVisible();
   expect(free).toHaveBeenCalledTimes(1);
   expect(catalog).toHaveBeenCalledTimes(1);
@@ -240,6 +243,8 @@ it("cannot expose the previous session’s continuation after logout", async () 
   open();
   await waitFor(() => expect(current).toHaveBeenCalledTimes(1));
   expect(link(t.subscribe)).toBeNull();
+  expect(screen.getByText(t.checking)).toBeVisible();
+  expect(conditions()).not.toHaveTextContent(t.checking);
   expect(conditions()).toHaveTextContent("7 generation");
   act(() => {
     window.localStorage.clear();
@@ -261,6 +266,19 @@ it("redirects immediately for marked detail 404 while both other reads are pendi
   open("proposal_ai", true);
   await waitFor(() => expect(replace).toHaveBeenCalledWith("/account?purchaseUnavailable=1&product=proposal_ai#billing"));
 });
+
+it.each(["calendar_month", "instance_start", "first_instance_start"] as const)(
+  "shows the published %s subscription period anchor in the public terms",
+  async (anchor) => {
+    catalog.mockReturnValueOnce(json({
+      ...configuredProduct,
+      offer: { ...configuredProduct.offer, period: { ...configuredProduct.offer.period, anchor } }
+    }));
+    open();
+    expect(await screen.findByRole("link", { name: t.subscribe })).toBeVisible();
+    expect(conditions()).toHaveTextContent(ru.CatalogPreview.periodAnchors[anchor]);
+  }
+);
 
 it("shows zero published periodic units without falling back to the commercial quantity", async () => {
   catalog.mockReturnValueOnce(json({ ...configuredProduct,
