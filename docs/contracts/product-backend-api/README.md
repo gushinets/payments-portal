@@ -471,6 +471,52 @@ A second consumer uses its own key and code audience and receives only
 `synthetic_summary` tuples. Changing a body/query consumer never grants access.
 Q=1 is an isolated test value, not approved commercial terms.
 
+## Scope Creep Guard verification
+
+Use the [test registration procedure](../../architecture/deployment.md#scope-creep-guard-test-registration)
+to confirm the contour, callback and both credential directions. Run sign-in
+and manifest verification independently once the corresponding peer feature
+is ready.
+
+1. Start in SCG with a verified test account. Follow Portal's localized
+   `/[locale]/backend/authorize` route with a fresh state and a PKCE S256
+   challenge. Confirm `POST /api/backend-session-codes` returns 200. The browser
+   returns to the fixed HTTPS SCG callback without a query and with exactly
+   the code and original state in its fragment. SCG clears the fragment before
+   continuing. The parent Portal bearer stays on Portal.
+2. Confirm SCG's `POST /api/auth/callback` exchanges the code and introspects
+   the delegation at `/internal/v1/backend-sessions/exchange` and
+   `/internal/v1/backend-sessions/introspect` with its SCG → Portal credential.
+   Both must return HTTP 200 and `schema_version=2`, with the same user UUID,
+   tenant, region and consumer and the installed policy revision. Check that
+   `valid_until` is at most `expires_at` minus the clock allowance. Verify
+   `GET /api/auth/me` returns HTTP 200 for the same mapped owner.
+3. In a protected test process, establish that a second registered consumer
+   successfully exchanges its own code. Then exercise the audience boundary
+   with one fresh SCG code and its verifier while it is valid. The second
+   consumer's credential must yield 401 `backend_session_code_invalid` and no
+   session. Retry the same pair with SCG's credential and require 200, then
+   401 `backend_session_code_invalid` on reuse. Keep the code and verifier
+   in the test process and record only the
+   response status and error code. `service_unauthorized` establishes a
+   credential refusal, so verify the second consumer's control succeeds.
+
+Once the product binding is active, read the SCG card through Portal. Match
+that request by time to the HTTPS `GET /internal/v1/capability-manifest` on SCG
+with the agreed `tenant_id` and `region`. Require HTTP 200 for both requests.
+Separately, in Portal's installed API environment, use
+`async with source_resources(settings) as sources` with the regular transport.
+Select `source = sources.technical_source(product_id)` and call
+`await source.client.fetch_manifest(budget=budget)` inside
+`async with sources.preflight.operation() as budget`. Check the
+Portal → SCG credential direction, selected source and consumer, contour,
+`CONFIGURED_SOURCE` provenance, `schema_version=1`, valid `manifest_version`,
+enabled product and active metric with the confirmed key and unit. Record the
+card check, the matching server request and the diagnostic client check.
+
+Keep only sanitized status and match evidence. During verification, disable
+network or browser trace capture that would retain credentials or fragments.
+
 ## Policy, snapshots and durable backend enforcement
 
 Portal's P/digest installation guard and introspection of current P are

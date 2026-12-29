@@ -38,3 +38,21 @@ def second_consumer(**overrides: Any) -> BackendConsumer:
         )
         | overrides
     )
+
+
+def scg_consumer(**overrides: Any) -> BackendConsumer:
+    return backend_consumer(
+        **dict(
+            consumer_id="scope-creep-guard",
+            technical_source_id="scope-creep-guard",
+            allowed_products=[],
+            permissions=["backend-session:exchange", "backend-session:introspect"],
+            callback_url="https://scg.example.test/portal-session/callback",
+            backend_base_url="https://scg.example.test",
+            backend_to_portal_current_secret="synthetic-scg-incoming-" + "i" * 32,
+            backend_to_portal_previous_secret="synthetic-scg-previous-incoming-" + "i" * 32,
+            portal_to_backend_current_secret="synthetic-scg-outgoing-" + "o" * 32,
+            portal_to_backend_previous_secret="synthetic-scg-previous-outgoing-" + "o" * 32,
+        )
+        | overrides
+    )

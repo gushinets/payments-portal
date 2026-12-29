@@ -73,13 +73,12 @@ production issues are operator-managed settings; this repository does not
 automate Sentry project management or broad monitoring owned by ANY-86.
 
 `GET /api/health/live` reports only whether the API process can serve HTTP and
-does not access PostgreSQL. `GET /api/health/ready` runs `SELECT 1` and returns
-HTTP 503 with `{"status":"not_ready"}` when PostgreSQL is unavailable, without
-returning database or exception details. Docker uses readiness for API health.
-Caddy's `/api/*` proxy exposes both canonical health endpoints for external
-monitoring such as HetrixTools. The supported health surface is limited to
-these two endpoints; `/health`, `/health/live`, and `/health/ready` are removed
-and return HTTP 404.
+does not access PostgreSQL. `GET /api/health/ready` requires a successful
+`SELECT 1` and readiness of the embedded worker when present. Failure returns
+HTTP 503 with `{"status":"not_ready"}` without database or exception details.
+Docker uses readiness for API health. `GET /api/health/billing` reports worker
+status and counters. Caddy proxies these endpoints under `/api/*`.
+`/health`, `/health/live`, and `/health/ready` return HTTP 404.
 
 ## Portal API ingress
 
@@ -105,6 +104,104 @@ The infrastructure owner supplies the actual network, aliases and verified
 TLS endpoints; ANY-767 verifies them on the installed pair. A direct API
 healthcheck does not prove edge routing. Smoke-test service refusals, actual
 exchange/snapshot calls, Swagger and ordinary web routes through the edge.
+
+## Scope Creep Guard test registration
+
+The Portal and Scope Creep Guard (SCG) owners confirm each row before the
+operator changes the agreed test contour. Record the UTC date and confirmation
+source for both owners, then mark each row **confirmed**, **installed**, and
+**verified** as evidence becomes available. The examples below are **proposed**.
+
+| Parameter | Direction and owner | Proposed value or source | Verification |
+|---|---|---|---|
+| `consumer_id`, `technical_source_id` | Portal registry, Portal operator. SCG operator sets `SCOPE_GUARD_PORTAL_CONSUMER_ID`. | Both `scope-creep-guard`. | Each ID is unique in Portal. The consumer ID matches SCG and the public callback pair. |
+| `product_id`, `metric_key`, `unit` | SCG publishes V1. Portal assigns the product to its source. | `scope_creep_guard`, `scope_creep_guard.checks`, `check`. | Both owners confirm SCG is the sole execution and usage owner. Check the enabled product and active metric in the V1 response. |
+| Tenant and region | Portal operator sets `INSTANCE_TENANT_ID` and `INSTANCE_REGION`. SCG sets `SCOPE_GUARD_PORTAL_TENANT_ID` and `SCOPE_GUARD_PORTAL_REGION`. | `anytoolai` / `ru` for rehearsal. | The instance, private registration, SCG and live responses agree. The web locale selects the language. |
+| `backend_base_url`, `callback_url` | SCG operator includes its HTTPS origin in `SCOPE_GUARD_ALLOWED_ORIGINS` and sets `SCOPE_GUARD_PORTAL_CALLBACK_URL`. Portal operator sets the private registry and web pair. | Rehearsal origin `https://scg.example.test` with callback path `/portal-session/callback`. | Verify an origin-only base URL and an exact callback match across all three settings. The callback has the same origin and contains no credentials, query or fragment. |
+| Portal API and authorization | Portal operator supplies HTTPS addresses. SCG sets `SCOPE_GUARD_PORTAL_API_URL` and `SCOPE_GUARD_PORTAL_AUTHORIZE_URL`. | Test ingress origin and the page at `/[locale]/backend/authorize`. | Verify that the ingress reaches the API service routes and authorizes through the matching web instance. |
+| SCG service credential | SCG → Portal. Portal operator resolves `backend_to_portal_current_secret`. SCG operator injects the matching `SCOPE_GUARD_PORTAL_SERVICE_KEY` only into its backend. | First secret-store entry, with `backend-session:exchange` and `backend-session:introspect` in the Portal record. | Confirm SCG can exchange its code and introspect its delegation. |
+| Manifest credential | Portal → SCG. Portal operator resolves `portal_to_backend_current_secret`. SCG operator injects the matching `SCOPE_GUARD_PORTAL_BACKEND_SERVICE_KEY` only into its backend. | Second secret-store entry. Set `SCOPE_GUARD_PORTAL_BACKEND_PERMISSIONS=manifest:read` on the DEV-1058 receiver. | Confirm the receiving settings on the deployed version and verify Portal's authenticated V1 request against SCG. |
+
+When configuring the DEV-1058 receiver, the SCG operator must also set
+`SCOPE_GUARD_PORTAL_INTROSPECT_TIMEOUT` explicitly. Use a positive timeout
+of at most 30 seconds (2 for rehearsal). Confirm that the backend starts
+with the supplied settings before activating the product.
+
+### Baseline and sign-in registration
+
+1. Record the test versions, contour, worker mode, consumer and source IDs,
+   product scopes, permissions, configured and persisted policy revisions, and
+   callback pairs. Save an approved recovery configuration in the operator's
+   protected storage. Require HTTP 200 with `status=ready` from
+   `GET /api/health/ready` and record `status` from `GET /api/health/billing`.
+2. Read `GET /api/catalog/products` and request
+   `GET /api/catalog/products/{product_id}` for every existing ID. Require HTTP
+   200 for each request and `completeness=complete` for the list. Record each
+   card's ID, availability and configured owner. Verify every existing callback.
+   Stop if the list is partial, a card is missing, ownership conflicts, or the
+   resulting registry would exceed 16 consumers. If SCG is already registered,
+   verify its policy, credentials and callback against the confirmed values.
+   Preserve its product scope and existing entries in both registries. Resolve
+   any mismatch with both owners before proceeding.
+3. For a new registration, prepare two independent secret-store entries.
+   Check them against all current and previous keys in both directions.
+   Resolve the references on the server before Portal loads Settings.
+   Send only `consumer_id` and
+   `callback_url` pairs to web in `BACKEND_CALLBACKS`, and compare each pair
+   exactly with its `BACKEND_CONSUMERS` counterpart.
+4. Only if SCG is absent, add one private record with `allowed_products: []`
+   and the two session permissions above, plus its public callback pair.
+   Use a positive `consumer_policy_revision` and check its
+   persisted history. Any change to scope, permissions or source requires a
+   revision greater than the stored one. Confirm a tested
+   `PAID_ACCESS_CLOCK_SKEW_SECONDS` value in the range 1–299. Keep
+   `access-snapshot:read` and `allowance-exhaustion:write` off in Portal and
+   `usage:read` off on SCG for this sign-in stage.
+5. Preserve every other consumer. When moving from an empty registry with an
+   active implicit Kernel, add its explicit `platform-kernel` record in the
+   same update. Carry over the full prior permissions, allowed products,
+   source and callback, including allowed products that are absent from the
+   current catalog. Count both entries toward the limit. The first nonempty
+   registry switches discovery to explicit ownership.
+6. Stop the old API instances and embedded workers. Apply the private registry
+   to API and the public pairs to web together. After restart compare the
+   installed pairs, policy revisions, health and worker mode. Verify that SCG
+   snapshot delivery is disabled. Check every original callback and the new
+   SCG pair. Repeat the catalog reads from step 2 and require exactly the
+   original product IDs with unchanged owners and availability. For a new
+   empty SCG scope, its card must return 404 and discovery must make no SCG
+   requests.
+7. Send the confirmed table, directions, permissions, endpoints, verification
+   steps and both protected references to the agreed SCG developers through
+   the approved channel. Record the UTC date and the recipient's confirmation
+   that both entries are accessible. Keep the handoff open until confirmed.
+   Keep private references and credentials out of the acceptance report.
+
+### Manifest activation, recovery and evidence
+
+Run the [SCG sign-in and manifest checks](../contracts/product-backend-api/README.md#scope-creep-guard-verification)
+independently. For manifest activation, wait until SCG serves the authenticated
+V1 endpoint over HTTPS. If the confirmed product is absent, add it only to
+SCG's `allowed_products`, increase its revision and repeat the synchronized
+restart. Verify the policy on every API instance. Leave other consumers and
+public pairs unchanged. Repeat the health and callback checks. Require a
+complete list of exactly the original IDs plus the SCG product, each once.
+Read every card again. Require HTTP 200, the requested ID, the confirmed SCG
+owner and source, and unchanged original owners and availability.
+
+If a comparison fails, stop expanding the registration. Restore the original
+bindings and remove the newly added SCG product from its scope. Increase each
+changed policy revision above its stored value on recovery. Preserve policy
+history, then repeat health, callback and catalog checks before resuming.
+
+Reconcile all seven acceptance criteria with the rehearsal, installation,
+handoff and independent sign-in and manifest results. Local loopback runs
+count only as rehearsals. For each stage, record UTC, service revisions,
+contour, verified parameter names or safe values, applied revisions,
+before/after catalog observations, statuses and reasons for gaps.
+Keep incomplete stages open. Exclude real
+registry arrays, credentials, protected references, user identifiers, cookies,
+headers, codes, state, verifiers, tokens, fragment URLs and raw traces.
 
 ## Target contour deployments
 
