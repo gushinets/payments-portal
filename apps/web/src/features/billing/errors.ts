@@ -19,6 +19,14 @@ export function commandOutcomeUncertain(error: unknown): boolean {
   return error.status >= 500 && (!code || code === "internal_server_error");
 }
 
+// Only classify the confirmation response. An advance failure cannot undo a pin.
+export function confirmationRefused(error: unknown): boolean {
+  if (!(error instanceof ApiError)) return false;
+  const code = apiErrorCode(error);
+  return (error.status === 409 && (code === "purchase_offer_unavailable" || code === "terms_changed")) ||
+    (error.status === 503 && (code === "purchase_technical_terms_unavailable" || code === "catalog_product_not_found"));
+}
+
 export function advanceOutcomeUncertain(error: unknown): boolean {
   return commandOutcomeUncertain(error) || apiErrorCode(error) === "preflight_deadline_exceeded";
 }
@@ -95,6 +103,7 @@ export function billingErrorKey(error: unknown): BillingErrorKey {
     case "purchase_not_prepared": return "notPrepared";
     case "purchase_legal_unavailable":
     case "purchase_consent_unproven": return "consent";
+    case "catalog_product_not_found":
     case "purchase_technical_terms_unavailable":
     case "purchase_offer_unavailable": return "offer";
     case "purchase_billing_not_configured":

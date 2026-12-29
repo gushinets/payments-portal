@@ -61,6 +61,7 @@ def create_email_verification(
     route_locale: RouteLocale,
     client_ip: str | None,
     user_agent: str | None,
+    checkout_product_id: str | None = None,
 ) -> EmailVerificationDelivery:
     token, token_hash, expires_at = make_email_verification_token()
     db.add(
@@ -78,7 +79,7 @@ def create_email_verification(
     )
     return EmailVerificationDelivery(
         recipient_email=user.email,
-        verification_url=build_email_verification_url(token, route_locale),
+        verification_url=build_email_verification_url(token, route_locale, checkout_product_id=checkout_product_id),
         route_locale=route_locale,
     )
 
@@ -191,6 +192,7 @@ def prepare_email_verification_resend(
     route_locale: RouteLocale,
     client_ip: str | None,
     user_agent: str | None,
+    checkout_product_id: str | None = None,
 ) -> EmailVerificationDelivery | None:
     user = lock_active_user_by_id_and_scope(
         db,
@@ -230,6 +232,7 @@ def prepare_email_verification_resend(
         db,
         user=user,
         route_locale=route_locale,
+        checkout_product_id=checkout_product_id,
         client_ip=client_ip,
         user_agent=user_agent,
     )

@@ -131,16 +131,33 @@ print(db.host, db.port, db.database)
 Check `/api/health/ready` and verify that `/api/health/billing` reports `running`.
 With a fresh database, [publish the product link](#cli-execution-and-product-linking)
 using the selected metric, unit, and quantity. Use `--allowance-quantity 300`
-for an approved 300-analysis test. With the simulated fixture, use the product-link
-CLI's `query --product-id brief_decoder` to check that a current link exists and
-its `document` has no `technical_offer`. Confirm the linked product shows the
-expected current offer before registering the buyer.
+for an approved 300-analysis test. Check the published quantity and unit in
+the configured preview before registering the buyer.
 
-Register the test buyer, confirm the verification email arrives in the test
-mailbox, and open its link before starting the purchase. Before accepting a
-metered purchase, confirm the review shows the expected metric, unit, and
-quantity. The simulated Brief Decoder case should show 300 analyses with
-simulated terms.
+Start at `/ru/account?product=brief_decoder#billing` for the Brief Decoder
+example. Register the test buyer from the account or the header. Check the
+private SMTP sink for a link to `/ru/verify-email` with no query. Inspect the
+fragment locally and keep the link out of logs, screenshots and reports.
+To test resend, wait at least 60 seconds and request another message from
+this checkout. A request during cooldown can succeed without sending mail.
+A new message invalidates the earlier token.
+
+Open the latest link in another tab, sign in as the recipient if needed and
+explicitly confirm the email. Check the selected product and language in the
+returned cabinet. In the original tab choose the localized **I have verified
+my email** action. Both tabs should resolve the current purchase before
+showing a fresh offer. Check
+that neither tab starts a purchase or opens payment on its own.
+Check the metric, unit and quantity at review, then accept every document and
+confirm. Verify the saved terms and purchase reference in the cabinet. Wait
+for payment eligibility and explicitly select **Continue to payment**.
+
+The legacy simulated fixture described above supports inspection of historical
+purchases and reconciliation. Check it with `query --product-id brief_decoder`.
+A link without a published `technical_offer`, a simulated periodic allowance
+or a price alone cannot start a new purchase in the browser. Use a configured
+publication for the new-sale walkthrough. Historical test terms remain labeled
+as simulated.
 
 ### After test payment
 
@@ -699,24 +716,64 @@ if definitive proof is unavailable.
 
 ## Browser operation and diagnostics
 
-Following the payment link on a prepared product in the same tab opens the
-localized cabinet (for example, `/ru/account?purchase=<id>#billing`). On that
-visit, the cabinet verifies the purchase, scrolls to billing and uses the click
-once to open its Widget. When the verified agreement and seller arrive, the
-cabinet brings them into view below the sticky navigation. The click expires
-after 30 seconds and is bound to the current session.
-Opening the link in a new tab, visiting the URL directly, reloading or
-returning through browser history requires a fresh click in the cabinet to
-open the Widget. On reload, the cabinet reads
-`purchase` from the URL. A held review offers explicit recovery for that ID.
-A released purchase displays its saved outcome and product link and is absent
-from the held selector. The saved URL continues to show that outcome even
-after a same-product replacement. A manual selection lasts only for the current visit.
-Without a purchase ID, the cabinet preselects the sole purchase in a complete
-list. With several purchases, the buyer chooses one for payment. To open the
-account view, choose **View account without selecting a purchase** in the
-purchase selector, then open billing. The account view is also available when
-the user has no purchases.
+Open the localized cabinet with `/ru/account?product=<encoded-id>#billing`
+to start or resume checkout. After sign-in and email verification the Portal
+checks the current purchase for that product before offering a new sale.
+A held purchase uses its original accepted terms even if the catalog is
+unavailable. An unresolved read offers a status check. For a new sale, choose
+**Buy**, inspect the returned terms and Russian draft documents, select each
+required consent, then choose **Accept terms and buy**. Registration consents
+are separate. Confirmation can prepare the accepted purchase. The address
+changes to `/ru/account?purchase=<uuid>#billing` once the operation settles.
+
+A marked product return after a catalog 404 keeps `purchaseUnavailable=1`
+and the requested product in the original tab. Its notice survives verification
+and resolution to a purchase ID. With only the notice, the cabinet waits for a
+choice. A plain account can preselect a single purchase from a complete list.
+A conflicting, repeated or invalid selector requires a new choice.
+
+Registration and authenticated verification resend accept an optional
+`checkout_product_id` in the JSON body. The opaque ID must contain a
+non-whitespace character and be at most 1024 characters long. Ordinary
+registration and an empty resend object still work. The API uses the
+request's `Accept-Language` for the route locale, including `pt-BR` for
+`/pt`. A checkout message uses
+`/{locale}/verify-email#token=<token>&product=<encoded-id>`. The ID selects
+a product for navigation only. The server stores no checkout hint with the
+user or token, and neither the Kernel notice nor an arbitrary return URL
+travels in the message.
+
+The mail tab removes the fragment immediately and keeps its values in memory
+through sign-in, account switching and retry. While the verification page
+is open, the header can also use the product for registration or resend.
+Confirmation sends only the token with the active session. Success returns
+that tab to `/{locale}/account?product=<encoded-id>#billing` without the
+original notice.
+An older link or an invalid hint keeps ordinary verification. To recover
+the product, recheck the original tab or request a new letter there before
+verification. Reloading a scrubbed link loses its in-memory token.
+
+Public product pages only read terms and check for an existing purchase.
+A new sale opens product checkout in the cabinet for review, consent and
+preparation. The public continuation link and cabinet card actions select
+the held purchase. The cabinet checks that exact ID,
+including purchases outside the first page or during a list outage. A released
+reference keeps its terminal outcome even after a replacement. Starting again
+requires checking the current hold and offer. Recovery acts on the saved ID.
+
+Opening a URL, switching products or locales, reloading and returning through
+history never open the Widget. Choose **Continue to payment** in the cabinet
+for a verified, held, payable selection. Check the agreement and seller shown
+above the account-wide Widget. For account-only access choose **View account
+without selecting a purchase**, then **Open billing**. This request carries
+an empty object and performs no purchase commands.
+
+If payment verification reports `409 purchase_terms_changed_after_preparation`,
+the cabinet immediately checks the refused purchase ID. Check the saved amount
+and the operator guidance for the held `manual_review` purchase. A failed read
+keeps payment blocked until a successful status check. A transient verification
+error alone leaves the operator decision unchanged. No Widget is mounted on
+either failure.
 
 Refresh billing disposes the old host and opens a fresh Widget in the current
 mode. For payment, it rechecks the same purchase and the buyer may need to
@@ -725,25 +782,40 @@ Widget without selecting a purchase.
 Refreshing creates no subscription or payment. The Portal never reloads
 the Widget on a timer. The SDK has no supported payment-completed callback.
 
+On the first confirmation, `409 purchase_offer_unavailable`, `409 terms_changed`,
+`503 purchase_technical_terms_unavailable` and `503 catalog_product_not_found`
+invalidate the rejected review. Check availability again, then verify a fresh
+review with cleared consents and a new key. A catalog GET 404 alone cannot
+settle a submitted confirmation. A typed refusal on retry cannot resolve a
+previously lost response either. Check the saved purchase and retain the
+original key and body while uncertain. A `503 billing_busy` also permits an
+explicit retry with the same key and body.
+
 Live catalog/review/confirm/advance/bootstrap requests have a 130-second browser
 deadline covering body consumption. Identity and local purchase GETs use five
 seconds. A lost confirm/advance reply, a generic `internal_server_error`, or
-a 5xx response without an API error code triggers a local status read. The
-open review form keeps the original confirmation key and submitted terms in
-memory for an explicit retry. After a reload, the product page looks up the
-saved purchase by product and shows its recorded acceptance if found.
+a 5xx response without an API error code triggers a local status read.
+The account keeps unresolved confirmations in memory per product for the
+current session. Switch to account view and go Back to check the current
+purchase first. If none is visible, an outstanding confirmation can finish
+and the account checks its exact ID on success. After a lost response, the
+buyer can explicitly retry with the same key, terms and locked consents.
+Reloading checks the exact ID when available.
+Otherwise it checks the current purchase for the product. It never repeats
+the command.
 An `advance` response with `preflight_deadline_exceeded` also triggers a saved
 status read because the operation may already be durable. If advance is still
-waiting for its reply after five seconds, the product page checks saved status
+waiting for its reply after five seconds, the checkout checks saved status
 for the same purchase.
 While that reply is pending, a held periodic purchase can open payment when
 linked. A held one-time purchase can do so when `one_time_payment_ready=true`.
-A confirmed release shows the saved outcome and lets the buyer
-review the current terms if the product still has an available offer.
+A confirmed release shows the saved outcome. In the account, the single
+Buy action checks for a new hold first. It resumes a purchase found there
+or reloads the offer before allowing a new review.
 If release commits between the purchase and hold reads, the response can pair
-an earlier state with `scope_held: false`. The product page confirms release only
-when that flag is false and the state is `failed_before_external_effect` or
-`resolved_no_external_effect`. A mixed response from `advance` or a status
+an earlier state with `scope_held: false`. The checkout confirms release only
+when that flag is false and the state is `failed_before_external_effect`,
+`resolved_no_external_effect` or `resolved_external_terminal`. A mixed response from `advance` or a status
 read leaves the previous status in place so polling can continue for a pending
 purchase.
 
@@ -753,11 +825,11 @@ a recovered agreement that is ready for explicit continuation. The buyer can
 check status or continue the same purchase while preparation is unresolved.
 
 A purchase whose open agreement was bound before the update may still be in
-`awaiting_external_result`. The product page shows **Your purchase has been
+`awaiting_external_result`. The checkout shows **Your purchase has been
 saved.** and offers **Continue**. This action runs `advance` on the original
 purchase and rechecks subscription admission using the saved agreement binding.
 
-With the tab visible, the product page polls a held purchase in `created`,
+With the tab visible, the checkout polls a held purchase in `created`,
 `preparing` or `awaiting_external_result`, and in `manual_review` while the
 reason is `purchase_pending`. After an uncertain confirmation it can poll for
 the current purchase by product. The cabinet polls the selected purchase. When
@@ -770,7 +842,7 @@ to two minutes. In `awaiting_external_result` or `manual_review` with
 `purchase_pending`, polling continues on a one-minute interval for up to
 two hours and two minutes from the start of that polling window. At the limit,
 the UI directs the buyer to the manual status check
-on the product page. Status reads use saved Portal records. Provider proof is
+in the checkout. Status reads use saved Portal records. Provider proof is
 collected by the purchase, Widget and recovery flows.
 
 A purchase status read returning 401, 403 or 404 stops polling and shows the
@@ -789,7 +861,7 @@ focus falls back to the document, the cabinet moves it to Retry after a session
 refusal, to the purchase selector after closing payment for an unavailable
 purchase, or to the payment action when the selected purchase becomes payable.
 Retry reloads the cabinet and checks the session before offering billing again.
-A manual status check on the product page can restore continuation once the
+A manual status check in the checkout can restore continuation once the
 purchase is readable.
 
 ANY-715 now supplies persisted observation/reconciliation facts and operator
@@ -940,6 +1012,20 @@ the selected purchase and confirms its grant and allowances. At expiry the
 summary shows “Activation has not been confirmed yet” and the ordinary
 paid-access cadence resumes. Paying late inside the same Widget keeps the
 ordinary cadence. A new eligible Widget opening can start a new wait.
+
+**Sales launch checks for DEV-1042.** DEV-1089 Step 3 reproduced two ANY-951
+issues on DEV-1071 (`f6221069`, including ANY-951 `3e714500`) before and after
+the checkout move using isolated browser API fixtures. Both checks failed.
+The DEV-1042 cabinet work owns the fixes and stage 4.2 retest before launch.
+
+- Return HTTP 503 for the purchase list with two paid products and a working
+  exact purchase read. Open the eligible Widget for one purchase. The fallback
+  card misses the checking and timeout messages shown in the summary. Retest
+  both messages, the neighboring product and recovery of the list.
+- Return matching confirmed progress, grant and allowance. The card labels
+  a simulated allowance, but the summary omits `SIMULATED` with either a
+  working or unavailable list. Verify product, quantity, unit and label in
+  both views. A configured allowance correctly showed no test label.
 
 For a linked purchase eligible for first activation, the product's optional
 backend `activation_check` field reports `checking` during the saved window,

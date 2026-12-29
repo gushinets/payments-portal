@@ -35,6 +35,7 @@ export type SubmitAuthValues = {
 
 export type SubmitAuthOptions = {
   languageTag: string;
+  checkoutProductId?: string;
 };
 
 export type PasswordResetRequestOptions = {
@@ -65,6 +66,7 @@ export async function submitAuth(
       password: values.password,
       personal_consent: values.personalConsent,
       offer_consent: values.offerConsent,
+      checkout_product_id: options.checkoutProductId,
       ...(values.firstName ? { first_name: values.firstName } : {}),
       ...(values.surname ? { surname: values.surname } : {}),
       ...(values.patronymic ? { patronymic: values.patronymic } : {})
@@ -112,9 +114,10 @@ export async function logoutSession(
 
 export async function requestEmailVerification(
   sessionToken: string,
-  languageTag: string
+  languageTag: string,
+  checkoutProductId?: string
 ): Promise<EmailVerificationRequestResponse> {
-  const request: EmailVerificationRequest = {};
+  const request: EmailVerificationRequest = { checkout_product_id: checkoutProductId };
   return postJson<EmailVerificationRequestResponse>(
     "/api/auth/email-verification/request",
     request,

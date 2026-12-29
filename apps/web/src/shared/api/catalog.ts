@@ -3,7 +3,8 @@
 import type {
   CatalogCompleteness,
   CatalogProductResponse,
-  CatalogProductsResponse
+  CatalogProductsResponse,
+  PublicFreeQuotaResponse
 } from "@/generated/api-contracts/types.gen";
 import { getJson } from "./transport";
 import { billingRequestTimeoutMs } from "./billing-policy";
@@ -24,5 +25,16 @@ export function getCatalogProduct(productId: string): Promise<CatalogProductResp
     "CatalogProductResponse",
     undefined,
     billingRequestTimeoutMs
+  );
+}
+
+export function getCatalogFreeQuota(productId: string): Promise<PublicFreeQuotaResponse> {
+  return getJson<PublicFreeQuotaResponse>(
+    `/api/catalog/free-quota/${encodeURIComponent(productId)}`,
+    undefined,
+    "PublicFreeQuotaResponse",
+    undefined,
+    billingRequestTimeoutMs,
+    "omit"
   );
 }

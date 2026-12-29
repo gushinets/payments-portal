@@ -274,7 +274,43 @@
       "note": "Free runs in every tool, no card needed."
     }
   },
+  "ProductConditions": {
+    "title": "Conditions",
+    "buyPackage": "Buy package",
+    "subscribe": "Subscribe",
+    "continue": "Continue purchase",
+    "checking": "Checking for an existing purchase…",
+    "unknown": "We couldn’t check for an existing purchase.",
+    "retryPurchase": "Check purchase again",
+    "loading": "Loading the free quota…",
+    "failed": "We couldn’t load the free quota.",
+    "unavailable": "Free quota information is currently unavailable",
+    "retry": "Retry free quota",
+    "scenario_run": "Free for guests — {count, plural, one {# successful run} other {# successful runs}} with a published result.",
+    "improvement": "Free per installation — {count, plural, one {# improvement} other {# improvements}} per month.",
+    "product": "All modes share this quota.",
+    "scenario": "Each mode has its own quota.",
+    "lifetime": "This quota does not renew.",
+    "calendar_day": "Resets daily at midnight UTC.",
+    "calendar_week": "Resets on Mondays at midnight UTC.",
+    "calendar_month": "Resets on the first of each month at midnight UTC.",
+    "monthly": "Resets monthly at midnight Moscow time on the installation date or the last day of shorter months.",
+    "languages": "Interface languages include {list}.",
+    "privacy": "Using the tool sends your content to the service and the AI provider. Do not send passwords, keys or payment card details.",
+    "draft": "Privacy policy (draft in Russian)",
+    "usage": {
+      "briefDecoder": "Use the web tool to analyse a client’s request and clarify the brief.",
+      "proposalAi": "Use the web tool to write a proposal for a client.",
+      "clientUpdateWriter": "Use the web tool to write a project update, draft a reply or request an advance payment.",
+      "acceptanceBuilder": "Use the web tool to draft acceptance criteria or check work against them.",
+      "documentSummary": "Open an article or PDF in Chrome and select a mode in the extension. Read the result in the side panel.",
+      "promptOptimizer": "Use the Chrome extension to improve a prompt and view explanations of the changes when available."
+    }
+  },
   "CatalogPreview": {
+    "checkAvailability": "Check availability again",
+    "packageQuantity": "Package quantity",
+    "purchaseUnavailable": "Purchase currently unavailable.",
     "partial": "Some purchase terms are temporarily unavailable.",
     "loading": "Loading purchase terms…",
     "empty": "No enabled products are available.",
@@ -355,48 +391,17 @@
         "name": "Document Summary",
         "type": "Chrome extension",
         "tagline": "Document summary",
-        "description": "Pulls the gist, figures, dates and owned action items out of a long document.",
-        "detail": {
-          "previewCaption": "Documents and their summaries",
-          "focus": {
-            "title": "Document summaries",
-            "description": "The core purpose is to help you get a summary of a document."
-          },
-          "context": {
-            "title": "Documents and web pages",
-            "description": "The extension focuses on working with documents and web pages."
-          },
-          "approach": {
-            "title": "Fewer manual steps",
-            "description": "Helps you get a summary without unnecessary manual steps."
-          }
-        },
+        "description": "Read a summary of an article or PDF in Chrome’s side panel.",
         "example": "The pilot worked: 61% of conversations closed without an agent, replies in 20 seconds.",
         "bar": "Summary",
-        "update": "Update the knowledge base by March 20",
-        "decision": "Decide on email by March 25",
-        "summary": "6 figures · 3 action items"
+        "update": "Agents still handled complex cases.",
+        "decision": "The returns policy needs updating before email rollout."
       },
       "promptOptimizer": {
         "name": "Prompt Optimizer",
         "type": "Chrome extension",
         "tagline": "Prompt improvement",
-        "description": "Adds a role, facts, requirements and an output format to a prompt, and shows what changed.",
-        "detail": {
-          "previewCaption": "Prompts and their improvement",
-          "focus": {
-            "title": "Better prompts",
-            "description": "A tool for improving how you phrase requests to AI."
-          },
-          "context": {
-            "title": "A familiar interface",
-            "description": "Prompts are improved directly in the interface you already use."
-          },
-          "approach": {
-            "title": "Visible changes",
-            "description": "The extension shows exactly what improved in your prompt."
-          }
-        },
+        "description": "Make your task and output format clearer. Review explanations of the edits when available.",
         "example": "You are the SMM editor of an online school.",
         "bar": "Improved prompt",
         "changes": "4 changes",
@@ -421,7 +426,7 @@
         "name": "ProposalAI",
         "tagline": "Client proposal",
         "description": "Writes a ready-to-send proposal from the brief and your experience.",
-        "example": "Hi Dana, I’d love to help with your landing page redesign. Two revision rounds, delivered in three weeks. Let’s set up a quick call to confirm scope.",
+        "example": "Hi Anna, I’d love to design a yoga studio landing page in Figma that takes visitors straight from choosing a class to booking it…",
         "bar": "Proposal",
         "tone": "Tone: warm"
       },
@@ -430,9 +435,7 @@
         "tagline": "Client messages",
         "description": "Drafts a project message to your client in the tone you choose.",
         "example": "Happy to add a blog. It is outside the agreed scope, so I will send an estimate today…",
-        "update": "Update",
         "replyDraft": "Reply Draft",
-        "prepaidRequest": "Prepaid Request",
         "incoming": "Could we also add a blog? And finish a week earlier?"
       },
       "acceptanceBuilder": {
@@ -616,11 +619,11 @@
       "lead": "Client work from brief to delivery. Results usually in 10–40 seconds."
     },
     "ai": {
-      "lead": "Boil a long document down to what matters and make a prompt precise. Results usually in 10–40 seconds.",
+      "lead": "Get the gist of an article or PDF and refine your AI prompt.",
       "collection": "From a document to a ready prompt",
       "collectionLead": "Summarize the document and paste the summary into your prompt as context. Each tool also works on its own.",
       "documentSummary": {
-        "step": "Boil the document down: gist, figures, action items."
+        "step": "Open an article or PDF in Chrome and read the summary in the side panel."
       },
       "promptOptimizer": {
         "step": "Turn a rough prompt into a precise one, with facts from the document."
@@ -670,7 +673,77 @@
       "text": "We draft acceptance criteria and check the result against them.",
       "step": "Agree on acceptance criteria and check the work before delivery."
     },
-    "ai": "Find deadlines and owners in a report or turn a rough idea into a precise prompt.",
+    "ai": "Read a summary of an article or PDF in Chrome or turn an idea into a precise prompt.",
     "freelancer": "Analyze a brief, write a proposal, share progress and check the work before delivery."
+  },
+  "ProductGuide": {
+    "view": "View example",
+    "install": "Install extension",
+    "store": "Open in Chrome Web Store",
+    "chrome": "The extension runs in Chrome on a computer. Choose “Add to Chrome” in the store. If it’s already installed, open it from Chrome’s extensions menu.",
+    "how": "How to use",
+    "next": "Next step",
+    "labels": {
+      "what": "What you get",
+      "prepared": "This example is ready to explore. Viewing or copying it needs no account and uses none of your free quota.",
+      "input": "Sample input",
+      "output": "Result",
+      "copy": "Copy",
+      "copied": "Copied",
+      "manual": "Couldn’t copy. Select the result and copy it manually."
+    },
+    "steps": {
+      "briefDecoder": "Paste the client’s entire request, even if it’s just a short message.\nCheck the analysis against the request. Look for missing details that affect your estimate.\nAsk the client the follow-up questions and use the answers to finish the brief.",
+      "proposalAi": "Describe the client’s task and the intended outcome.\nAdd relevant experience, the client’s name and your preferred tone.\nCheck facts, dates and commitments before sending the proposal.",
+      "clientUpdateWriter": "Choose a progress update, a reply draft or an advance payment request.\nDescribe progress, paste the client’s message or enter the agreed payment terms.\nCheck the tone, dates and amounts, then send the message yourself.",
+      "acceptanceBuilder": "To draft criteria, enter the brief and expected outcome.\nCheck assumptions and agree on criteria with the client.\nTo check work, enter the agreed criteria and describe what’s ready. Review any gaps.",
+      "documentSummary": "Open an article or PDF in Chrome on a computer.\nClick the Document Summary icon in Chrome’s extensions menu and choose a mode.\nRead the summary in the side panel and compare it with the original.",
+      "promptOptimizer": "Open Prompt Optimizer from Chrome’s extensions menu on a computer.\nEnter your draft and select “Improve prompt”.\nReview the result and any available explanations, then copy the improved prompt."
+    },
+    "examples": {
+      "brief": {
+        "input": "“We need a new website for our bakery. Something modern like our competitors’ sites. Can we launch before the holidays? Please send a price.”",
+        "result": "What we know\n• The bakery needs a new website.\n• Competitors’ sites are the design reference.\n\nGaps and risks\nPages, features and budget are undefined. “Before the holidays” gives no firm date. Late photos could delay launch.\n\nQuestions for the client\n1. Which pages do you need? Should visitors be able to order online?\n2. What is the launch date?\n3. Who will supply copy and photos?\n4. What budget do you have in mind?\n\nWorking brief\nBuild a bakery website. Agree on design references, pages, materials and launch date with the client before quoting."
+      },
+      "proposal": {
+        "input": "Anna needs a yoga studio landing page in Figma with class booking.\n\nMy experience is in landing pages for small service businesses. Keep the tone friendly.",
+        "result": "Hi Anna,\n\nI’d love to design a landing page in Figma that takes visitors straight from choosing a class to booking it. I design pages for small service businesses, with a focus on making bookings easy on mobile.\n\nI’ll start with a wireframe showing the timetable and booking button. Once you approve it, I’ll prepare desktop and mobile layouts.\n\nHow do you manage your schedule and take bookings today? That will help me plan the booking flow.",
+        "note": "Add a relevant portfolio link before sending."
+      },
+      "update": {
+        "label": "Update",
+        "input": "The desktop homepage is ready. The mobile design is due Friday. I need team photos.",
+        "result": "Hi Anna,\n\nThe desktop homepage design is ready. I’m adapting it for mobile and will send both versions for review on Friday.\n\nCould you send the team photos by Thursday so I can include them?"
+      },
+      "reply": {
+        "label": "Reply draft",
+        "input": "The client wants a blog and an earlier deadline by one week. The quote covers only the landing page.",
+        "result": "Hi Anna, I can add the blog as a separate phase. I’ll send a cost and time estimate today.\n\nTo launch a week earlier, I suggest publishing the landing page first and adding the blog afterwards. Would that work for you?"
+      },
+      "advance": {
+        "label": "Request an advance",
+        "input": "Designs approved. We agreed on a 50% advance before development.",
+        "result": "Thanks for approving the designs, Anna!\n\nPlease pay the agreed 50% advance using the invoice I sent. I’ll confirm the start of development once the payment comes through."
+      },
+      "draft": {
+        "label": "Draft criteria",
+        "input": "A yoga studio needs a Figma landing page with a schedule and booking. Draft acceptance criteria.",
+        "result": "Deliverable\nA Figma link with desktop and mobile layouts.\n\nCriteria\n1. The timetable lists class names and start times.\n2. The booking button is visible beside the timetable.\n3. The prototype button opens the booking form.\n4. The mobile schedule is readable without horizontal scrolling.\n\nAssumption\nThe studio will supply the current schedule.\n\nOpen questions\nWhere should bookings go? Which screen sizes should we cover?"
+      },
+      "check": {
+        "label": "Check work",
+        "input": "Check the schedule, booking button, form link and mobile design.\n\nThe desktop design lists classes and start times. The button is beside the schedule but has no link.",
+        "result": "Verdict — partially complete.\n\n1. Class names and times are present. Pass.\n2. The booking button is visible. Pass.\n3. The form does not open. Needs a fix.\n4. The mobile layout is missing. Readability is unverified.\n\nFixes\nLink the button to the form, add the mobile layout and check the schedule on a narrow screen."
+      },
+      "summary": {
+        "input": "Article on an AI assistant pilot in customer support\n\nFrom February 3 to March 14, an AI assistant handled support chats. It resolved 61% without an agent. The first reply took 20 seconds. Agents took complex cases. The returns guide needs updating before email rollout.",
+        "result": "1. The AI assistant resolved 61% of chats on its own.\n2. First replies took 20 seconds and agents handled complex cases.\n3. Email rollout depends on updating the returns guide."
+      },
+      "prompt": {
+        "input": "Write an Instagram post about our course launch.",
+        "result": "You manage social media for an online school. Write an Instagram post announcing a beginner course.\n\n• Explain what students will learn.\n• Use only facts in the course description. Ask if the date or link is missing.\n• End with an invitation to sign up.\n\nKeep it friendly and avoid exaggerated promises. Return only the post text.",
+        "note": "The revision specifies a role, audience, source of facts and output format. It also says how to handle missing details."
+      }
+    }
   }
 }

@@ -1,11 +1,13 @@
 import AxeBuilder from "@axe-core/playwright";
-import { expect, test } from "./portal-test";
+import { expect, openHeader, test } from "./portal-test";
 import type { Page } from "@playwright/test";
 import type { PurchaseIntentResponse } from "../src/generated/api-contracts/types.gen";
+import en from "../src/messages/en.json";
+import pt from "../src/messages/pt.json";
 import ru from "../src/messages/ru.json";
-import { simulatedProduct } from "../tests/fixtures/catalog";
+import { configuredProduct, proposalQuota } from "../tests/fixtures/catalog";
 import { emptyPaidState } from "../tests/fixtures/paid-access";
-import { purchaseReview, purchaseUser, savedPurchase, widgetResponse } from "../tests/fixtures/purchase";
+import { configuredReview as purchaseReview, purchaseUser, savedPurchase, widgetResponse } from "../tests/fixtures/purchase";
 
 // Browser-only network/SDK substitutions. Every API route is intercepted; no LBX
 // writes, payment, access grant or production mock switch is involved.
@@ -14,9 +16,9 @@ async function syntheticBilling(page: Page, signedIn = true) {
     owned: null as PurchaseIntentResponse | null,
     originalHistory: null as PurchaseIntentResponse | null,
     purchaseId: savedPurchase.purchase_intent_id,
-    review: purchaseReview,
+    review: purchaseReview, reviews: 0, failure: null as null | { status: number; code: string },
     termsChanged: false, catalogUnavailable: false, scriptFailure: false, readyFailure: false,
-    confirmations: [] as { key: string; body: unknown }[], advances: 0, advanceIds: [] as string[], advanceDelayMs: 0,
+    confirmations: [] as { key: string; body: unknown; serialized: string | null }[], advances: 0, advanceIds: [] as string[], advanceDelayMs: 0,
     advanceState: "linked" as PurchaseIntentResponse["state"], loseAdvanceResponse: false,
     beforeAdvance: async (): Promise<void> => undefined,
     bootstraps: [] as unknown[], beforeBootstrap: async (): Promise<void> => undefined
@@ -58,14 +60,25 @@ async function syntheticBilling(page: Page, signedIn = true) {
     if (path === "/api/auth/session") return route.fulfill({ json: { authenticated: true, user: purchaseUser } });
     if (path === "/api/paid-access") return route.fulfill({ json: emptyPaidState() });
     if (path === "/api/paid-usage") return route.fulfill({ json: { access_revision: 0, items: [] } });
-    if (path.startsWith("/api/catalog/products")) return route.fulfill(state.catalogUnavailable
+    if (path === "/api/catalog/free-quota/proposal_ai") return route.fulfill({ json: proposalQuota });
+    if (path === "/api/catalog/products" || path === "/api/catalog/products/proposal_ai") return route.fulfill(state.catalogUnavailable
       ? { status: 503, json: { detail: { code: "catalog_unavailable" } } }
-      : { json: path === "/api/catalog/products" ? { products: [simulatedProduct] } : simulatedProduct });
+      : { json: path === "/api/catalog/products" ? { products: [configuredProduct] } : configuredProduct });
     if (path === "/api/purchase-intents/current") return route.fulfill({ json: { purchase: state.owned } });
-    if (path === "/api/purchases/review") return route.fulfill({ json: state.review });
+    if (path === "/api/purchases/review") {
+      state.reviews += 1;
+      return route.fulfill({ json: state.review });
+    }
     if (path === "/api/purchase-intents" && route.request().method() === "GET") return route.fulfill({ json: { purchases: state.owned ? [{ ...state.owned, created_at: "2026-10-27T12:00:00Z" }] : [], next_cursor: null } });
     if (path === "/api/purchase-intents") {
-      state.confirmations.push({ key: route.request().headers()["idempotency-key"], body: route.request().postDataJSON() });
+      const request = route.request();
+      state.confirmations.push({
+        key: request.headers()["idempotency-key"], body: request.postDataJSON(), serialized: request.postData()
+      });
+      if (state.failure?.code === "lost") return route.abort("failed");
+      if (state.failure) return route.fulfill({
+        status: state.failure.status, json: { detail: { code: state.failure.code, request_id: "synthetic-refusal" } }
+      });
       if (state.termsChanged) {
         state.termsChanged = false;
         return route.fulfill({ status: 409, json: { detail: { code: "terms_changed", request_id: "synthetic-terms-change" } } });
@@ -102,7 +115,20 @@ async function syntheticBilling(page: Page, signedIn = true) {
 async function openProduct(page: Page) {
   await page.goto("/ru/products/proposal_ai");
   await page.getByRole("button", { name: ru.CookieBanner.acceptAction, exact: true }).click();
-  return page.getByRole("region", { name: ru.Purchase.title });
+  return page.getByRole("region", { name: ru.ProductConditions.title, exact: true });
+}
+
+async function openCheckout(page: Page, held = false) {
+  const product = await openProduct(page);
+  await expect(page.locator('#purchase, a[href="#purchase"]')).toHaveCount(0);
+  await expect(page.getByRole("checkbox")).toHaveCount(0);
+  await expect(page.locator("iframe")).toHaveCount(0);
+  const action = product.getByRole("link", { name: held ? ru.ProductConditions.continue : ru.ProductConditions.subscribe });
+  const query = held ? `purchase=${savedPurchase.purchase_intent_id}` : "product=proposal_ai";
+  await expect(action).toHaveAttribute("href", `/ru/account?${query}#billing`);
+  await action.click();
+  await expect(page).toHaveURL(`/ru/account?${query}#billing`);
+  return page.getByRole("region", { name: ru.Billing.title });
 }
 
 test("account uses the shared heading, purchase selector border and keyboard focus", async ({ page }, testInfo) => {
@@ -126,9 +152,9 @@ test("unavailable offers hide new Buy while saved purchases remain resumable", a
   const state = await syntheticBilling(page);
   await page.route("**/api/catalog/products/proposal_ai", (route) => route.fulfill(state.catalogUnavailable
     ? { status: 503, json: { detail: { code: "catalog_unavailable" } } }
-    : { json: { ...simulatedProduct, availability: "UNMAPPED", offer: null } }));
+    : { json: { ...configuredProduct, availability: "UNMAPPED", offer: null } }));
   const panel = await openProduct(page);
-  await expect(page.getByText(ru.CatalogPreview.unmapped)).toBeVisible();
+  await expect(panel.getByText(ru.CatalogPreview.purchaseUnavailable)).toBeVisible();
   await expect(panel.getByRole("button", { name: ru.Purchase.buy, exact: true })).toHaveCount(0);
   expect(state.confirmations).toEqual([]);
   expect(state.bootstraps).toEqual([]);
@@ -138,16 +164,20 @@ test("unavailable offers hide new Buy while saved purchases remain resumable", a
   state.owned = { ...savedPurchase, state: "created" };
   state.catalogUnavailable = true;
   await page.reload();
-  await panel.getByRole("button", { name: ru.Purchase.continue, exact: true }).click();
-  await expect(panel.getByRole("link", { name: ru.Billing.pay })).toBeVisible();
+  await panel.getByRole("link", { name: ru.ProductConditions.continue }).click();
+  const billing = page.getByRole("region", { name: ru.Billing.title });
+  await billing.getByRole("button", { name: ru.Purchase.continue, exact: true }).click();
+  await expect(billing.getByRole("button", { name: ru.Billing.pay })).toBeEnabled();
   expect(state.advances).toBe(1);
   expect(state.confirmations).toEqual([]);
 });
 
-test("guest sees read-only details and a sign-in prompt", async ({ page }) => {
+test("guest enters the selected checkout before signing in", async ({ page }) => {
   const state = await syntheticBilling(page, false);
   const panel = await openProduct(page);
-  await expect(panel.getByRole("link", { name: ru.Purchase.signIn })).toBeVisible();
+  await panel.getByRole("link", { name: ru.ProductConditions.subscribe }).click();
+  await expect(page).toHaveURL("/ru/account?product=proposal_ai#billing");
+  await expect(page.getByRole("heading", { name: ru.Auth.dialogTitle })).toBeVisible();
   await expect(panel.getByRole("button", { name: ru.Purchase.buy, exact: true })).toHaveCount(0);
   expect(state.confirmations).toEqual([]);
   expect(state.bootstraps).toEqual([]);
@@ -158,7 +188,7 @@ test("saved account link recovers the original and preserves its terminal outcom
   const originalId = savedPurchase.purchase_intent_id;
   const savedUrl = `/ru/account?purchase=${originalId}#billing`;
   state.advanceState = "manual_review";
-  const product = await openProduct(page);
+  const product = await openCheckout(page);
   await product.getByRole("button", { name: ru.Purchase.buy, exact: true }).click();
   await product.getByRole("checkbox").check();
   await product.getByRole("button", { name: ru.Purchase.confirm }).click();
@@ -193,6 +223,7 @@ test("saved account link recovers the original and preserves its terminal outcom
   const productLink = billing.getByRole("link", { name: ru.Account.products.detailAction });
   await productLink.focus();
   await productLink.press("Enter");
+  await page.getByRole("link", { name: ru.ProductConditions.subscribe }).click();
   await product.getByRole("button", { name: ru.Purchase.buy, exact: true }).click();
   const consent = product.getByRole("checkbox");
   const confirm = product.getByRole("button", { name: ru.Purchase.confirm });
@@ -202,7 +233,8 @@ test("saved account link recovers the original and preserves its terminal outcom
   await consent.press("Space");
   await confirm.focus();
   await confirm.press("Enter");
-  await expect(product.getByRole("link", { name: ru.Billing.pay })).toHaveAttribute("href", `/ru/account?purchase=${state.purchaseId}#billing`);
+  await expect(product.getByRole("button", { name: ru.Billing.pay })).toBeEnabled();
+  await expect(page).toHaveURL(`/ru/account?purchase=${state.purchaseId}#billing`);
   expect(state.confirmations).toHaveLength(2);
   expect(state.confirmations[1].key).not.toBe(state.confirmations[0].key);
   expect(state.confirmations[1].body).toMatchObject({ expected_fingerprint: state.review.expected_fingerprint });
@@ -222,7 +254,7 @@ test("saved account link recovers the original and preserves its terminal outcom
   expect(accessibility.violations.filter(({ impact }) => impact === "critical" || impact === "serious")).toEqual([]);
 });
 
-test("one-click payment shows the verified target before Widget READY after session loading and scroll", async ({ page }) => {
+test("explicit account payment shows the verified target before Widget READY after session loading and scroll", async ({ page }) => {
   await page.setViewportSize({ width: 568, height: 320 });
   const state = await syntheticBilling(page);
   state.owned = savedPurchase;
@@ -241,10 +273,12 @@ test("one-click payment shows the verified target before Widget READY after sess
 
   const billing = page.getByRole("region", { name: ru.Billing.title });
   try {
-    await panel.getByRole("link", { name: ru.Billing.pay }).click();
+    await panel.getByRole("link", { name: ru.ProductConditions.continue }).click();
     await sessionStarted.promise;
     await expect(billing).toHaveCount(0);
     sessionReply.resolve();
+    expect(state.bootstraps).toEqual([]);
+    await billing.getByRole("button", { name: ru.Billing.pay, exact: true }).click();
     await expect.poll(() => state.bootstraps.length).toBe(1);
     await page.mouse.move(540, 275);
     await page.mouse.wheel(0, 305);
@@ -268,12 +302,14 @@ test("one-click payment shows the verified target before Widget READY after sess
 test("purchase prepares once, then one wide cabinet Widget verifies the selected purchase", async ({ page }, testInfo) => {
   const state = await syntheticBilling(page);
   state.termsChanged = true;
-  const panel = await openProduct(page);
+  const panel = await openCheckout(page);
   await panel.getByRole("button", { name: ru.Purchase.buy, exact: true }).click();
   await expect(panel.getByRole("button", { name: ru.Purchase.confirm })).toBeDisabled();
   await panel.getByRole("checkbox").check();
   await panel.getByRole("button", { name: ru.Purchase.confirm }).click();
   await expect(panel.getByRole("alert")).toContainText(ru.Billing.errors.termsChanged);
+  await expect(panel.getByRole("button", { name: ru.Purchase.buy })).toHaveCount(0);
+  await panel.getByRole("button", { name: ru.CatalogPreview.checkAvailability }).click();
   await panel.getByRole("button", { name: ru.Purchase.buy, exact: true }).click();
   await expect(panel.getByRole("checkbox")).not.toBeChecked();
   await panel.getByRole("checkbox").check();
@@ -293,11 +329,13 @@ test("purchase prepares once, then one wide cabinet Widget verifies the selected
     .then(() => performance.now());
   const bootstrapEnd = page.waitForResponse((response) => new URL(response.url()).pathname === bootstrapPath)
     .then(() => performance.now());
-  const paymentClickAt = performance.now();
-  await panel.getByRole("link", { name: ru.Billing.pay }).click();
+  await expect(panel.getByRole("button", { name: ru.Billing.pay })).toBeEnabled();
   await expect(page).toHaveURL(`${new URL(page.url()).origin}/ru/account?purchase=${savedPurchase.purchase_intent_id}#billing`, { timeout: 20000 });
   const billing = page.getByRole("region", { name: ru.Billing.title });
   await expect(billing.getByRole("combobox")).toHaveValue(savedPurchase.purchase_intent_id);
+  expect(state.bootstraps).toEqual([]);
+  const paymentClickAt = performance.now();
+  await billing.getByRole("button", { name: ru.Billing.pay, exact: true }).click();
   const frame = page.frameLocator(`iframe[title="${ru.Billing.frameTitle}"]`).frameLocator('iframe[title="Synthetic LBX"]');
   await expect(frame.getByText("Synthetic payment view")).toBeVisible();
   const readyAt = performance.now();
@@ -314,7 +352,7 @@ test("purchase prepares once, then one wide cabinet Widget verifies the selected
       advanceMs: Math.round(await advanced - confirmedAt),
       preparationVisibleMs: Math.round(preparedAt - acceptedAt),
       waitBeforePaymentClickMs: Math.round(paymentClickAt - preparedAt),
-      navigationToBootstrapMs: Math.round(bootstrapStartedAt - paymentClickAt),
+      paymentToBootstrapMs: Math.round(bootstrapStartedAt - paymentClickAt),
       bootstrapMs: Math.round(bootstrapFinishedAt - bootstrapStartedAt),
       widgetReadyMs: Math.round(readyAt - bootstrapFinishedAt),
       acceptanceToWidgetReadyMs: Math.round(readyAt - acceptedAt)
@@ -324,6 +362,7 @@ test("purchase prepares once, then one wide cabinet Widget verifies the selected
   await expect(billing.getByText(/synthetic-agreement/)).toContainText("synthetic-seller");
   await expect(billing.getByText("Выбранный продукт: proposal_ai")).toBeVisible();
   const products = page.getByRole("region", { name: ru.Account.products.title });
+  await products.getByRole("button", { name: ru.Account.products.paid.refresh }).click();
   await expect(products.getByRole("article")).toHaveCount(1);
   await expect(products.getByRole("link", { name: ru.Account.products.allProducts })).toHaveAttribute("href", "/ru/products");
   await expect(products.getByRole("link", { name: ru.Account.products.detailAction })).toHaveAttribute("href", "/ru/products/proposal_ai");
@@ -342,6 +381,8 @@ test("purchase prepares once, then one wide cabinet Widget verifies the selected
   expect(openAccessibility.violations.filter(({ impact }) => impact === "critical" || impact === "serious")).toEqual([]);
   await billing.getByRole("button", { name: ru.Billing.close }).click();
   await products.getByRole("button", { name: ru.Purchase.manage }).click();
+  expect(state.bootstraps).toHaveLength(2);
+  await billing.getByRole("button", { name: ru.Billing.pay, exact: true }).click();
   await expect(frame.getByText("Synthetic payment view")).toBeVisible();
   expect(state.bootstraps).toEqual(Array(3).fill({ purchase_intent_id: savedPurchase.purchase_intent_id }));
   await page.reload();
@@ -359,11 +400,11 @@ test("purchase prepares once, then one wide cabinet Widget verifies the selected
 test("preparation beyond five seconds produces the compact state without opening billing", async ({ page }) => {
   const state = await syntheticBilling(page);
   state.advanceDelayMs = 5556;
-  const panel = await openProduct(page);
+  const panel = await openCheckout(page);
   await panel.getByRole("button", { name: ru.Purchase.buy, exact: true }).click();
   await panel.getByRole("checkbox").check();
   await panel.getByRole("button", { name: ru.Purchase.confirm }).click();
-  await expect(panel.getByRole("link", { name: ru.Billing.pay })).toBeVisible({ timeout: 15000 });
+  await expect(panel.getByRole("button", { name: ru.Billing.pay })).toBeVisible({ timeout: 15000 });
   await expect(panel.getByRole("alert")).toHaveCount(0);
   expect(state.confirmations).toHaveLength(1);
   expect(state.advances).toBe(1);
@@ -375,7 +416,7 @@ test("keyboard recovery keeps focus until polling offers payment", async ({ page
   state.owned = { ...savedPurchase, state: "awaiting_external_result" };
   state.advanceState = "awaiting_external_result";
   state.advanceDelayMs = 12_000;
-  const panel = await openProduct(page);
+  const panel = await openCheckout(page, true);
   const continuation = panel.getByRole("button", { name: ru.Purchase.continue, exact: true });
   await continuation.focus();
   await page.keyboard.press("Enter");
@@ -385,7 +426,7 @@ test("keyboard recovery keeps focus until polling offers payment", async ({ page
   await page.keyboard.press("Enter");
 
   state.owned = savedPurchase;
-  await expect(panel.getByRole("link", { name: ru.Billing.pay })).toBeFocused({ timeout: 9000 });
+  await expect(panel.getByRole("button", { name: ru.Billing.pay })).toBeFocused({ timeout: 9000 });
   expect(state.confirmations).toEqual([]);
   expect(state.advances).toBe(1);
   expect(state.bootstraps).toEqual([]);
@@ -410,7 +451,7 @@ for (const outcome of ["payment", "session refusal"] as const) {
         : route.fallback());
     }
 
-    const panel = await openProduct(page);
+    const panel = await openCheckout(page);
     try {
       await panel.getByRole("button", { name: ru.Purchase.buy, exact: true }).click();
       await panel.getByRole("checkbox").check();
@@ -425,13 +466,16 @@ for (const outcome of ["payment", "session refusal"] as const) {
       confirmationReply.resolve();
 
       if (outcome === "payment") {
-        await expect(panel.getByRole("button", { name: ru.Purchase.continue, exact: true })).toBeFocused();
-        await expect(panel.getByRole("link", { name: ru.Billing.pay })).toBeFocused({ timeout: 9000 });
+        const preparing = panel.getByRole("button", { name: ru.Purchase.continue, exact: true });
+        await expect(preparing).toBeDisabled();
+        await expect(preparing).toBeFocused();
+        await page.keyboard.press("Enter");
+        await expect(panel.getByRole("button", { name: ru.Billing.pay })).toBeFocused({ timeout: 9000 });
         expect(state.advances).toBe(1);
       } else {
         await expect(panel.getByRole("alert")).toContainText(ru.Billing.errors.session);
-        await expect(retry).toBeDisabled();
-        await expect(panel.getByRole("button", { name: ru.Purchase.refresh })).toBeFocused();
+        await expect(retry).toHaveCount(0);
+        await expect(panel.getByRole("button", { name: ru.Purchase.retry })).toBeFocused();
         expect(state.advances).toBe(0);
       }
       expect(confirmationRequests).toBe(1);
@@ -446,7 +490,7 @@ for (const outcome of ["payment", "session refusal"] as const) {
 test("recovered agreement allows explicit continuation of the same purchase", async ({ page }, testInfo) => {
   const state = await syntheticBilling(page);
   state.advanceState = "awaiting_external_result";
-  const panel = await openProduct(page);
+  const panel = await openCheckout(page);
   await panel.getByRole("button", { name: ru.Purchase.buy, exact: true }).click();
   await panel.getByRole("checkbox").check();
   await panel.getByRole("button", { name: ru.Purchase.confirm }).click();
@@ -464,7 +508,7 @@ test("recovered agreement allows explicit continuation of the same purchase", as
 
   state.advanceState = "linked";
   await continuation.click();
-  await expect(panel.getByRole("link", { name: ru.Billing.pay })).toBeVisible();
+  await expect(panel.getByRole("button", { name: ru.Billing.pay })).toBeVisible();
   expect(state.confirmations).toHaveLength(1);
   expect(state.advances).toBe(2);
   expect(state.bootstraps).toEqual([]);
@@ -475,16 +519,18 @@ test("UNKNOWN recovery remains available without catalog and billing can retry t
   state.owned = { ...savedPurchase, state: "awaiting_external_result", reason: "purchase_pending" };
   state.catalogUnavailable = true;
   state.scriptFailure = true;
-  const panel = await openProduct(page);
+  const panel = await openCheckout(page, true);
   await expect(panel.getByText(ru.Purchase.states.awaiting_external_result)).toBeVisible();
   await expect(panel.getByRole("button", { name: ru.Purchase.buy, exact: true })).toHaveCount(0);
   await page.screenshot({ path: testInfo.outputPath("purchase-saved.png"), fullPage: true });
   const accessibility = await new AxeBuilder({ page }).analyze();
   expect(accessibility.violations.filter(({ impact }) => impact === "critical" || impact === "serious")).toEqual([]);
   await panel.getByRole("button", { name: ru.Purchase.continue, exact: true }).click();
-  await panel.getByRole("link", { name: ru.Billing.pay }).click();
+  await expect(panel.getByRole("button", { name: ru.Billing.pay })).toBeEnabled();
   const billing = page.getByRole("region", { name: ru.Billing.title });
   await expect(billing.getByRole("combobox")).toHaveValue(savedPurchase.purchase_intent_id);
+  expect(state.bootstraps).toEqual([]);
+  await billing.getByRole("button", { name: ru.Billing.pay, exact: true }).click();
   await expect(billing.getByRole("alert")).toContainText(ru.Billing.errors.sdk);
   await expect(billing.getByRole("alert")).toContainText("synthetic-request");
   await page.screenshot({ path: testInfo.outputPath("cabinet-sdk-failure.png"), fullPage: true });
@@ -508,9 +554,11 @@ test("a late payment bootstrap cannot mount after cross-tab logout", async ({ pa
   const pending = new Promise<void>((resolve) => { finish = resolve; });
   state.beforeBootstrap = async () => pending;
   const panel = await openProduct(page);
-  await panel.getByRole("link", { name: ru.Billing.pay }).click();
+  await panel.getByRole("link", { name: ru.ProductConditions.continue }).click();
   const billing = page.getByRole("region", { name: ru.Billing.title });
   await expect(billing.getByRole("combobox")).toHaveValue(savedPurchase.purchase_intent_id);
+  expect(state.bootstraps).toEqual([]);
+  await billing.getByRole("button", { name: ru.Billing.pay, exact: true }).click();
   await expect.poll(() => state.bootstraps.length).toBe(1);
   await page.evaluate(() => {
     localStorage.removeItem("anytoolai_session_token_v1");
@@ -586,12 +634,12 @@ test("returning to an abandoned account visit requires a fresh payment click", a
 
   const panel = await openProduct(page);
   const firstCheck = page.waitForRequest((request) => new URL(request.url()).pathname === path);
-  await panel.getByRole("link", { name: ru.Billing.pay }).click();
+  await panel.getByRole("link", { name: ru.ProductConditions.continue }).click();
   await firstCheck;
   const billing = page.getByRole("region", { name: ru.Billing.title });
   await expect(billing.getByRole("combobox")).toBeDisabled();
   await page.evaluate(() => window.history.back());
-  await expect(panel.getByRole("link", { name: ru.Billing.pay })).toBeVisible();
+  await expect(panel.getByRole("link", { name: ru.ProductConditions.continue })).toBeVisible();
   unblock();
 
   const secondCheck = page.waitForResponse((response) => new URL(response.url()).pathname === path);
@@ -690,3 +738,243 @@ test("a paid-access refresh closes expired checkout and lets the buyer sign in a
   await expect(page.getByRole("heading", { name: ru.Auth.dialogTitle })).toBeVisible();
   expect(state.bootstraps).toEqual([{ purchase_intent_id: savedPurchase.purchase_intent_id }]);
 });
+
+async function startAccountReview(page: Page) {
+  const state = await syntheticBilling(page);
+  await page.goto("/ru/account?product=proposal_ai#billing");
+  await page.getByRole("button", { name: ru.CookieBanner.acceptAction, exact: true }).click();
+  const billing = page.getByRole("region", { name: ru.Billing.title });
+  await billing.getByRole("button", { name: ru.Purchase.buy, exact: true }).click();
+  await billing.getByRole("checkbox").check();
+  return { state, billing };
+}
+
+for (const [code, status] of [
+  ["purchase_offer_unavailable", 409],
+  ["purchase_technical_terms_unavailable", 503],
+  ["catalog_product_not_found", 503],
+  ["terms_changed", 409]
+] as const) {
+  test(`account requires new consent and a new key after ${code}`, async ({ page }) => {
+    const { state, billing } = await startAccountReview(page);
+    state.failure = { code, status };
+    const confirm = billing.getByRole("button", { name: ru.Purchase.confirm, exact: true });
+    await confirm.click();
+    await expect(billing.getByRole("alert")).toContainText("synthetic-refusal");
+    await expect(page.locator(".locale-switcher")).toHaveCount(1);
+    await expect(confirm).toHaveCount(0);
+    await expect(billing.getByRole("checkbox")).toHaveCount(0);
+    await expect(billing.getByRole("button", { name: ru.Purchase.retryConfirm })).toHaveCount(0);
+    await expect(billing.getByText(ru.Purchase.reviewTitle)).toHaveCount(0);
+    expect(state.confirmations).toHaveLength(1);
+    expect(state.advances).toBe(0);
+    expect(state.bootstraps).toEqual([]);
+    state.failure = null;
+    state.review = { ...purchaseReview, expected_fingerprint: "sha256:" + "1".repeat(64) };
+    await billing.getByRole("button", { name: ru.CatalogPreview.checkAvailability }).click();
+    await billing.getByRole("button", { name: ru.Purchase.buy, exact: true }).click();
+    await expect(billing.getByRole("checkbox")).not.toBeChecked();
+    await expect(confirm).toBeDisabled();
+    expect(state.reviews).toBe(2);
+    await billing.getByRole("checkbox").check();
+    await confirm.click();
+    await expect(page).toHaveURL(`/ru/account?purchase=${state.purchaseId}#billing`);
+    expect(state.confirmations).toHaveLength(2);
+    expect(state.confirmations[0].key).toBeTruthy();
+    expect(state.confirmations[1].key).not.toBe(state.confirmations[0].key);
+    expect(state.confirmations[1].body).toEqual({
+      product_id: state.review.product_id, revision_id: state.review.revision_id,
+      expected_fingerprint: state.review.expected_fingerprint,
+      expected_technical_terms_digest: state.review.expected_technical_terms_digest,
+      documents: state.review.documents.map(({ document_version_id, acceptance_text_hash }) => ({ document_version_id, acceptance_text_hash }))
+    });
+    expect(state.advanceIds).toEqual([state.purchaseId]);
+    await expect(billing.getByRole("button", { name: ru.Billing.pay })).toBeEnabled();
+    expect(state.bootstraps).toEqual([]);
+    await billing.getByRole("button", { name: ru.Billing.pay }).click();
+    await expect.poll(() => state.bootstraps).toEqual([{ purchase_intent_id: state.purchaseId }]);
+  });
+}
+
+for (const failure of ["lost", "internal_server_error", "billing_busy"]) {
+  test(`account preserves a frozen confirmation after ${failure}`, async ({ page }) => {
+    const { state, billing } = await startAccountReview(page);
+    state.failure = { code: failure, status: 503 };
+    await billing.getByRole("button", { name: ru.Purchase.confirm, exact: true }).click();
+    const retry = billing.getByRole("button", { name: ru.Purchase.retryConfirm });
+    await expect(retry).toBeEnabled();
+    await expect(billing.getByRole("checkbox")).toBeDisabled();
+    expect(state.confirmations).toHaveLength(1);
+    state.failure = failure === "billing_busy" ? null : { code: "catalog_product_not_found", status: 503 };
+    await retry.click();
+    if (failure !== "billing_busy") {
+      await expect.poll(() => state.confirmations.length).toBe(2);
+      await expect(retry).toBeEnabled();
+      await expect(billing.getByRole("checkbox")).toBeDisabled();
+      await expect(billing.getByRole("button", { name: ru.Purchase.buy, exact: true })).toHaveCount(0);
+      await expect(page.locator(".locale-switcher")).toHaveCount(0);
+      state.owned = savedPurchase;
+    }
+    await expect(billing.getByRole("button", { name: ru.Billing.pay })).toBeEnabled({ timeout: 9000 });
+    await expect(page.locator(".locale-switcher")).toHaveCount(1);
+    await expect(retry).toHaveCount(0);
+    await expect(page).toHaveURL(`/ru/account?purchase=${state.purchaseId}#billing`);
+    expect(state.reviews).toBe(1);
+    expect(state.confirmations).toEqual([state.confirmations[0], state.confirmations[0]]);
+    expect(state.advances).toBe(failure === "billing_busy" ? 1 : 0);
+    expect(state.bootstraps).toEqual([]);
+  });
+}
+
+test("locale switching waits for the lost confirmation and then follows the saved purchase", async ({ page }) => {
+  const { state, billing } = await startAccountReview(page);
+  const menu = page.locator(".locale-switcher");
+  await expect(menu.locator("a")).toHaveCount(7);
+  state.failure = { code: "lost", status: 503 };
+  await billing.getByRole("button", { name: ru.Purchase.confirm, exact: true }).click();
+  const retry = billing.getByRole("button", { name: ru.Purchase.retryConfirm });
+  await expect(retry).toBeEnabled();
+  await expect(billing.getByRole("checkbox")).toBeChecked();
+  await expect(billing.getByRole("checkbox")).toBeDisabled();
+  await expect(menu).toHaveCount(0);
+  expect(state.confirmations).toHaveLength(1);
+
+  state.failure = null;
+  await retry.click();
+  await expect(page).toHaveURL(`/ru/account?purchase=${state.purchaseId}#billing`);
+  await expect(billing.getByRole("button", { name: ru.Billing.pay })).toBeEnabled();
+  const header = await openHeader(page);
+  await header.locator(".locale-switcher summary").click();
+  await header.locator('.locale-switcher a[hreflang="en"]').click();
+  await expect(page).toHaveURL(`/en/account?purchase=${state.purchaseId}#billing`);
+  await expect(page.getByRole("button", { name: en.Billing.pay, exact: true })).toBeEnabled();
+  expect(state.reviews).toBe(1);
+  expect(state.confirmations[0].key).toBeTruthy();
+  expect(state.confirmations[0].serialized).toBeTruthy();
+  expect(state.confirmations).toEqual([state.confirmations[0], state.confirmations[0]]);
+  expect(state.advanceIds).toEqual([state.purchaseId]);
+  expect(state.bootstraps).toEqual([]);
+});
+
+test("Back from account view restores only an explicit retry of the lost confirmation", async ({ page }) => {
+  const { state, billing } = await startAccountReview(page);
+  state.failure = { code: "lost", status: 503 };
+  await billing.getByRole("button", { name: ru.Purchase.confirm, exact: true }).click();
+  const retry = billing.getByRole("button", { name: ru.Purchase.retryConfirm });
+  await expect(retry).toBeEnabled();
+  await billing.getByRole("combobox").selectOption("");
+  await expect(page).toHaveURL("/ru/account#billing");
+  await expect(retry).toHaveCount(0);
+  const menu = page.locator(".locale-switcher");
+  await expect(menu).toHaveCount(0);
+  await page.goBack();
+  await expect(retry).toBeEnabled();
+  await expect(menu).toHaveCount(0);
+  await page.goForward();
+  await expect(page).toHaveURL("/ru/account#billing");
+  await expect(retry).toHaveCount(0);
+  await expect(menu).toHaveCount(0);
+  await page.goBack();
+  await expect(retry).toBeEnabled();
+  await expect(billing.getByRole("checkbox")).toBeChecked();
+  await expect(billing.getByRole("checkbox")).toBeDisabled();
+  expect(state.confirmations).toHaveLength(1);
+  state.failure = null;
+  await retry.click();
+  await expect(page).toHaveURL(`/ru/account?purchase=${state.purchaseId}#billing`);
+  expect(state.reviews).toBe(1);
+  expect(state.confirmations[0].key).toBeTruthy();
+  expect(state.confirmations).toEqual([state.confirmations[0], state.confirmations[0]]);
+  expect(state.advanceIds).toEqual([state.purchaseId]);
+  expect(state.bootstraps).toEqual([]);
+});
+
+test("the only Buy after release resumes a new hold from another tab", async ({ page }) => {
+  const { state, billing } = await startAccountReview(page);
+  state.beforeAdvance = async () => {
+    state.owned = { ...savedPurchase, accepted: state.review, state: "failed_before_external_effect", scope_held: false, reason: "terms_changed" };
+  };
+  await billing.getByRole("button", { name: ru.Purchase.confirm, exact: true }).click();
+  await expect(billing.getByText(ru.Purchase.termsChanged)).toBeVisible();
+  const buy = billing.getByRole("button", { name: ru.Purchase.buy, exact: true });
+  await expect(buy).toHaveCount(1);
+  state.purchaseId = "55555555-5555-4555-8555-555555555555";
+  state.owned = { ...savedPurchase, purchase_intent_id: state.purchaseId, accepted: state.review };
+  await buy.click();
+  await expect(page).toHaveURL(`/ru/account?purchase=${state.purchaseId}#billing`);
+  await expect(billing.getByRole("button", { name: ru.Billing.pay })).toBeEnabled();
+  expect(state.reviews).toBe(1);
+  expect(state.confirmations).toHaveLength(1);
+  expect(state.advanceIds).toEqual([savedPurchase.purchase_intent_id]);
+  expect(state.bootstraps).toEqual([]);
+});
+
+for (const outcome of ["held", "empty", "failed"] as const) {
+  test(`marked catalog 404 keeps the requested product with ${outcome} current`, async ({ page }) => {
+    const state = await syntheticBilling(page);
+    const id = savedPurchase.purchase_intent_id;
+    if (outcome === "held") state.owned = { ...savedPurchase, state: "created" };
+    const other = { product_id: "brief_decoder", state: "linked", purchase_intent_id: "55555555-5555-4555-8555-555555555555", created_at: "2026-10-27T12:00:00Z" };
+    const marked = "/ru/account?purchaseUnavailable=1&";
+    await page.route("**/api/catalog/products/proposal_ai", (route) => route.fulfill({
+      status: 404, json: { detail: { code: "catalog_product_not_found" } }
+    }));
+    await page.route("**/api/purchase-intents", (route) => route.request().method() === "GET"
+      ? route.fulfill({ json: { purchases: [other], next_cursor: null } }) : route.fallback());
+    const reads: string[] = [];
+    let offline = outcome === "failed";
+    await page.route("**/api/purchase-intents/current?*", (route) => {
+      reads.push(new URL(route.request().url()).searchParams.get("product_id")!);
+      return offline ? route.fulfill({ status: 503, json: { detail: { code: "unavailable" } } }) : route.fallback();
+    });
+    await page.goto("/ru/products/proposal_ai?from=paid-start-denied");
+    const billing = page.getByRole("region", { name: ru.Billing.title });
+    await expect(billing.getByText(ru.Account.purchaseUnavailable)).toBeVisible();
+    await page.getByRole("button", { name: ru.CookieBanner.acceptAction, exact: true }).click();
+    await expect(page.getByRole("heading", { name: other.product_id })).toBeVisible();
+    await expect(billing.getByRole("combobox")).not.toHaveValue(other.purchase_intent_id);
+    const saved = marked + (outcome === "held" ? "purchase=" + id : "product=proposal_ai") + "#billing";
+    await expect(page).toHaveURL(saved);
+    const portuguese = page.locator('.locale-switcher a[hreflang="pt-BR"]').first();
+    await expect(portuguese).toHaveAttribute("href", saved.replace("/ru/", "/pt/"));
+    if (outcome === "empty") {
+      const header = await openHeader(page);
+      await header.locator(".locale-switcher summary").click();
+      await portuguese.click();
+      await expect(page).toHaveURL(saved.replace("/ru/", "/pt/"));
+      await expect(page.getByText(pt.Account.purchaseUnavailable)).toBeVisible();
+      await page.goBack();
+      await expect(page).toHaveURL(saved);
+    }
+    if (outcome === "held") {
+      await billing.getByText(ru.Purchase.acceptedTerms).click();
+      await expect(billing.getByText(savedPurchase.accepted.technical_terms!.offer.metric_key)).toBeVisible();
+      expect(state.advances).toBe(0);
+      await billing.getByRole("button", { name: ru.Purchase.continue, exact: true }).click();
+      await expect(billing.getByRole("button", { name: ru.Billing.pay })).toBeEnabled();
+      expect(state.advanceIds).toEqual([id]);
+    } else {
+      if (offline) {
+        await expect(billing.getByRole("alert")).toContainText(ru.Billing.selectionUnavailable);
+        offline = false;
+        await billing.getByRole("button", { name: ru.Purchase.refresh, exact: true }).click();
+      }
+      await expect(billing.getByText(ru.CatalogPreview.notFound)).toBeVisible();
+      expect(state.advances).toBe(0);
+    }
+    expect(new Set(reads)).toEqual(new Set(["proposal_ai"]));
+    await billing.getByRole("combobox").selectOption("");
+    await expect(page).toHaveURL("/ru/account#billing");
+    await expect(billing.getByText(ru.Account.purchaseUnavailable)).toHaveCount(0);
+    await page.goBack();
+    await expect(page).toHaveURL(saved);
+    await expect(billing.getByText(ru.Account.purchaseUnavailable)).toBeVisible();
+    await expect(billing.getByRole("combobox")).not.toHaveValue(other.purchase_intent_id);
+    await page.reload();
+    await expect(billing.getByText(ru.Account.purchaseUnavailable)).toBeVisible();
+    await expect(billing.getByRole("combobox")).not.toHaveValue(other.purchase_intent_id);
+    expect(state.reviews).toBe(0);
+    expect(state.confirmations).toEqual([]);
+    expect(state.bootstraps).toEqual([]);
+  });
+}

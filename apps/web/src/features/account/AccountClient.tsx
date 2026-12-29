@@ -1,8 +1,9 @@
 "use client";
 
-import { useEffect, useRef, useState, type ReactNode } from "react";
+import { useCallback, useEffect, useRef, useState, type ReactNode } from "react";
 import { Clock3, LogOut, ShieldCheck, UserRound } from "lucide-react";
 import { useTranslations } from "next-intl";
+import { checkoutFromHistory, checkoutHref, type CheckoutTarget } from "@/shared/config/checkout";
 import { AccountBilling } from "@/features/billing";
 import type { SessionUserResponse } from "@/generated/api-contracts/types.gen";
 import {
@@ -32,8 +33,31 @@ type AccountState =
   | { status: "session_error"; token: string }
   | { status: "authenticated"; sessionToken: string; user: SessionUserResponse };
 
-export function AccountClient({ languageTag, initialPurchaseId, children, requireVerifiedEmailForChildren = false }: { languageTag: string; initialPurchaseId?: string; children?: ReactNode; requireVerifiedEmailForChildren?: boolean }) {
+export function AccountClient({ languageTag, initialTarget, children, requireVerifiedEmailForChildren = false }: { languageTag: string; initialTarget?: CheckoutTarget; children?: ReactNode; requireVerifiedEmailForChildren?: boolean }) {
   const t = useTranslations("Account");
+  const [target, setTarget] = useState(initialTarget);
+  const checkoutProductId = target?.kind === "product" ? target.productId : undefined;
+  useEffect(() => {
+    if (!initialTarget) return;
+    const followHistory = () => setTarget(checkoutFromHistory());
+    if (initialTarget.kind === "plain" && window.history.state?.accountView) followHistory();
+    window.addEventListener("popstate", followHistory);
+    return () => window.removeEventListener("popstate", followHistory);
+  }, [initialTarget]);
+
+  const navigate = useCallback((next: CheckoutTarget, replace: boolean) => {
+    const path = checkoutHref(next).slice("/account".length);
+    const href = window.location.pathname + path;
+    if (replace) {
+      // Keep the live product checkout mounted while its address becomes shareable.
+      if (window.location.pathname + window.location.search + window.location.hash !== href) {
+        window.history.replaceState(null, "", href);
+      }
+    } else {
+      window.history.pushState({ accountView: next.kind === "account" }, "", href);
+      setTarget(next);
+    }
+  }, []);
   const authT = useTranslations("Auth");
   const { begin: beginOperation, beginAuth } = useSessionOperation();
   const skipSessionRefreshRef = useRef(false);
@@ -101,6 +125,7 @@ export function AccountClient({ languageTag, initialPurchaseId, children, requir
       setNotice("");
       setError("");
       setAuthLoading(false);
+      if (initialTarget) setTarget(checkoutFromHistory());
       void loadAccount();
     }
 
@@ -110,7 +135,7 @@ export function AccountClient({ languageTag, initialPurchaseId, children, requir
       cancelled = true;
       unsubscribe();
     };
-  }, [sessionLoadAttempt]);
+  }, [initialTarget, sessionLoadAttempt]);
 
   function notifySessionChanged() {
     skipSessionRefreshRef.current = true;
@@ -148,7 +173,7 @@ export function AccountClient({ languageTag, initialPurchaseId, children, requir
     setError("");
     setAuthLoading(true);
     try {
-      const response = await submitAuth(values, { languageTag });
+      const response = await submitAuth(values, { languageTag, checkoutProductId });
       if (!operation.isCurrent()) return;
       window.localStorage.setItem(sessionStorageKey, response.token);
       notifySessionChanged();
@@ -169,6 +194,7 @@ export function AccountClient({ languageTag, initialPurchaseId, children, requir
 
   async function logout() {
     const operation = beginOperation();
+    if (initialTarget) setTarget(checkoutFromHistory());
     const token = operation.token;
     if (token && window.localStorage.getItem(sessionStorageKey) === token) {
       window.localStorage.removeItem(sessionStorageKey);
@@ -208,6 +234,7 @@ export function AccountClient({ languageTag, initialPurchaseId, children, requir
             {t("badge")}
           </span>
           <h1 className="legal-title">{t("title")}</h1>
+          {target?.notice && <p className="notice" role="status">{t("purchaseUnavailable")}</p>}
           <div className="notice error" role="alert">
             {t("sessionError.notice")}
           </div>
@@ -235,6 +262,7 @@ export function AccountClient({ languageTag, initialPurchaseId, children, requir
       <section className="page-section compact auth-page-section">
         <div className="form-panel auth-page-panel account-auth-panel">
           <h1 className="legal-title">{t("title")}</h1>
+          {target?.notice && <p className="notice" role="status">{t("purchaseUnavailable")}</p>}
           <p className="card-copy">{t("signedOut.notice")}</p>
           <AuthForm
             title={authT("dialogTitle")}
@@ -301,7 +329,16 @@ export function AccountClient({ languageTag, initialPurchaseId, children, requir
             {notice ? <div className="notice">{notice}</div> : null}
           </div>
           {!accountState.user.email_verified ? (
-            <EmailVerificationPending languageTag={languageTag} expectedSessionToken={accountState.sessionToken} />
+            <>
+              <EmailVerificationPending
+                languageTag={languageTag}
+                expectedSessionToken={accountState.sessionToken}
+                getCheckoutProductId={() => checkoutProductId}
+              />
+              {!children && (target?.kind === "product" || target?.kind === "purchase") && <button className="btn-secondary" type="button" onClick={retrySessionLoad}>
+                {t("authenticated.checkVerificationAction")}
+              </button>}
+            </>
           ) : null}
           <div className="account-summary-actions">
             <button
@@ -323,7 +360,8 @@ export function AccountClient({ languageTag, initialPurchaseId, children, requir
                 {t("authenticated.checkVerificationAction")}
               </button>
             </div>
-          ) : children ?? <AccountBilling key={`${accountState.user.user_id}:${initialPurchaseId ?? ""}`} userId={accountState.user.user_id} emailVerified={accountState.user.email_verified} initialPurchaseId={initialPurchaseId} />}
+          ) : children ?? <AccountBilling userId={accountState.user.user_id} emailVerified={accountState.user.email_verified}
+            target={target} onNavigate={initialTarget ? navigate : undefined} />}
         </div>
       </div>
     </section>

@@ -71,7 +71,8 @@ describe("direct account authentication and session", () => {
     window.localStorage.clear();
     fetchMock.mockReset();
     purchasesFetchMock.mockReset().mockImplementation(async () => jsonResponse({ purchases: [{ ...savedPurchase, created_at: "2026-10-27T12:00:00Z" }], next_cursor: null }));
-    vi.stubGlobal("fetch", ((input, init) => String(input).endsWith("/api/paid-access") ? Promise.resolve(Response.json(paidState({ access_revision: 0, grants: [], allowances: [], products: [], effective_until: null }))) : String(input).endsWith("/api/paid-usage") ? Promise.resolve(Response.json({ access_revision: 0, items: [] })) : String(input).endsWith("/api/purchase-intents")
+    vi.stubGlobal("fetch", ((input, init) => String(input).endsWith("/api/purchase-intents/" + savedPurchase.purchase_intent_id)
+      ? Promise.resolve(jsonResponse(savedPurchase)) : String(input).endsWith("/api/paid-access") ? Promise.resolve(Response.json(paidState({ access_revision: 0, grants: [], allowances: [], products: [], effective_until: null }))) : String(input).endsWith("/api/paid-usage") ? Promise.resolve(Response.json({ access_revision: 0, items: [] })) : String(input).endsWith("/api/purchase-intents")
       ? purchasesFetchMock(input, init) : String(input).includes("/api/purchase-intents/current?")
         ? Promise.resolve(jsonResponse({ purchase: null })) : fetchMock(input, init)) satisfies typeof fetch);
   });
@@ -80,6 +81,46 @@ describe("direct account authentication and session", () => {
     cleanup();
     vi.useRealTimers();
     vi.unstubAllGlobals();
+  });
+
+  it("retains a marked product through sign-in, resend, recheck and resolution to an exact URL", async () => {
+    const user = userEvent.setup();
+    const productId = savedPurchase.product_id;
+    const address = "/ru/account?purchaseUnavailable=1&product=proposal_ai#billing";
+    window.history.replaceState({}, "", address);
+    const original = window.fetch;
+    const current = vi.fn(async () => jsonResponse({ purchase: { ...savedPurchase, state: "created" } }));
+    vi.stubGlobal("fetch", ((input, init) => String(input).endsWith("/api/purchase-intents/current?product_id=proposal_ai")
+      ? current() : original(input, init)) satisfies typeof fetch);
+    fetchMock.mockResolvedValueOnce(jsonResponse({
+      status: "authenticated", token: "login-token", user: { ...accountUser, email_verified: false }
+    })).mockResolvedValueOnce(jsonResponse({ status: "accepted" }, 202)).mockResolvedValueOnce(sessionResponse());
+    purchasesFetchMock.mockImplementation(async () => jsonResponse({ purchases: [], next_cursor: null }));
+    try {
+      renderWithIntl(<AccountClient languageTag="ru" initialTarget={{ kind: "product", productId, notice: true }} />,
+        { locale: "ru", messages: ruMessages });
+      await user.type(await screen.findByLabelText("Email"), accountUser.email);
+      await user.type(screen.getByLabelText("Пароль"), "existing-password");
+      await user.click(screen.getByRole("button", { name: "Войти" }));
+      await user.click(await screen.findByRole("button", { name: ruMessages.EmailVerification.pending.resend }));
+      await screen.findByText(ruMessages.EmailVerification.pending.accepted);
+      expect(fetchMock.mock.calls[0][1]?.body).toBe(JSON.stringify({ email: accountUser.email, password: "existing-password" }));
+      expect(fetchMock.mock.calls[1][1]?.body).toBe(JSON.stringify({ checkout_product_id: productId }));
+      expect(current).not.toHaveBeenCalled();
+      expect(purchasesFetchMock).not.toHaveBeenCalled();
+      expect(window.location.href).toContain(address);
+      await user.click(screen.getByRole("button", { name: ruMessages.Account.authenticated.checkVerificationAction }));
+      await screen.findByText(ruMessages.Purchase.acceptedTerms);
+      const billing = screen.getByRole("region", { name: ruMessages.Billing.title });
+      expect(within(billing).getByText(ruMessages.Account.purchaseUnavailable)).toBeVisible();
+      expect(window.location.href).toContain(`/ru/account?purchaseUnavailable=1&purchase=${savedPurchase.purchase_intent_id}#billing`);
+      await user.selectOptions(within(billing).getByRole("combobox"), "");
+      expect(window.location.search).toBe("");
+      expect(screen.queryByText(ruMessages.Account.purchaseUnavailable)).toBeNull();
+      expect(fetchMock).toHaveBeenCalledTimes(3);
+    } finally {
+      window.history.replaceState({}, "", "/");
+    }
   });
 
   it("gates authorization until email is rechecked without losing the request URL", async () => {

@@ -10,6 +10,7 @@ import { sessionChangedEvent, sessionStorageKey } from "@/shared/api/auth";
 import { useSessionOperation } from "@/shared/session/use-session-operation";
 import ruMessages from "@/messages/ru.json";
 import { renderWithIntl } from "../setup/render-with-intl";
+import { replaceRoute } from "../setup/vitest.setup";
 
 const fetchMock = vi.fn<typeof fetch>();
 const user = { tenant_id: "anytoolai", region: "ru", user_id: "11111111-1111-4111-8111-111111111111", email: "new@example.com", email_verified: true };
@@ -20,8 +21,8 @@ function deferred() {
   const promise = new Promise<Response>((done, fail) => { resolve = done; reject = fail; });
   return { promise, resolve, reject };
 }
-function renderEntry(entry: string) {
-  window.history.replaceState(null, "", entry === "verification" ? "/ru/verify-email#token=capability" : "/ru/account");
+function renderEntry(entry: string, hint = "") {
+  window.history.replaceState(null, "", entry === "verification" ? "/ru/verify-email#token=capability" + hint : "/ru/account");
   return renderWithIntl(entry === "account" ? <AccountClient languageTag="ru" /> : entry === "header" ? <HeaderAccount languageTag="ru" /> : <EmailVerificationClient languageTag="ru" />, {
     locale: "ru", messages: { Auth: ruMessages.Auth, Account: ruMessages.Account, Billing: ruMessages.Billing, Purchase: ruMessages.Purchase, CatalogPreview: ruMessages.CatalogPreview, EmailVerification: ruMessages.EmailVerification }
   });
@@ -265,8 +266,12 @@ describe("adjacent mutation lifetime guards", () => {
 
   it("verification capability survives cross-tab replacement and stale confirmation", async () => {
     const confirmation = deferred();
-    fetchMock.mockImplementation(async (url) => String(url).endsWith("/api/auth/email-verification/confirm") ? confirmation.promise : json({ authenticated: true, user }));
-    window.localStorage.setItem(sessionStorageKey, "old-token"); renderEntry("verification");
+    fetchMock.mockImplementation(async (url, init) => {
+      if (!String(url).endsWith("/api/auth/email-verification/confirm")) return json({ authenticated: true, user });
+      return new Headers(init?.headers).get("Authorization") === "Bearer old-token"
+        ? confirmation.promise : json({ status: "verified" });
+    });
+    window.localStorage.setItem(sessionStorageKey, "old-token"); renderEntry("verification", "&product=proposal_ai");
     const verify = await screen.findByRole("button", { name: ruMessages.EmailVerification.verify.action });
     fireEvent.click(verify);
     await waitFor(() => expect(fetchMock.mock.calls.some(([url]) => String(url).endsWith("/confirm"))).toBe(true));
@@ -275,9 +280,11 @@ describe("adjacent mutation lifetime guards", () => {
     await act(async () => confirmation.resolve(json({ status: "verified" })));
     expect(screen.getByRole("button", { name: ruMessages.EmailVerification.verify.action })).toBeEnabled();
     expect(window.location.hash).toBe("");
+    expect(replaceRoute).not.toHaveBeenCalled();
     fireEvent.click(screen.getByRole("button", { name: ruMessages.EmailVerification.verify.action }));
     await waitFor(() => expect(fetchMock.mock.calls.filter(([url]) => String(url).endsWith("/confirm"))).toHaveLength(2));
     const requests = fetchMock.mock.calls.filter(([url]) => String(url).endsWith("/confirm"));
+    await waitFor(() => expect(replaceRoute).toHaveBeenCalledExactlyOnceWith("/account?product=proposal_ai#billing"));
     expect(requests[1][1]?.body).toBe(JSON.stringify({ token: "capability" }));
     expect(new Headers(requests[1][1]?.headers).get("Authorization")).toBe("Bearer new-token");
   });

@@ -1,7 +1,7 @@
 # Design System
 
 Status: authoritative entry point
-Last updated: 2026-12-23
+Last updated: 2026-12-28
 
 Bundle 3 is the Portal's single design system. For a DEV-1041 delivery ticket,
 use the planned direction below on the affected screens. For maintenance of
@@ -92,6 +92,11 @@ these expectations with the corresponding implementation, retaining coverage.
   [portal-ru.spec.ts](../apps/web/e2e/portal-ru.spec.ts).
 - **1.3 — workshops.** Check workshop links, repeat navigation and task focus on all
   six cards in [workshops.spec.ts](../apps/web/e2e/workshops.spec.ts).
+- **1.4 — product descriptions.** Compare the six `tools/products/*/about/`
+  pages with [the localized descriptions](../apps/web/e2e/product-detail.spec.ts).
+  Check the paired input and result, the active mode, the mobile store action,
+  the purchase target and the single related card. Use 1280×600 and 390×844
+  in Russian and English. Check wrapping and keyboard focus in all locales.
 - **3 — Account Subscriptions.** Verify that the signed-in account shows owned
   products, current terms and supported actions. Keep the direct public Pricing
   route and its placeholder checks. **4.2 — Purchase and activation.** Verify
@@ -106,7 +111,21 @@ surfaces replace the ANY-539 palette. The [shared UI](../apps/web/src/shared/ui/
 provides form controls, compact cards and discovery controls. DEV-1070 uses
 them on Home C and the catalog, adds interim product descriptions and a
 localized About page, and updates header and footer navigation. DEV-1071 links
-both workshops from the header, footer and discovery cards. See the
+both workshops from the header, footer and discovery cards.
+
+DEV-1089 replaces the interim details with [product descriptions](../apps/web/src/features/catalog/ProductDetail.tsx).
+The catalog and workshop links precede the title and compact preview. The
+primary action shows a local example or opens the appropriate store listing.
+The Conditions panel links directly to the account to start or resume a purchase.
+The example uses the About input and result layout. Only Client Update Writer
+and Acceptance Builder have mode tabs. Instructions and conditions sit side
+by side above the single next card. The hero, example
+and instructions stack at 860 px. Hero actions fill the row at 520 px.
+Phone users see a store link and the desktop Chrome requirement.
+
+The December 19 reference supplies the layout. Product terms come from live
+sources. Workspace launch, sample prices, account badges, invented modes and
+automatic transfers are outside this stage. See the
 [as-built handoff](product/ru-mvp.md) for existing
 interactions and data sources.
 

@@ -98,7 +98,6 @@
   .bento-grid,
   .product-hero,
   .product-information-grid,
-  .product-readiness-grid,
   .two-column,
   .account-layout,
   .account-products-grid,
@@ -152,10 +151,6 @@
   .product-preview {
     max-width: 560px;
     width: 100%;
-  }
-
-  .product-readiness-grid {
-    gap: 16px;
   }
 
   #checkout-form {

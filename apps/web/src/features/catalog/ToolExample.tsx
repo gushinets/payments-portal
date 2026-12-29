@@ -66,11 +66,7 @@ function ExampleContent({ tool, standalone }: { tool: ToolKey; standalone: boole
     case "clientUpdateWriter":
       return <>
         {standalone && <>
-          <div className="preview__tabs">
-            <span className="preview__tab">{t("clientUpdateWriter.update")}</span>
-            <span className="preview__tab preview__tab--on">{t("clientUpdateWriter.replyDraft")}</span>
-            <span className="preview__tab">{t("clientUpdateWriter.prepaidRequest")}</span>
-          </div>
+          <div className="preview__bar"><span>{t("clientUpdateWriter.replyDraft")}</span></div>
           <p className="preview__bubble">{t("clientUpdateWriter.incoming")}</p>
         </>}
         <p className="preview__bubble preview__bubble--out">{example}</p>
@@ -83,7 +79,6 @@ function ExampleContent({ tool, standalone }: { tool: ToolKey; standalone: boole
           <li>{t("documentSummary.update")}</li>
           <li>{t("documentSummary.decision")}</li>
         </ul>
-        <p className="preview__foot">{t("documentSummary.summary")}</p>
       </>;
     case "promptOptimizer":
       return <>

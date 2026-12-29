@@ -501,6 +501,7 @@ export type CatalogOffer = {
     money: CatalogMoney;
     one_time?: CatalogOneTimePackage | null;
     period: CatalogPeriod;
+    periodic?: CatalogPeriodicAllowance | null;
     /**
      * Prepaid
      */
@@ -553,6 +554,20 @@ export type CatalogPeriod = {
      * Unit
      */
     unit: 'day' | 'week' | 'month' | 'year';
+};
+
+/**
+ * CatalogPeriodicAllowance
+ */
+export type CatalogPeriodicAllowance = {
+    /**
+     * Quantity
+     */
+    quantity: number;
+    /**
+     * Unit
+     */
+    unit: string;
 };
 
 /**
@@ -622,7 +637,10 @@ export type EmailVerificationConfirmResponse = {
  * EmailVerificationRequest
  */
 export type EmailVerificationRequest = {
-    [key: string]: never;
+    /**
+     * Checkout Product Id
+     */
+    checkout_product_id?: string | null;
 };
 
 /**
@@ -636,6 +654,35 @@ export type EmailVerificationRequestResponse = {
 };
 
 /**
+ * FreeQuotaErrorCode
+ */
+export type FreeQuotaErrorCode = 'free_quota_unsupported' | 'free_quota_not_configured' | 'free_quota_source_not_found' | 'free_quota_invalid' | 'free_quota_unavailable';
+
+/**
+ * FreeQuotaErrorDetail
+ */
+export type FreeQuotaErrorDetail = {
+    code: FreeQuotaErrorCode;
+};
+
+/**
+ * FreeQuotaErrorResponse
+ */
+export type FreeQuotaErrorResponse = {
+    detail: FreeQuotaErrorDetail;
+};
+
+/**
+ * FreeQuotaSource
+ */
+export type FreeQuotaSource = 'kernel' | 'prompt_tune';
+
+/**
+ * FreeQuotaState
+ */
+export type FreeQuotaState = 'confirmed' | 'no_policy' | 'legacy';
+
+/**
  * HTTPValidationError
  */
 export type HTTPValidationError = {
@@ -644,6 +691,36 @@ export type HTTPValidationError = {
      */
     detail?: Array<ValidationError>;
 };
+
+/**
+ * KernelFreeQuota
+ */
+export type KernelFreeQuota = {
+    dimension: KernelQuotaDimension;
+    /**
+     * Limit Count
+     */
+    limit_count: number;
+    period: KernelQuotaPeriod;
+    /**
+     * Quota Policy Id
+     */
+    quota_policy_id: string;
+    /**
+     * Unit
+     */
+    unit: 'scenario_run';
+};
+
+/**
+ * KernelQuotaDimension
+ */
+export type KernelQuotaDimension = 'product' | 'scenario';
+
+/**
+ * KernelQuotaPeriod
+ */
+export type KernelQuotaPeriod = 'lifetime' | 'calendar_day' | 'calendar_week' | 'calendar_month';
 
 /**
  * LegalEvidence
@@ -982,6 +1059,45 @@ export type PasswordResetRequestResponse = {
 export type ProductPaidStatus = 'confirmed' | 'no_paid_access' | 'unavailable';
 
 /**
+ * PromptTuneFreeQuota
+ */
+export type PromptTuneFreeQuota = {
+    /**
+     * Limit Count
+     */
+    limit_count: number;
+    /**
+     * Period
+     */
+    period: 'monthly';
+    /**
+     * Scope
+     */
+    scope: 'installation';
+    /**
+     * Unit
+     */
+    unit: 'improvement';
+};
+
+/**
+ * PublicFreeQuotaResponse
+ */
+export type PublicFreeQuotaResponse = {
+    /**
+     * Product Id
+     */
+    product_id: string;
+    provenance: SourceProvenance;
+    /**
+     * Quota
+     */
+    quota: KernelFreeQuota | PromptTuneFreeQuota | null;
+    source: FreeQuotaSource;
+    state: FreeQuotaState;
+};
+
+/**
  * PurchaseConfirmRequest
  */
 export type PurchaseConfirmRequest = {
@@ -1212,6 +1328,10 @@ export type ReadinessUnavailableResponse = {
  * RegisterRequest
  */
 export type RegisterRequest = {
+    /**
+     * Checkout Product Id
+     */
+    checkout_product_id?: string | null;
     /**
      * Email
      */
@@ -1946,6 +2066,48 @@ export type WidgetBootstrapApiBillingWidgetBootstrapPostResponses = {
 };
 
 export type WidgetBootstrapApiBillingWidgetBootstrapPostResponse = WidgetBootstrapApiBillingWidgetBootstrapPostResponses[keyof WidgetBootstrapApiBillingWidgetBootstrapPostResponses];
+
+export type FreeQuotaApiCatalogFreeQuotaProductIdGetData = {
+    body?: never;
+    path: {
+        /**
+         * Product Id
+         */
+        product_id: string;
+    };
+    query?: never;
+    url: '/api/catalog/free-quota/{product_id}';
+};
+
+export type FreeQuotaApiCatalogFreeQuotaProductIdGetErrors = {
+    /**
+     * Not Found
+     */
+    404: FreeQuotaErrorResponse;
+    /**
+     * Validation Error
+     */
+    422: HTTPValidationError;
+    /**
+     * Bad Gateway
+     */
+    502: FreeQuotaErrorResponse;
+    /**
+     * Service Unavailable
+     */
+    503: FreeQuotaErrorResponse;
+};
+
+export type FreeQuotaApiCatalogFreeQuotaProductIdGetError = FreeQuotaApiCatalogFreeQuotaProductIdGetErrors[keyof FreeQuotaApiCatalogFreeQuotaProductIdGetErrors];
+
+export type FreeQuotaApiCatalogFreeQuotaProductIdGetResponses = {
+    /**
+     * Successful Response
+     */
+    200: PublicFreeQuotaResponse;
+};
+
+export type FreeQuotaApiCatalogFreeQuotaProductIdGetResponse = FreeQuotaApiCatalogFreeQuotaProductIdGetResponses[keyof FreeQuotaApiCatalogFreeQuotaProductIdGetResponses];
 
 export type ListProductsApiCatalogProductsGetData = {
     body?: never;

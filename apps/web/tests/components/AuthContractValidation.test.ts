@@ -85,6 +85,26 @@ describe("generated auth transport", () => {
     );
   });
 
+  it("includes only the selected product on registration and authenticated resend", async () => {
+    const checkoutProductId = "Совет +/&?%2F";
+    const values = { email: validUser.email, password: "test-password", personalConsent: true, offerConsent: true };
+    fetchMock.mockResolvedValueOnce(jsonResponse({ status: "registered", token: "session", user: validUser }))
+      .mockResolvedValueOnce(jsonResponse({ status: "accepted" }))
+      .mockResolvedValueOnce(jsonResponse({ status: "accepted" }));
+    await submitAuth({ ...values, mode: "register" }, { languageTag: "pt-BR", checkoutProductId });
+    await requestEmailVerification("session", "pt-BR", checkoutProductId);
+    await requestEmailVerification("session", "de");
+    const [registration, resend, ordinary] = fetchMock.mock.calls.map(([, init]) => init!);
+    expect(registration.body).toBe(JSON.stringify({
+      email: values.email, password: values.password, personal_consent: true, offer_consent: true,
+      checkout_product_id: checkoutProductId
+    }));
+    expect(registration.headers).toMatchObject({ "Accept-Language": "pt-BR" });
+    expect(resend.headers).toMatchObject({ "Accept-Language": "pt-BR", Authorization: "Bearer session" });
+    expect(resend.body).toBe(JSON.stringify({ checkout_product_id: checkoutProductId }));
+    expect(ordinary.body).toBe("{}");
+  });
+
   it("accepts a valid login response", async () => {
     fetchMock.mockResolvedValueOnce(
       jsonResponse({

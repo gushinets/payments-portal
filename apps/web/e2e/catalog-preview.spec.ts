@@ -4,15 +4,19 @@ import type { Page } from "@playwright/test";
 
 import ru from "../src/messages/ru.json";
 import pt from "../src/messages/pt.json";
-import { simulatedProduct } from "../tests/fixtures/catalog";
+import { configuredProduct, simulatedProduct, proposalQuota } from "../tests/fixtures/catalog";
 import { emptyPaidState } from "../tests/fixtures/paid-access";
-import { savedPurchase } from "../tests/fixtures/purchase";
+import { purchaseUser, savedPurchase } from "../tests/fixtures/purchase";
 import type { AccountPurchaseResponse, CatalogCompleteness } from "../src/generated/api-contracts/types.gen";
+
+test.beforeEach(async ({ page }) => {
+  await page.route("**/api/catalog/free-quota/proposal_ai", (route) => route.fulfill({ json: proposalQuota }));
+});
 
 async function mockCatalog(page: Page, path: "" | "/products" | "/account") {
   const owned: AccountPurchaseResponse = { purchase_intent_id: savedPurchase.purchase_intent_id, product_id: savedPurchase.product_id, state: "linked", created_at: "2026-10-27T12:00:00Z" };
   const state = {
-    products: [simulatedProduct], unavailable: false, completeness: "complete" as CatalogCompleteness,
+    products: [configuredProduct], unavailable: false, completeness: "complete" as CatalogCompleteness,
     purchases: [owned], inventoryUnavailable: false, catalogReads: 0
   };
   await page.route("**/api/catalog/products{,/*}", async (route) => {
@@ -42,6 +46,10 @@ async function mockCatalog(page: Page, path: "" | "/products" | "/account") {
     ? { status: 503, json: { detail: { code: "unavailable" } } }
     : { json: { purchases: state.purchases, next_cursor: null } }));
   await page.route("**/api/purchase-intents/current?*", (route) => route.fulfill({ json: { purchase: savedPurchase } }));
+  await page.route(`**/api/purchase-intents/${owned.purchase_intent_id}`, (route) => {
+    expect(route.request().method()).toBe("GET");
+    return route.fulfill({ json: savedPurchase });
+  });
   return state;
 }
 
@@ -83,7 +91,7 @@ for (const locale of ["ru", "pt"] as const) {
       const messages = locale === "pt" ? pt : ru;
       const state = await mockCatalog(page, path);
       const main = page.getByRole("main");
-      state.products.push({ ...simulatedProduct, product_id: "new_published_tool" });
+      state.products.push({ ...configuredProduct, product_id: "new_published_tool" });
       await page.goto(`/${locale}${path}`);
       await expect(main.getByRole("article")).toHaveCount(6);
       await expect(main).not.toContainText("new_published_tool");
@@ -95,12 +103,24 @@ for (const locale of ["ru", "pt"] as const) {
       await testInfo.attach("published-catalog", { body: await page.screenshot({ fullPage: true }), contentType: "image/png" });
       for (const product of state.products) {
         await page.goto(`/${locale}/products/${product.product_id}`);
+        if (product.product_id === "proposal_ai") {
+          const terms = main.getByRole("region", { name: messages.ProductConditions.title });
+          await expect(terms).toContainText(messages.CatalogPreview.allowance);
+          await expect(terms).toContainText(locale === "ru" ? "9 007 199 254 740 993,01 RUB" : "9.007.199.254.740.993,01 RUB");
+          await expect(terms).toContainText(locale === "ru" ? "1 месяц" : "1 mês");
+          await expect(terms).toContainText("7 generation");
+          await expect(main.locator(".catalog-product-id, .approved-offer-detail")).toHaveCount(0);
+          await expect(main).not.toContainText(messages.CatalogPreview.quantity);
+          await expect(main).not.toContainText(messages.CatalogPreview.periodAnchors.instance_start);
+          continue;
+        }
         const card = main.locator(".tool-card");
         await expect(card.getByText(product.product_id, { exact: true })).toBeVisible();
-        await expect(card.getByText(messages.CatalogPreview.simulated)).toBeVisible();
+        await expect(card.getByText(messages.CatalogPreview.allowance, { exact: true })).toBeVisible();
         await expect(card.getByText(locale === "ru" ? "9 007 199 254 740 993,01 RUB" : "9.007.199.254.740.993,01 RUB")).toBeVisible();
         await expect(card.getByText(locale === "ru" ? "1 месяц" : "1 mês", { exact: true })).toBeVisible();
         await expect(card.getByText(messages.CatalogPreview.periodAnchors.instance_start, { exact: true })).toBeVisible();
+        await expect(card.getByText("7 generation")).toBeVisible();
         await expect(card.getByText(messages.CatalogPreview.quantity).locator("..")).toContainText("1");
         for (const slot of ["access", "usage"] as const) {
           const status = messages.Account.products.state[slot];
@@ -110,7 +130,7 @@ for (const locale of ["ru", "pt"] as const) {
         await expect(card.getByText(messages.Account.products.state.commercial.description, { exact: true })).toHaveCount(0);
       }
       await page.reload();
-      await expect(main.getByText(messages.CatalogPreview.simulated)).toBeVisible();
+      await expect(main.getByText(messages.CatalogPreview.allowance, { exact: true })).toBeVisible();
     });
 
     test(`${locale}${path || "/"} combines filters without further requests and recovers from failure`, async ({ page }) => {
@@ -162,7 +182,7 @@ for (const locale of ["ru", "pt"] as const) {
     await page.goto(`/${locale}/account`);
     const products = page.getByRole("region", { name: messages.Account.products.title });
     await expect(products.getByRole("article")).toHaveCount(1);
-    state.products.push({ ...simulatedProduct, product_id: "new_published_tool" });
+    state.products.push({ ...configuredProduct, product_id: "new_published_tool" });
     await page.reload();
     await expect(products.getByRole("article")).toHaveCount(1);
     await expect(products.getByText("new_published_tool", { exact: true })).toHaveCount(0);
@@ -185,7 +205,7 @@ for (const locale of ["ru", "pt"] as const) {
     const products = page.getByRole("region", { name: messages.Account.products.title });
     await products.getByRole("link", { name: messages.Account.products.detailAction }).click();
     await expect(page).toHaveURL(new RegExp(`/${locale}/products/proposal_ai$`), { timeout: 20000 });
-    await expect(page.getByRole("link", { name: messages.Billing.pay })).toBeVisible();
+    await expect(page.getByRole("link", { name: messages.ProductConditions.continue })).toBeVisible();
     state.unavailable = true;
     await page.goto(`/${locale}/account`);
     await expect(products.getByRole("article")).toHaveCount(1);
@@ -226,10 +246,12 @@ test("anonymous list, canonical-ID direct load and hard reload retain the locali
   await main.getByRole("link", { name: /ProposalAI/ }).click();
   await expect(page).toHaveURL(/\/ru\/products\/proposal_ai$/);
   await expect(main.getByText(ru.CatalogPreview.simulated)).toBeVisible();
-  await expect(main.getByText("9 007 199 254 740 993,01 RUB")).toBeVisible();
+  await expect(main.getByText(ru.CatalogPreview.purchaseUnavailable)).toBeVisible();
+  await expect(main).not.toContainText("RUB");
   expect(authorization.length).toBeGreaterThanOrEqual(4);
   expect(authorization.every((value) => value === undefined)).toBe(true);
-  await expect(main.getByRole("button")).toHaveCount(0);
+  await expect(main.getByRole("button")).toHaveCount(1);
+  await expect(main.getByRole("button", { name: ru.ProductGuide.labels.copy })).toBeVisible();
   await page.getByRole("button", { name: ru.CookieBanner.acceptAction, exact: true }).click();
   const accessibility = await new AxeBuilder({ page }).analyze();
   expect(accessibility.violations.filter((violation) => ["critical", "serious"].includes(violation.impact ?? ""))).toEqual([]);
@@ -240,10 +262,11 @@ test("anonymous list, canonical-ID direct load and hard reload retain the locali
 });
 
 test("Brazilian Portuguese uses exact localized money and product-ID routing", async ({ page }) => {
-  await page.route("**/api/catalog/products/*", (route) => route.fulfill({ json: simulatedProduct }));
+  await page.route("**/api/catalog/products/*", (route) => route.fulfill({ json: configuredProduct }));
   await page.goto("/pt/products/proposal_ai");
-  await expect(page.getByRole("main").getByText(pt.CatalogPreview.simulated)).toBeVisible();
-  await expect(page.getByRole("main").getByText("9.007.199.254.740.993,01 RUB")).toBeVisible();
+  const terms = page.getByRole("region", { name: pt.ProductConditions.title });
+  await expect(terms).toContainText(pt.CatalogPreview.allowance);
+  await expect(terms).toContainText("9.007.199.254.740.993,01 RUB");
   await expect(page.locator("html")).toHaveAttribute("lang", "pt-BR");
 });
 
@@ -287,7 +310,7 @@ for (const [locale, viewport, messages] of [
     await testInfo.attach(`partial-catalog-${locale}`, { body: await page.screenshot(), contentType: "image/png" });
     await main.getByRole("link", { name: /ProposalAI/ }).click();
     await expect(page).toHaveURL(new RegExp(`/${locale}/products/proposal_ai$`));
-    await expect(main.getByText(messages.CatalogPreview.simulated)).toBeVisible();
+    await expect(main.getByRole("region", { name: messages.ProductConditions.title })).toContainText(messages.CatalogPreview.allowance);
 
     state.unavailable = true;
     await page.goto(`/${locale}/products`);
@@ -305,32 +328,40 @@ test("a catalog miss after a Kernel denial returns to the localized account", as
   await page.route("**/api/catalog/products/brief_decoder", (route) => route.fulfill({
     status: 404, json: { detail: { code: "catalog_product_not_found" } }
   }));
+  await page.route("**/api/catalog/free-quota/brief_decoder", (route) =>
+    route.fulfill({ status: 503, json: { detail: { code: "free_quota_unavailable" } } }));
   await page.goto("/pt/products/brief_decoder?from=paid-start-denied");
-  await expect(page).toHaveURL(/\/pt\/account\?purchaseUnavailable=1$/);
+  await expect(page).toHaveURL((url) => url.pathname === "/pt/account");
+  const destination = new URL(page.url());
+  expect(destination.searchParams.getAll("purchaseUnavailable")).toEqual(["1"]);
+  expect(destination.searchParams.getAll("product")).toEqual(["brief_decoder"]);
+  expect(destination.hash).toBe("#billing");
+  await expect(page.getByText(pt.Account.purchaseUnavailable)).toBeVisible();
 });
 
 for (const signedIn of [false, true]) {
   test(`Document Summary ignores even a current offer (signed in: ${signedIn})`, async ({ page }) => {
     const state = await mockCatalog(page, signedIn ? "/account" : "/products");
-    state.products = [{ ...simulatedProduct, product_id: "document_summary" }];
+    state.products = [{ ...configuredProduct, product_id: "document_summary" }];
     const purchases: string[] = [];
     page.on("request", (request) => {
       if (new URL(request.url()).pathname.startsWith("/api/purchase")) purchases.push(request.method());
     });
-    const response = page.waitForResponse("**/api/catalog/products/document_summary");
     await page.goto("/ru/products/document_summary");
-    expect((await response).ok()).toBe(true);
     const main = page.getByRole("main");
     await expect(main.getByText(ru.CatalogPreview.loading)).toHaveCount(0);
     await expect(main.getByText(ru.CatalogPreview.failed)).toHaveCount(0);
     if (signedIn) {
       await expect(page.getByRole("banner").getByText("catalog@example.com", { exact: true })).toBeAttached();
     }
-    expect(state.catalogReads).toBe(1);
+    expect(state.catalogReads).toBe(0);
     await expect(main.getByRole("heading", { name: "Document Summary" })).toBeVisible();
     await expect(main.getByText(ru.Catalog.products.documentSummary.example)).toBeVisible();
-    await expect(main.getByRole("link")).toHaveAttribute("href", "/ru/products");
-    await expect(main.getByRole("button")).toHaveCount(0);
+    await expect(main.getByRole("link", { name: ru.Catalog.backToCatalog })).toHaveAttribute("href", "/ru/products");
+    await expect(main.getByRole("link", { name: ru.ProductConditions.draft })).toHaveAttribute("href", "/ru/privacy");
+    await expect(main.getByText(ru.ProductConditions.unavailable)).toBeVisible();
+    await expect(main.getByRole("button")).toHaveCount(1);
+    await expect(main.getByRole("button", { name: ru.ProductGuide.labels.copy })).toBeVisible();
     await expect(main).not.toContainText("RUB");
     await expect(main).not.toContainText(ru.Purchase.guest);
     expect(purchases).toEqual([]);
@@ -350,4 +381,71 @@ test("rotation keeps the selected category visible without moving focus", async 
   await page.setViewportSize({ width: 390, height: 844 });
   await expect(selected).toBeInViewport({ ratio: 1 });
   await expect(search).toBeFocused();
+});
+
+test("public conditions are identical and only the verified owner reads the current purchase", async ({ page }, testInfo) => {
+  const reads: string[] = [];
+  const unexpected: string[] = [];
+  let signedIn = false;
+  await page.route("**/*", async (route) => {
+    const request = route.request();
+    const url = new URL(request.url());
+    if (url.origin !== new URL(testInfo.project.use.baseURL!).origin && ["fetch", "xhr"].includes(request.resourceType())) {
+      unexpected.push(request.method() + " " + url.pathname);
+      return route.abort();
+    }
+    if (!url.pathname.startsWith("/api/")) return route.fallback();
+    reads.push(request.method() + " " + url.pathname);
+    if (request.method() === "GET") {
+      if (url.pathname === "/api/catalog/free-quota/proposal_ai") {
+        expect(await request.headerValue("authorization")).toBeNull();
+        expect(await request.headerValue("cookie")).toBeNull();
+        expect(url.search).toBe("");
+        return route.fulfill({ json: proposalQuota });
+      }
+      if (url.pathname === "/api/catalog/products/proposal_ai") {
+        expect(await request.headerValue("authorization")).toBeNull();
+        return route.fulfill({ json: configuredProduct });
+      }
+      if (signedIn && url.pathname === "/api/auth/session") {
+        return route.fulfill({ json: { authenticated: true, user: purchaseUser } });
+      }
+      if (signedIn && url.pathname === "/api/purchase-intents/current") {
+        expect(url.searchParams.get("product_id")).toBe("proposal_ai");
+        return route.fulfill({ json: { purchase: savedPurchase } });
+      }
+    }
+    unexpected.push(request.method() + " " + url.pathname);
+    return route.abort();
+  });
+  await page.goto("/pt/products/proposal_ai");
+  const t = pt.ProductConditions;
+  const facts = page.getByRole("region", { name: t.title, exact: true });
+  await expect(facts).toContainText("17 execuções");
+  await expect(facts).toContainText("7 generation");
+  await expect(facts.getByRole("link", { name: t.draft })).toHaveAttribute("href", "/ru/privacy");
+  await expect(facts.getByRole("link", { name: t.subscribe })).toHaveAttribute("href", "/pt/account?product=proposal_ai#billing");
+  const guestTerms = (await facts.innerText()).replace(t.subscribe, "");
+  await expect(page.getByRole("checkbox")).toHaveCount(0);
+  expect(reads.sort()).toEqual(["GET /api/catalog/free-quota/proposal_ai", "GET /api/catalog/products/proposal_ai"]);
+  await page.getByRole("button", { name: pt.CookieBanner.acceptAction, exact: true }).click();
+  signedIn = true;
+  await page.evaluate(() => localStorage.setItem("anytoolai_session_token_v1", "synthetic"));
+  reads.length = 0;
+  await page.reload();
+  await expect(page.getByRole("link", { name: t.continue })).toHaveAttribute(
+    "href", `/pt/account?purchase=${savedPurchase.purchase_intent_id}#billing`);
+  await expect.poll(async () => (await facts.innerText()).replace(t.continue, "")).toBe(guestTerms);
+  await expect(page.getByRole("link", { name: t.subscribe })).toHaveCount(0);
+  await expect(page.getByRole("checkbox")).toHaveCount(0);
+  await expect(page.locator("iframe")).toHaveCount(0);
+  await expect(page.getByRole("main")).not.toContainText(savedPurchase.purchase_intent_id);
+  await expect(page.getByRole("main")).not.toContainText("100 generation");
+  expect(reads.filter((entry) => entry !== "GET /api/auth/session").sort()).toEqual([
+    "GET /api/catalog/free-quota/proposal_ai", "GET /api/catalog/products/proposal_ai", "GET /api/purchase-intents/current"
+  ]);
+  expect(unexpected).toEqual([]);
+  await page.evaluate(async () => { await document.fonts.ready; });
+  expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true);
+  await testInfo.attach("verified-public-terms", { body: await page.screenshot({ fullPage: true }), contentType: "image/png" });
 });

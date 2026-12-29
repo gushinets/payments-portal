@@ -3,13 +3,14 @@ import { expect, openHeader, test } from "./portal-test";
 import { capturePortalScreenshot } from "./visual-review";
 
 import ruMessages from "../src/messages/ru.json";
-import { simulatedProduct } from "../tests/fixtures/catalog";
+import { configuredProduct, proposalQuota } from "../tests/fixtures/catalog";
 import { isAbortedNextPrefetch } from "../tests/helpers/request-failures";
 
 test.beforeEach(async ({ page }) => {
+  await page.route("**/api/catalog/free-quota/proposal_ai", (route) => route.fulfill({ json: proposalQuota }));
   await page.route("**/api/catalog/products{,/*}", (route) => route.fulfill({
     json: new URL(route.request().url()).pathname === "/api/catalog/products"
-      ? { products: [simulatedProduct] } : simulatedProduct
+      ? { products: [configuredProduct] } : configuredProduct
   }));
 });
 
@@ -77,7 +78,9 @@ for (const route of routes) {
       if (catalogPath === "/api/catalog/products") {
         await expect(page.getByRole("main").getByRole("article")).toHaveCount(6);
       } else {
-        await expect(page.getByRole("main").getByText(ruMessages.CatalogPreview.previewNote)).toBeVisible();
+        const conditions = page.getByRole("region", { name: ruMessages.ProductConditions.title });
+        await expect(conditions.getByRole("link", { name: ruMessages.ProductConditions.subscribe })).toBeVisible();
+        await expect(page.getByRole("main").getByText(ruMessages.CatalogPreview.previewNote)).toHaveCount(0);
       }
     }
     // The effect-driven banner proves hydration and remains inside the axe scan.

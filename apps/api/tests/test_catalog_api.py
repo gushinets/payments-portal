@@ -110,6 +110,7 @@ async def test_any709_step1_selected_detail_reads_live_exact_values_and_never_le
     assert body["offer"]["billing_provenance"] == "CONFIGURED_SOURCE"
     assert body["offer"]["money"]["recurring_amount"] == "100.01"
     assert body["offer"]["commercial_quantity"] == "1"
+    assert "periodic" not in body["offer"] and "one_time" not in body["offer"]
     assert body["offer"]["revision_id"] == str(stored.mapping_revision_id)
     assert source.counts == {"tariff": 2, "periods": 2, "services": 2, "prices": 2}
     for name in ("services", "prices"):

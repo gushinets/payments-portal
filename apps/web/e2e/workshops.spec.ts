@@ -10,7 +10,7 @@ import it from "../src/messages/it.json";
 import pt from "../src/messages/pt.json";
 import ru from "../src/messages/ru.json";
 import en from "../src/messages/en.json";
-import { simulatedProduct } from "../tests/fixtures/catalog";
+import { proposalQuota, simulatedProduct } from "../tests/fixtures/catalog";
 import { purchaseUser } from "../tests/fixtures/purchase";
 
 const workshops = {
@@ -367,8 +367,13 @@ for (const signedIn of [false, true]) {
           return route.fulfill({ json: { purchase: null } });
         }
         if (pathname === "/api/catalog/products") return route.fulfill({ json: { products: [] } });
-        if (pathname === "/api/catalog/products/document_summary") {
-          return route.fulfill({ status: 404, json: { detail: { code: "catalog_product_not_found" } } });
+        const id = pathname.split("/").at(-1);
+        if (id === "document_summary") {
+          unexpected.push(pathname);
+          return route.abort();
+        }
+        if (pathname.startsWith("/api/catalog/free-quota/")) {
+          return route.fulfill({ json: { ...proposalQuota, product_id: id } });
         }
         if (pathname.startsWith("/api/catalog/products/")) {
           return route.fulfill({ json: {
@@ -401,12 +406,14 @@ for (const signedIn of [false, true]) {
       }
       for (const id of signedIn ? ids.slice(-1) : ids) {
         const href = `/ru/products/${id}`;
-        const detail = page.waitForResponse(`**/api/catalog/products/${id}`);
+        const detail = id === "document_summary" ? null : page.waitForResponse(`**/api/catalog/products/${id}`);
         await main.locator(`${signedIn ? ".collection" : "article"} a[href="${href}"]`).click();
-        expect((await detail).status()).toBe(id === "document_summary" ? 404 : 200);
+        if (detail) expect((await detail).status()).toBe(200);
+        else await expect(main.getByText(ru.ProductConditions.unavailable)).toBeVisible();
         await expect(page).toHaveURL(new URL(href, process.env.APP_PUBLIC_BASE_URL).href);
         await expect(main.getByRole("heading", { level: 1 })).toBeVisible();
-        await expect(main.getByRole("figure")).toBeVisible();
+        await expect(main.locator(".details-hero").getByRole("figure")).toBeVisible();
+        await expect(main.getByRole("region", { name: ru.ProductGuide.next }).getByRole("figure")).toBeVisible();
         await expect(main.getByText(ru.CatalogPreview.loading)).toHaveCount(0);
         await expect(main.getByRole("link", { name: ru.Catalog.backToCatalog })).toHaveAttribute("href", "/ru/products");
         await expect(main.getByRole("button", { name: ru.Purchase.buy })).toHaveCount(0);

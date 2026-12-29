@@ -98,9 +98,14 @@ EMAIL_VERIFICATION_TEMPLATES: Final[Mapping[RouteLocale, EmailVerificationTempla
 )
 
 
-def build_email_verification_url(token: str, route_locale: RouteLocale) -> str:
+def build_email_verification_url(
+    token: str, route_locale: RouteLocale, *, checkout_product_id: str | None = None
+) -> str:
     base_url = settings.app_public_base_url.rstrip("/")
-    fragment = urlencode({"token": token})
+    fields = {"token": token}
+    if checkout_product_id is not None:
+        fields["product"] = checkout_product_id
+    fragment = urlencode(fields)
     return f"{base_url}/{route_locale}/verify-email#{fragment}"
 
 
