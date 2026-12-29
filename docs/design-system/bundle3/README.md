@@ -6,11 +6,11 @@ the cabinet. Start with the [design entry point](../../DESIGN.md) and the
 
 - **DEV-1041 redesign** — use the [planned visual direction and UI Kit](../../DESIGN.md#planned-visual-direction)
   and [product requirements](../../PRODUCT.md#planned-portal-redesign). Evolve
-  the shared system in place when implementing the shared styles in step 1.1.
-- **Current UI** — ANY-539 informed the navy background, opaque panels, thin
-  borders, amber actions and compact spacing. The ANY-636 correction uses
-  Manrope for Latin and Cyrillic coverage. See the
-  [as-built handoff](../../product/ru-mvp.md) for existing behavior.
+  the shared system in place as screens migrate.
+- **Current UI** — DEV-1068 establishes indigo and teal, layered surfaces,
+  local DM Sans, Noto Sans and DM Mono, and the temporary Cabinet Grotesk
+  exception. See the [as-built handoff](../../product/ru-mvp.md) for
+  existing behavior.
 
 ## Canonical files
 

@@ -112,8 +112,8 @@ cross-repository change workflow under the sources of truth above.
 - Never collect card data or log secrets, authorization headers, raw tokens, or
   unredacted payment fields.
 - Legal pages are drafts; do not present them as legally approved.
-- Preserve Bundle 3 as the design system. For DEV-1041 work follow the planned
-  product and design sections above. ANY-539 describes the existing UI.
+- Preserve Bundle 3 and its [current DEV-1068 theme](docs/DESIGN.md#current-baseline).
+  For DEV-1041 screen migrations follow the planned product and design sections above.
 - Add tests when behavior changes and use PostgreSQL tests for migration logic.
 - Apply the [internal-contract rules](docs/engineering/CODING_CONVENTIONS.md#internal-contracts)
   to new/materially changed contracts and affected producers/consumers: concrete

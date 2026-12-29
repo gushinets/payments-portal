@@ -1,12 +1,13 @@
 """Portal-owned delegation wire boundary. Secret bodies never enter error responses."""
 
-from datetime import datetime
+import re
+from datetime import datetime, timedelta
 from typing import Annotated, Literal
 from uuid import UUID
 
 from fastapi import APIRouter, Depends, HTTPException, Request, Security
 from fastapi.security import HTTPAuthorizationCredentials
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, BeforeValidator, ConfigDict, Field
 from sqlalchemy.orm import Session
 
 from app.composition.backend_introspection import BackendIntrospectionResources
@@ -82,7 +83,47 @@ class BackendExchangeRequest(BaseModel):
     code_verifier: str = Field(pattern=r"^[A-Za-z0-9._~-]{43,128}$", repr=False)
 
 
-class BackendExchangeResponse(BaseModel):
+_UUID_PATTERN = r"^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$"
+_UTC_PATTERN = r"^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d+)?(?:Z|\+00:00)$"
+
+
+def _integer_version(value: object) -> object:
+    if type(value) is not int:
+        raise ValueError("integer schema version required")
+    return value
+
+
+def _canonical_owner_id(value: object) -> UUID:
+    if isinstance(value, UUID):
+        return value
+    if isinstance(value, str) and re.fullmatch(_UUID_PATTERN, value):
+        return UUID(value)
+    raise ValueError("canonical UUID required")
+
+
+def _utc_deadline(value: object) -> datetime:
+    if isinstance(value, str) and re.fullmatch(_UTC_PATTERN, value):
+        value = datetime.fromisoformat(value)
+    if isinstance(value, datetime) and value.utcoffset() == timedelta(0):
+        return value
+    raise ValueError("UTC deadline required")
+
+
+_UTCDeadline = Annotated[datetime, BeforeValidator(_utc_deadline), Field(json_schema_extra={"pattern": _UTC_PATTERN})]
+
+
+class _BackendIdentityResponse(BaseModel):
+    model_config = ConfigDict(extra="forbid", strict=True, hide_input_in_errors=True)
+
+    schema_version: Annotated[Literal[2], BeforeValidator(_integer_version)]
+    consumer_id: str = Field(min_length=1)
+    consumer_policy_revision: int = Field(ge=1, le=2**53 - 1)
+    tenant_id: str = Field(min_length=1)
+    region: str = Field(min_length=1)
+    user_id: Annotated[UUID, BeforeValidator(_canonical_owner_id), Field(json_schema_extra={"pattern": _UUID_PATTERN})]
+
+
+class BackendExchangeResponse(_BackendIdentityResponse):
     model_config = ConfigDict(
         json_schema_extra={
             "examples": [
@@ -100,15 +141,9 @@ class BackendExchangeResponse(BaseModel):
             ]
         }
     )
-    schema_version: Literal[2] = 2
-    access_token: str = Field(repr=False)
-    token_type: Literal["Bearer"] = "Bearer"
-    consumer_id: str
-    consumer_policy_revision: int = Field(strict=True, ge=1, le=2**53 - 1)
-    tenant_id: str
-    region: str
-    user_id: UUID
-    expires_at: datetime
+    access_token: str = Field(min_length=43, max_length=512, pattern=r"^[A-Za-z0-9._~+/-]+=*$", repr=False)
+    token_type: Literal["Bearer"]
+    expires_at: _UTCDeadline
 
 
 class BackendIntrospectionRequest(BaseModel):
@@ -124,7 +159,7 @@ class BackendIntrospectionRequest(BaseModel):
     )
 
 
-class BackendIntrospectionResponse(BaseModel):
+class BackendIntrospectionResponse(_BackendIdentityResponse):
     model_config = ConfigDict(
         json_schema_extra={
             "examples": [
@@ -140,13 +175,7 @@ class BackendIntrospectionResponse(BaseModel):
             ]
         }
     )
-    schema_version: Literal[2] = 2
-    consumer_id: str
-    consumer_policy_revision: int = Field(strict=True, ge=1, le=2**53 - 1)
-    tenant_id: str
-    region: str
-    user_id: UUID
-    valid_until: datetime
+    valid_until: _UTCDeadline
 
 
 def require_portal_bearer(
@@ -244,6 +273,8 @@ def exchange_backend_code(
             region=principal.region,
         )
         return BackendExchangeResponse(
+            schema_version=2,
+            token_type="Bearer",
             consumer_id=principal.consumer.consumer_id,
             consumer_policy_revision=principal.consumer.consumer_policy_revision,
             access_token=result.access_token,
@@ -276,6 +307,7 @@ async def introspect_backend_token(
     try:
         result = await reads.introspect(settings, principal.consumer, payload.access_token)
         return BackendIntrospectionResponse(
+            schema_version=2,
             consumer_id=principal.consumer.consumer_id,
             consumer_policy_revision=principal.consumer.consumer_policy_revision,
             tenant_id=result.tenant_id,

@@ -1,7 +1,8 @@
 "use client";
 
-import { useEffect, useEffectEvent, useLayoutEffect, useRef, useState } from "react";
-import { LogIn, UserRound } from "lucide-react";
+import { useEffect, useEffectEvent, useLayoutEffect, useRef, useState, type KeyboardEvent } from "react";
+import { createPortal } from "react-dom";
+import { UserRound } from "lucide-react";
 import { useTranslations } from "next-intl";
 import type { SessionUserResponse } from "@/generated/api-contracts/types.gen";
 import { Link } from "@/i18n/navigation";
@@ -35,6 +36,21 @@ type HeaderModal =
 
 const closedModal: HeaderModal = { kind: HeaderModalKind.Closed };
 
+// Keep Tab inside the form even at the boundary with the browser toolbar.
+function cycleDialogFocus(event: KeyboardEvent<HTMLDialogElement>) {
+  const panel = event.currentTarget;
+  const controls = panel.querySelectorAll<HTMLElement>("button:enabled:not([tabindex='-1']), input:enabled, a[href]");
+  const first = controls[0];
+  const last = controls[controls.length - 1];
+  if (event.shiftKey && (event.target === panel || event.target === first)) {
+    event.preventDefault();
+    last.focus();
+  } else if (!event.shiftKey && event.target === last) {
+    event.preventDefault();
+    first.focus();
+  }
+}
+
 export function HeaderAccount({ languageTag }: { languageTag: string }) {
   const { beginAuth, cancel: cancelOperation } = useSessionOperation();
   const t = useTranslations("Auth");
@@ -48,18 +64,14 @@ export function HeaderAccount({ languageTag }: { languageTag: string }) {
   const [notice, setNotice] = useState("");
   const [error, setError] = useState("");
   const [loading, setLoading] = useState(false);
-  const dialog = useRef<HTMLDivElement>(null);
-  const dialogCloseButton = useRef<HTMLButtonElement>(null);
+  const dialog = useRef<HTMLDialogElement>(null);
   const accountButton = useRef<HTMLButtonElement>(null);
   const accountLink = useRef<HTMLAnchorElement>(null);
   const restoreAccountFocus = useRef(false);
 
   const closeVerificationWhen = useEffectEvent((shouldClose: (sessionToken: string) => boolean) => {
     if (modal.kind === HeaderModalKind.EmailVerification && shouldClose(modal.sessionToken)) {
-      const focused = document.activeElement;
-      restoreAccountFocus.current = focused !== null && (
-        focused === dialogCloseButton.current || dialog.current?.contains(focused) === true
-      );
+      restoreAccountFocus.current = dialog.current?.contains(document.activeElement) === true;
     }
     setModal((current) =>
       current.kind === HeaderModalKind.EmailVerification && shouldClose(current.sessionToken)
@@ -69,10 +81,16 @@ export function HeaderAccount({ languageTag }: { languageTag: string }) {
   });
 
   useLayoutEffect(() => {
-    if (modal.kind === HeaderModalKind.EmailVerification && document.activeElement === document.body) {
-      dialog.current?.focus({ preventScroll: true });
+    const panel = dialog.current;
+    if (!panel) return;
+    if (!panel.open) {
+      panel.showModal();
+      panel.focus({ preventScroll: true });
+    } else if (document.activeElement === document.body) {
+      // Disabling submit or replacing the login form can remove the focused control.
+      panel.focus({ preventScroll: true });
     }
-  }, [modal.kind]);
+  }, [modal.kind, loading]);
 
   useLayoutEffect(() => {
     if (!restoreAccountFocus.current) return;
@@ -90,6 +108,10 @@ export function HeaderAccount({ languageTag }: { languageTag: string }) {
     if (action) {
       cancelFocusRestore();
       action.focus();
+      // Resizing can move the original trigger into a closed mobile menu.
+      if (document.activeElement === document.body) {
+        action.closest("nav")?.querySelector<HTMLButtonElement>(".menu-toggle")?.focus();
+      }
       return;
     }
 
@@ -178,6 +200,7 @@ export function HeaderAccount({ languageTag }: { languageTag: string }) {
   }
 
   function closeAuthModal() {
+    restoreAccountFocus.current = true;
     cancelOperation();
     setLoading(false);
     setModal(closedModal);
@@ -206,6 +229,7 @@ export function HeaderAccount({ languageTag }: { languageTag: string }) {
       setSessionUser(payload.user);
       setSessionLoadError(false);
       setLoaded(true);
+      restoreAccountFocus.current = payload.user.email_verified;
       setModal(payload.user.email_verified
         ? closedModal
         : { kind: HeaderModalKind.EmailVerification, sessionToken: payload.token });
@@ -218,12 +242,13 @@ export function HeaderAccount({ languageTag }: { languageTag: string }) {
     }
   }
 
+  const name = sessionUser?.first_name?.trim() || sessionUser?.email;
   return (
     <>
       {sessionLoadError ? (
         <button
           ref={accountButton}
-          className="btn-secondary nav-account"
+          className="ui-button btn-secondary nav-account"
           type="button"
           onClick={retrySessionLoad}
         >
@@ -231,45 +256,51 @@ export function HeaderAccount({ languageTag }: { languageTag: string }) {
           {t("header.account")}
         </button>
       ) : !loaded ? (
-        <button className="btn-secondary nav-account" type="button" disabled>
+        <button className="ui-button btn-secondary nav-account" type="button" disabled>
           <UserRound size={15} aria-hidden="true" />
           {t("header.account")}
         </button>
       ) : sessionUser ? (
-        <Link ref={accountLink} className="btn-secondary nav-account" href="/account">
-          <UserRound size={15} aria-hidden="true" />
-          <span className="nav-account-email">{sessionUser.email}</span>
-          <small>{t("header.accountArea")}</small>
+        <Link ref={accountLink} className="nav-account account-link" href="/account">
+          <span className="account-link__avatar" aria-hidden="true">{name && Array.from(name)[0].toLocaleUpperCase(languageTag)}</span>
+          <span className="account-link__name">{name}</span>
+          <span className="visually-hidden">{t("header.accountArea")}</span>
         </Link>
       ) : (
         <button
           ref={accountButton}
-          className="btn-primary nav-account"
+          className="ui-button btn-secondary nav-account"
           type="button"
           onClick={() => openAuthModal("login")}
         >
-          <LogIn size={15} aria-hidden="true" />
-          {t("header.signIn")}
+          <span>{t("header.signIn")}</span>
         </button>
       )}
 
-      {modal.kind !== HeaderModalKind.Closed ? (
-        <>
+      {modal.kind !== HeaderModalKind.Closed ? createPortal(
+        <dialog
+          ref={dialog}
+          className="auth-header-modal"
+          aria-label={t("header.dialogAriaLabel")}
+          tabIndex={-1}
+          onCancel={closeAuthModal}
+          onKeyDown={(event) => {
+            if (event.key === "Escape") {
+              event.preventDefault();
+              closeAuthModal();
+            } else if (event.key === "Tab") {
+              cycleDialogFocus(event);
+            }
+          }}
+        >
           <button
-            ref={dialogCloseButton}
             className="auth-modal-overlay"
             type="button"
+            tabIndex={-1}
             aria-label={t("header.closeDialogAriaLabel")}
             onClick={closeAuthModal}
           />
-          <div
-            ref={dialog}
-            className="form-panel auth-modal-panel auth-header-modal"
-            role="dialog"
-            aria-modal="true"
-            aria-label={t("header.dialogAriaLabel")}
-            tabIndex={modal.kind === HeaderModalKind.EmailVerification ? -1 : undefined}
-          >
+          <div className="form-panel auth-modal-panel">
             {modal.kind === HeaderModalKind.EmailVerification ? (
               <EmailVerificationPending languageTag={languageTag} expectedSessionToken={modal.sessionToken} />
             ) : (
@@ -296,7 +327,8 @@ export function HeaderAccount({ languageTag }: { languageTag: string }) {
               />
             )}
           </div>
-        </>
+        </dialog>,
+        document.body
       ) : null}
     </>
   );

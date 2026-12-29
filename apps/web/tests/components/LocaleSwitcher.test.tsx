@@ -21,7 +21,7 @@ describe("LocaleSwitcher", () => {
   it("preserves the stable pathname, query and session across seven locale destinations", async () => {
     const user = userEvent.setup();
     globalThis.__NEXT_INTL_PATHNAME__ = "/products";
-    globalThis.__NEXT_SEARCH_PARAMS__ = "source=campaign&filter=active";
+    globalThis.__NEXT_SEARCH_PARAMS__ = "source=campaign&filter=active&category=prompts";
     window.localStorage.setItem(sessionStorageKey, "session-token");
 
     const { container } = renderWithIntl(<LocaleSwitcher locale="de" />, {
@@ -38,13 +38,13 @@ describe("LocaleSwitcher", () => {
     const destinations = within(navigation).getAllByRole("link");
     expect(destinations).toHaveLength(SUPPORTED_ROUTE_LOCALES.length);
 
-    for (const [index, locale] of SUPPORTED_ROUTE_LOCALES.entries()) {
+    for (const [index, locale] of (["ru", "en", "de", "fr", "es", "it", "pt"] as const).entries()) {
       expect(destinations[index]).toHaveTextContent(
         DISPLAY_NAME_BY_ROUTE_LOCALE[locale]
       );
       expect(destinations[index]).toHaveAttribute(
         "href",
-        `/${locale}/products?source=campaign&filter=active`
+        `/${locale}/products?source=campaign&filter=active&category=prompts`
       );
     }
 
@@ -59,6 +59,17 @@ describe("LocaleSwitcher", () => {
     expect(window.localStorage.getItem(sessionStorageKey)).toBe(
       "session-token"
     );
+  });
+
+  it.each(["freelancer", "ai"])("keeps the %s workshop across all languages", async (workshop) => {
+    globalThis.__NEXT_INTL_PATHNAME__ = `/workshops/${workshop}`;
+    renderWithIntl(<LocaleSwitcher locale="en" />, { locale: "en", messages: enMessages });
+    await userEvent.setup().click(screen.getByLabelText(enMessages.Navigation.localeSwitcher.summaryAriaLabel
+      .replace("{language}", DISPLAY_NAME_BY_ROUTE_LOCALE.en)));
+    for (const locale of SUPPORTED_ROUTE_LOCALES) {
+      expect(screen.getByRole("link", { name: DISPLAY_NAME_BY_ROUTE_LOCALE[locale] }))
+        .toHaveAttribute("href", `/${locale}/workshops/${workshop}`);
+    }
   });
 
   it("localizes presentation without replacing generated language names", async () => {

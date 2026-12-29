@@ -19,7 +19,12 @@ from app.domains.billing.paid_access import commit_paid_state
 from app.domains.billing.paid_contracts import EffectiveState
 from app.domains.identity.services.auth import as_utc
 from app.main import create_app
-from app.models import BillingProductAccessScope
+from app.models import (
+    BillingProductAccessScope,
+    BillingPurchaseScopeHold,
+    BillingStateObservation,
+    ExternalSubscription,
+)
 from apps.api.tests.factories.paid_access import reader_identity
 from apps.api.tests.support.any709_step1 import step1_settings
 from apps.api.tests.test_any709_step2_postgres import TOKEN
@@ -128,6 +133,12 @@ async def test_paid_read_preparation_paid_negative_and_unknown_remain_distinct_a
     assert all(result.status_code == 200 for result in results)
     body = results[0].json()
     assert body["access_revision"] == 1 and body["products"][0]["status"] == "confirmed"
+    with factory() as db:
+        purchase_id = db.scalar(select(ExternalSubscription.purchase_intent_id))
+    assert body["products"][0]["purchase_progress"] == {
+        "purchase_intent_id": str(purchase_id),
+        "status": "confirmed_package",
+    }
     assert body["grants"] == effective(factory)[1]["grants"]
     allowance = body["allowances"][0]
     assert set(allowance) == {"allowance_id", "product_id", "metric_key", "unit", "quantity", "provenance"}
@@ -152,6 +163,7 @@ async def test_paid_read_preparation_paid_negative_and_unknown_remain_distinct_a
     denied = (await paid_client.get("/api/paid-access", headers=headers())).json()
     assert denied["access_revision"] == 2 and denied["grants"] == denied["allowances"] == []
     assert denied["products"][0]["status"] == "no_paid_access"
+    assert denied["products"][0].get("purchase_progress") is None
     assert billing_snapshot(factory) == before
 
 
@@ -173,23 +185,40 @@ async def test_paid_read_overdue_deadline_refuses_without_repair_or_document_fil
     assert billing_snapshot(factory) == before and effective(factory)[0] == 1
 
 
+@pytest.mark.parametrize("change", ["expire", "grant_only", "wrong_quantity", "grant_only_released_hold"])
 async def test_paid_read_does_not_mix_inflight_revision_document_and_deadline(
     paid_scenario: tuple,
     postgres_session_factory: sessionmaker[Session],
     paid_client: httpx.AsyncClient,
+    change: str,
 ) -> None:
     factory = postgres_session_factory
     await reconcile(paid_scenario, factory)
+    with factory() as db:
+        purchase_id = db.scalar(select(ExternalSubscription.purchase_intent_id))
     locked, release = Event(), Event()
 
     def reduce() -> None:
         with factory() as db:
             user = lock_user(db, paid_scenario[4])
             scope = db.scalar(select(BillingProductAccessScope))
-            scope.effective_access_until = utc_now() - timedelta(seconds=1)
+            cause = None
+            if change == "expire":
+                scope.effective_access_until = utc_now() - timedelta(seconds=1)
+            else:
+                cause = db.get(BillingStateObservation, scope.access_basis_observation_id)
+                document = EffectiveState.model_validate(scope.effective_access_document)
+                allowances = ()
+                if change == "wrong_quantity":
+                    allowances = (document.allowances[0].model_copy(update={"quantity": 99}),)
+                scope.effective_access_document = document.model_copy(update={"allowances": allowances}).model_dump(
+                    mode="json"
+                )
+                if change == "grant_only_released_hold":
+                    db.delete(db.get(BillingPurchaseScopeHold, (user.id, scope.product_id)))
             locked.set()
             assert release.wait(5)
-            commit_paid_state(db, user, None, utc_now())
+            commit_paid_state(db, user, cause, utc_now())
             db.commit()
 
     writer = asyncio.create_task(asyncio.to_thread(reduce))
@@ -202,7 +231,14 @@ async def test_paid_read_does_not_mix_inflight_revision_document_and_deadline(
         for response in await asyncio.gather(*readers):
             assert response.status_code == 200
             body = response.json()
-            assert body["access_revision"] == 2 and body["grants"] == body["allowances"] == []
+            assert body["access_revision"] == 2
+            assert bool(body["grants"]) is (change != "expire")
+            assert bool(body["allowances"]) is (change == "wrong_quantity")
+            progress = body["products"][0].get("purchase_progress")
+            if change == "grant_only":
+                assert progress == {"purchase_intent_id": str(purchase_id), "status": "waiting_for_first_package"}
+            else:
+                assert progress is None
     finally:
         release.set()
         await writer

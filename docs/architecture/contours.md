@@ -91,8 +91,8 @@ links and source-backed discovery/current offers; genuine Kernel conformance and
 remain gated. ANY-709 implements purchase preparation and browser Buy/Continue/
 Manage. ANY-715 implements contour-local embedded polling-only reconciliation
 and recovery. ANY-765 adds contour-local paid grants/allowances, semantic
-revisions/outbox, autonomous expiry and authenticated cabinet reads. This build
-has no webhook receiver or receiver enablement setting. ANY-766 adds scoped
+revisions/outbox, autonomous expiry and authenticated cabinet reads. ANY-951
+adds an opt-in LBX hint scoped to the configured contour. ANY-766 adds scoped
 delegation V2, snapshot V3 and recipient-specific invalidation delivery within
 that contour. Focused paired local acceptance is complete; full and remote/live
 acceptance and production enablement retain their separate gates. See the
@@ -152,13 +152,15 @@ clean target persistence baseline is contour-local. Only immutable offer
 publication was the original producer. ANY-709 adds immutable purchase consent,
 request-driven preparation/recovery and payment UI.
 ANY-715 implements polling-only reconciliation/recovery and audited controls in
-the configured contour. There is no webhook receiver or receiver enablement
-setting. Real-provider verification scope/results are recorded in the
+the configured contour. Its real-provider verification scope and results are
+recorded in the
 [completed ANY-715 plan](../exec-plans/completed/ANY-715-mvp-rebuild-plan.md#stage-6-verification-and-handoff--2026-11-06).
 ANY-765 implements local paid-access derivation and cabinet reads in the same
 configured contour. ANY-766 implements contour-scoped Kernel snapshot/invalidation
-transport. Current-version live acceptance remains partial. AnyToolAI Portal is not yet a production billing
-service.
+transport. The opt-in ANY-951 receiver resolves the LBX account from instance
+configuration and checks the linked purchase in that contour. Current-version
+live acceptance remains partial. AnyToolAI Portal is not yet a production
+billing service.
 
 The long-term production target requires contour enablement/deployment
 configuration to select one concrete external-billing integration. Target

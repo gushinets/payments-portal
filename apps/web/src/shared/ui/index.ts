@@ -1,5 +1,11 @@
+export { DiscoveryIcon } from "./DiscoveryIcon";
 export { AuthForm } from "./AuthForm";
 export type { AuthFormSubmitValues, AuthMode } from "./AuthForm";
+export { Button, ButtonVariant } from "./Button";
+export { accentStyle, ProductCard, ProductGrid } from "./ProductCard";
+export { CategoryFilter, SearchField, TaskNavigation } from "./DiscoveryControls";
+export { PasswordField, TextField } from "./TextField";
+export { SegmentedTabs } from "./SegmentedTabs";
 export { authErrorMessageKey } from "./auth-errors";
 export type { AuthErrorMessageKey } from "./auth-errors";
 export { EmailVerificationPending } from "./EmailVerificationPending";

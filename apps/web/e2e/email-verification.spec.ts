@@ -1,4 +1,5 @@
-import { expect, test, type Locator, type Page } from "@playwright/test";
+import { expect, openHeader, test } from "./portal-test";
+import type { Locator, Page } from "@playwright/test";
 
 const sessionStorageKey = "anytoolai_session_token_v1";
 type MockUser = {
@@ -245,7 +246,7 @@ test("header registration sends its canonical language tag and stays authenticat
   });
 
   await page.goto("/de");
-  await page.getByRole("button", { name: "Anmelden" }).click();
+  await (await openHeader(page)).getByRole("button", { name: "Anmelden" }).click();
   const dialog = page.getByRole("dialog");
   await completeRegistrationForm(dialog, user.email);
   await dialog.getByRole("button", { name: "Konto erstellen" }).click();

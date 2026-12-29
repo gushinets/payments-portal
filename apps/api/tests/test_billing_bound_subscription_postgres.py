@@ -3,16 +3,18 @@
 from __future__ import annotations
 
 import asyncio
-from collections.abc import AsyncIterator, Awaitable, Callable
-from dataclasses import dataclass, replace
+from collections.abc import Awaitable, Callable
+from dataclasses import replace
 from datetime import UTC, datetime, timedelta
 from time import monotonic
 from types import SimpleNamespace
 from typing import Any
+from unittest.mock import patch
 from uuid import UUID
 
 import httpx
 import pytest
+from pydantic import SecretStr
 from alembic import command
 from fastapi import BackgroundTasks, FastAPI
 from sqlalchemy import func, select
@@ -23,9 +25,8 @@ from starlette.types import Message, Receive, Scope, Send
 
 from app.composition import purchase_inventory, reconciliation as orchestration
 from app.composition.billing_operator import reconcile_purchase, resolve_review
-from app.composition.paid_reads import paid_read_resources
 from app.composition.sources import SourceResources
-from app.domains.billing import paid_read, paid_router, work
+from app.domains.billing import paid_read, work
 from app.domains.billing import router as billing_routes
 from app.domains.billing.contracts import BillingRefused
 from app.domains.billing.customers import apply_customer_read, reserve_customer
@@ -58,7 +59,7 @@ from app.domains.purchases.widget_activation_window import (
 from app.infrastructure.persistence.billing_work import coalesce
 from app.infrastructure import preflight
 from app.infrastructure.preflight import PreflightBudget, PreflightDeadlineExceeded
-from app.infrastructure.queries import billing_reconciliation
+from app.infrastructure.queries import billing_reconciliation, billing_work
 from app.domains.purchases import financial
 from app.integrations.lbx.dto import LbxRead, LbxTariff
 from app.integrations.lbx.errors import LbxScopeMismatch, LbxUnavailable
@@ -87,74 +88,26 @@ from apps.api.tests.factories.billing_operator import resolution_request
 from apps.api.tests.support.any709_step1 import step1_settings
 from apps.api.tests.support.any709_step3 import PurchaseTransport
 from apps.api.tests.support.postgres import alembic_test_config
-from apps.api.tests.test_any709_step3_postgres import TOKEN
-from apps.api.tests.test_billing_subscription_reconciliation_postgres import (
-    activate,
-    run,
+from apps.api.tests.support.billing_activation import (
+    PERIOD_TEST_PREPARED_AT,
+    ActivationPolling,
+    activation_job,
+    assert_package_progress,
+    cabinet_status,
+    payment,
+    prove_month,
+    reconciliation_schedule,
     scenario as scenario,
-    snapshot,
 )
-from apps.api.tests.test_billing_worker_postgres import historical_link
+from apps.api.tests.support.billing_purchase import TOKEN, historical_link
+from apps.api.tests.test_billing_subscription_reconciliation_postgres import activate, run, snapshot
 
 pytestmark = [pytest.mark.postgres, pytest.mark.anyio]
-PERIOD_TEST_PREPARED_AT = datetime(2030, 11, 15, 12, tzinfo=UTC)
 
 
 @pytest.fixture
 def anyio_backend() -> str:
     return "asyncio"
-
-
-@pytest.fixture
-def widget_app(
-    scenario: tuple,
-    postgres_session_factory: sessionmaker[Session],
-    monkeypatch: pytest.MonkeyPatch,
-) -> FastAPI:
-    from app.domains.purchases import router as purchase_routes
-    from app.http.dependencies import get_session_factory
-    from app.main import create_app
-
-    configuration = step1_settings()
-    monkeypatch.setattr(billing_routes, "settings", configuration)
-    monkeypatch.setattr(purchase_routes, "settings", configuration)
-    app = create_app()
-    app.dependency_overrides[get_session_factory] = lambda: postgres_session_factory
-    app.state.sources = scenario[1]
-    return app
-
-
-@pytest.fixture
-async def portal(widget_app: FastAPI) -> AsyncIterator[httpx.AsyncClient]:
-    async with httpx.AsyncClient(
-        transport=httpx.ASGITransport(app=widget_app, raise_app_exceptions=False),
-        base_url="http://portal.test",
-        headers={"Authorization": "Bearer " + TOKEN},
-    ) as client:
-        yield client
-
-
-@pytest.fixture
-async def cabinet(
-    portal: httpx.AsyncClient,
-    widget_app: FastAPI,
-    postgres_session_factory: sessionmaker[Session],
-    monkeypatch: pytest.MonkeyPatch,
-) -> AsyncIterator[httpx.AsyncClient]:
-    configuration = step1_settings()
-    monkeypatch.setattr(paid_router, "settings", configuration)
-    async with paid_read_resources(configuration, factory=postgres_session_factory) as reads:
-        widget_app.state.paid_reads = reads
-        yield portal
-
-
-async def cabinet_status(client: httpx.AsyncClient) -> tuple[str | None, int]:
-    response = await client.get("/api/paid-access")
-    assert response.status_code == 200, response.json()
-    body = response.json()
-    (product,) = body["products"]
-    assert product["product_id"] == "proposal_ai"
-    return product["activation_check"], body["access_revision"]
 
 
 def observation_count(factory: sessionmaker[Session], schema: str) -> int:
@@ -164,10 +117,6 @@ def observation_count(factory: sessionmaker[Session], schema: str) -> int:
             .select_from(BillingStateObservation)
             .where(BillingStateObservation.evidence_schema_version == schema)
         )
-
-
-async def payment(portal: httpx.AsyncClient, purchase_id: UUID) -> httpx.Response:
-    return await portal.post("/api/billing/widget-bootstrap", json={"purchase_intent_id": str(purchase_id)})
 
 
 async def payment_with_response_hook(
@@ -189,19 +138,6 @@ async def payment_with_response_hook(
         return await payment(client, purchase_id)
 
 
-def activation_job(factory: sessionmaker[Session]) -> BillingWorkItem:
-    with factory() as db:
-        return db.scalars(
-            select(BillingWorkItem).where(BillingWorkItem.work_kind == BillingWorkKind.WIDGET_ACTIVATION_CHECK)
-        ).one()
-
-
-def reconciliation_schedule(factory: sessionmaker[Session]) -> tuple[UUID, datetime, int]:
-    with factory() as db:
-        row = db.scalars(select(BillingWorkItem).where(BillingWorkItem.work_kind == work.RECONCILIATION)).one()
-        return row.work_item_id, row.next_attempt_at, row.enqueue_generation
-
-
 def activation_schedule(row: BillingWorkItem) -> tuple[UUID, WidgetActivationWindow, datetime, int, datetime]:
     return (
         row.work_item_id,
@@ -212,80 +148,35 @@ def activation_schedule(row: BillingWorkItem) -> tuple[UUID, WidgetActivationWin
     )
 
 
-def prove_month(point: dict[str, Any], prepared_at: datetime) -> None:
-    start = prepared_at.date().replace(day=1)
-    next_month = (start + timedelta(days=32)).replace(day=1)
-    point.update(
-        subscription_start_date=start.isoformat(),
-        subscription_instance_start_date=start.isoformat(),
-        last_tariffication_period_start=start.isoformat(),
-        last_tariffication_period_end=(next_month - timedelta(days=1)).isoformat(),
-    )
-
-
-@dataclass
-class ActivationPolling:
-    factory: sessionmaker[Session]
-    transport: PurchaseTransport
-    worker: BillingWorker
-    window: WidgetActivationWindow
-    now: datetime
-
-    async def tick(self, seconds_since_prepared: float, lane: WorkLane = WorkLane.NORMAL) -> bool:
-        self.now = self.window.prepared_at + timedelta(seconds=seconds_since_prepared)
-        return await self.worker.tick(lane)
-
-    def job(self) -> BillingWorkItem:
-        return activation_job(self.factory)
-
-
-@pytest.fixture
-async def activation_polling(
+@pytest.mark.parametrize("scenario", [True, False], indirect=True, ids=["metered", "legacy"])
+async def test_any951_widget_pending_before_enqueue(
     scenario: tuple[PurchaseTransport, SourceResources, Purchase],
-    portal: httpx.AsyncClient,
+    widget_app: FastAPI,
+    cabinet: httpx.AsyncClient,
     postgres_session_factory: sessionmaker[Session],
-    monkeypatch: pytest.MonkeyPatch,
-    request: pytest.FixtureRequest,
-) -> AsyncIterator[ActivationPolling]:
-    transport, sources, purchase = scenario
-    factory = postgres_session_factory
-    has_terms = purchase.accepted.technical_terms is not None
-    overrides = dict(getattr(request, "param", {}))
-    fixed_prepared_at = overrides.pop("prepared_at", None)
-    config = step1_settings(
-        purchase_test_terms_enabled=has_terms,
-        paid_access_clock_skew_seconds=5 if has_terms else None,
-        **{"billing_widget_activation_window_seconds": 110, **overrides},
-    )
-    monkeypatch.setattr(billing_routes, "settings", config)
-    worker = BillingWorker(config, factory, sources.require_lbx())
-    try:
-        if fixed_prepared_at is not None:
-            monkeypatch.setattr(billing_reconciliation, "database_now", lambda db: fixed_prepared_at)
-            monkeypatch.setattr(widget_admission, "database_now", lambda db: fixed_prepared_at)
-            monkeypatch.setattr(activation_windows, "database_now", lambda db: fixed_prepared_at)
-        if has_terms:
-            with factory() as db:
-                for row in db.scalars(select(BillingWorkItem).where(BillingWorkItem.work_kind != work.RECONCILIATION)):
-                    row.next_attempt_at = billing_reconciliation.database_now(db) + timedelta(days=1)
-                db.commit()
-            assert await worker.tick(WorkLane.URGENT)  # Establish the ordinary cadence while still unpaid.
-        assert (await payment(portal, purchase.id)).status_code == 200
-        window = WidgetActivationWindow.from_work(activation_job(factory))
-        if not has_terms:
-            with factory() as db:
-                for row in db.scalars(
-                    select(BillingWorkItem).where(BillingWorkItem.work_kind != BillingWorkKind.WIDGET_ACTIVATION_CHECK)
-                ):
-                    row.next_attempt_at = window.deadline_at + timedelta(days=1)
-                db.commit()
+) -> None:
+    _, _, purchase = scenario
+    metered = purchase.accepted.technical_terms is not None
 
-        transport.requests.clear()
-        polling = ActivationPolling(factory, transport, worker, window, window.prepared_at)
-        monkeypatch.setattr(billing_reconciliation, "database_now", lambda db: polling.now)
-        yield polling
-    finally:
-        await worker.aclose()
+    async def before_enqueue() -> None:
+        with postgres_session_factory() as db:
+            assert (
+                db.scalar(
+                    select(BillingWorkItem).where(BillingWorkItem.work_kind == BillingWorkKind.WIDGET_ACTIVATION_CHECK)
+                )
+                is None
+            )
+        response = await cabinet.get("/api/paid-access")
+        assert response.status_code == 200
+        (product,) = response.json()["products"]
+        assert product.get("purchase_progress") == (
+            {"purchase_intent_id": str(purchase.id), "status": "waiting_for_first_package"} if metered else None
+        )
+
+    response = await payment_with_response_hook(widget_app, purchase.id, before_enqueue)
+    assert response.status_code == 200
+    assert response.json()["payment_target"].get("first_activation_pending") is (True if metered else None)
+    assert WidgetActivationWindow.from_work(activation_job(postgres_session_factory)).purchase_id == purchase.id
 
 
 @pytest.mark.parametrize("scenario", [True], indirect=True)
@@ -343,6 +234,7 @@ async def test_any897_activation_handoff_advances_real_reconciliation_and_first_
         assert read.evidence_document["calendar_complete"] is period_proven
         assert db.scalar(select(PaidAccessState)) is None  # Inventory must select the first primary.
     assert await cabinet_status(cabinet) == ("checking", 0)
+    await assert_package_progress(cabinet, polling.window.purchase_id, "waiting_for_first_package")
 
     assert await polling.tick(handoff_at + 2, WorkLane.URGENT)
     with factory() as db:
@@ -356,6 +248,9 @@ async def test_any897_activation_handoff_advances_real_reconciliation_and_first_
             (allowance,) = allowances
             assert allowance.subscription_id == waiting[0] and allowance.quantity == 100
     assert await cabinet_status(cabinet) == (None, 1)
+    await assert_package_progress(
+        cabinet, polling.window.purchase_id, "confirmed_package" if period_proven else "waiting_for_first_package"
+    )
 
 
 @pytest.mark.parametrize("scenario", [True], indirect=True)
@@ -748,20 +643,45 @@ async def test_any897_widget_restores_ordinary_due_after_first_grant_with_busy_s
     assert await polling.tick(60, WorkLane.URGENT)
 
 
+def enable_activation_webhook(polling: ActivationPolling, monkeypatch: pytest.MonkeyPatch) -> str:
+    secret = "synthetic-activation-test"
+    configuration = polling.worker.configuration.model_copy(
+        update={"lbx_webhook_enabled": True, "lbx_webhook_secret": SecretStr(secret)}
+    )
+    monkeypatch.setattr(polling.worker, "configuration", configuration)
+    monkeypatch.setattr(billing_routes, "settings", configuration)
+    return secret
+
+
 @pytest.mark.parametrize("scenario", [True], indirect=True)
 @pytest.mark.parametrize("activation_polling", [{"prepared_at": PERIOD_TEST_PREPARED_AT}], indirect=True)
 @pytest.mark.parametrize(
-    "proof_order", ["active", "waiting-after-park", "waiting-before-claim", "waiting-between-claims"]
+    "proof_order",
+    [
+        "active",
+        "waiting-after-park",
+        "waiting-before-claim",
+        "waiting-between-claims",
+        "active-combined",
+        "active-combined-receipt",
+        "active-combined-between-claims",
+        "active-combined-receipt-between-claims",
+        "waiting-combined-between-claims",
+    ],
 )
 async def test_any897_widget_waits_for_inventory_before_target_read(
     activation_polling: ActivationPolling,
+    cabinet: httpx.AsyncClient,
     scenario: tuple[PurchaseTransport, SourceResources, Purchase],
     monkeypatch: pytest.MonkeyPatch,
     proof_order: str,
 ) -> None:
     polling = activation_polling
     factory = polling.factory
-    inventory_waiting = proof_order != "active"
+    inventory_waiting = proof_order.startswith("waiting")
+    combined = "combined" in proof_order
+    between_claims = proof_order.endswith("between-claims")
+    secret = enable_activation_webhook(polling, monkeypatch) if combined else None
     regular_id, original_due, _ = reconciliation_schedule(factory)
     prepared_at = polling.window.prepared_at
     template = scenario[2]
@@ -822,10 +742,11 @@ async def test_any897_widget_waits_for_inventory_before_target_read(
 
     if inventory_waiting:
         monkeypatch.setattr(orchestration, "read_subscription_proof", pause_before_waiting_apply)
-        monkeypatch.setattr(polling.worker.client, "discover_subscriptions", pause_discovery)
     else:
         monkeypatch.setattr(purchase_inventory, "reconcile_subscription", pause_before_read)
-    if proof_order == "waiting-between-claims":
+    if inventory_waiting or between_claims:
+        monkeypatch.setattr(polling.worker.client, "discover_subscriptions", pause_discovery)
+    if between_claims:
         monkeypatch.setattr(billing_jobs, "reconcile_subscription", pause_before_source_claim)
 
     pickup = None
@@ -834,10 +755,20 @@ async def test_any897_widget_waits_for_inventory_before_target_read(
         await asyncio.wait_for(entered.wait(), 5)
         polling.transport.subscriptions[0]["state"] = 2
         assert await polling.tick(20)
+        if "receipt" in proof_order:
+            response = await cabinet.post(
+                "/api/billing/lbx/webhook",
+                params={"api_key": secret},
+                json={"event": "create_subscription", "parameters": {"agreement_id": 456, "subscription_id": 567}},
+            )
+            assert response.status_code == 204
         requests_before = len(polling.transport.requests)
         with factory() as db:
             regular = db.get(BillingWorkItem, regular_id)
             assert regular.next_attempt_at == polling.now
+            if "receipt" in proof_order:
+                signal = ReconciliationQueuePayload.from_job(regular).activation_wakeup
+                assert signal is not None and signal.receipt_id is not None
             signal_generation = regular.enqueue_generation
             inventory = db.scalars(
                 select(BillingWorkItem).where(BillingWorkItem.work_kind == BillingWorkKind.CUSTOMER_INVENTORY)
@@ -845,19 +776,22 @@ async def test_any897_widget_waits_for_inventory_before_target_read(
             subscription = db.scalars(
                 select(ExternalSubscription).where(ExternalSubscription.product_id == "proposal_ai")
             ).one()
-        if proof_order == "waiting-between-claims":
+        if between_claims:
             pickup = asyncio.create_task(polling.tick(21, WorkLane.URGENT))
             await asyncio.wait_for(claimed.wait(), 5)
         elif proof_order != "waiting-before-claim":
             assert await polling.tick(21, WorkLane.URGENT)
             assert not await polling.tick(21.5, WorkLane.URGENT)
             assert len(polling.transport.requests) == requests_before
-        if inventory_waiting:
-            # Apply the waiting proof collected before the positive Widget read while inventory still owns discovery.
+        if inventory_waiting or between_claims:
+            # Let inventory commit its point reads while it still owns discovery.
             polling.now = prepared_at + timedelta(seconds=22)
             release.set()
             await asyncio.wait_for(discovering.wait(), 5)
             requests_before = len(polling.transport.requests)
+            if combined:
+                with factory() as db:
+                    subscription = db.get(ExternalSubscription, subscription.subscription_id)
             if pickup is not None:
                 release_claim.set()
                 assert await pickup
@@ -898,11 +832,17 @@ async def test_any897_widget_waits_for_inventory_before_target_read(
     if inventory_waiting:
         return
     requests_before = len(polling.transport.requests)
-    assert await polling.tick(23, WorkLane.URGENT)
+    assert await polling.tick(23, WorkLane.URGENT) is not combined
     assert len(polling.transport.requests) == requests_before
     with factory() as db:
         regular = db.get(BillingWorkItem, regular_id)
-        assert (regular.next_attempt_at, regular.enqueue_generation) == (original_due, signal_generation)
+        expected_due = original_due
+        if combined:
+            source = db.get(ExternalSubscription, subscription.subscription_id)
+            expected_due = source.last_authoritative_read_at + timedelta(
+                seconds=work.spread_seconds(regular_id, work.URGENT_SECONDS)
+            )
+        assert (regular.next_attempt_at, regular.enqueue_generation) == (expected_due, signal_generation)
 
 
 @pytest.mark.parametrize("scenario", [True], indirect=True)
@@ -1058,15 +998,36 @@ async def test_any897_http_waiting_preserves_live_inventory_after_widget_signal(
 
 @pytest.mark.parametrize("scenario", [True], indirect=True)
 @pytest.mark.parametrize("activation_polling", [{"prepared_at": PERIOD_TEST_PREPARED_AT}], indirect=True)
+async def test_waiting_widget_bootstrap_locks_reconciliation_once(
+    activation_polling: ActivationPolling,
+    scenario: tuple[PurchaseTransport, SourceResources, Purchase],
+    cabinet: httpx.AsyncClient,
+) -> None:
+    # Reopening an unpaid purchase recalculates the urgent schedule without a worker claim.
+    original_id, original_due, _ = reconciliation_schedule(activation_polling.factory)
+    with patch.object(billing_work, "by_key", wraps=billing_work.by_key) as lookup:
+        assert (await payment(cabinet, scenario[2].id)).status_code == 200
+    locks = [call for call in lookup.call_args_list if call.args[1] == work.RECONCILIATION and call.kwargs.get("lock")]
+    assert len(locks) == 1
+    work_id, due, _ = reconciliation_schedule(activation_polling.factory)
+    assert work_id == original_id and due <= original_due
+
+
+@pytest.mark.parametrize("scenario", [True], indirect=True)
+@pytest.mark.parametrize("activation_polling", [{"prepared_at": PERIOD_TEST_PREPARED_AT}], indirect=True)
 @pytest.mark.parametrize("release_first", [False, True], ids=["worker-parks", "http-finishes-first"])
+@pytest.mark.parametrize("coalesce_signals", [False, True], ids=["widget-only", "webhook-enabled"])
 async def test_any897_widget_resumes_when_http_releases_subscription_lease(
     activation_polling: ActivationPolling,
     scenario: tuple[PurchaseTransport, SourceResources, Purchase],
     cabinet: httpx.AsyncClient,
     monkeypatch: pytest.MonkeyPatch,
     release_first: bool,
+    coalesce_signals: bool,
 ) -> None:
     polling = activation_polling
+    if coalesce_signals:
+        enable_activation_webhook(polling, monkeypatch)
     factory = polling.factory
     prepared_at = polling.window.prepared_at
     monkeypatch.setattr(paid_read, "database_now", lambda db: polling.now)
@@ -1102,7 +1063,12 @@ async def test_any897_widget_resumes_when_http_releases_subscription_lease(
         release.set()
         assert (await task).status_code == 200
 
-    assert reconciliation_schedule(factory)[1] == signal_schedule[1]
+    retry_due = reconciliation_schedule(factory)[1]
+    if coalesce_signals:
+        assert retry_due <= polling.now
+        assert await cabinet_status(cabinet) == ("checking", 0)
+    else:
+        assert retry_due == signal_schedule[1]
     assert await polling.tick(23, WorkLane.URGENT)
     assert await polling.tick(24, WorkLane.URGENT)
     assert await cabinet_status(cabinet) == (None, 1)
@@ -3152,6 +3118,7 @@ async def test_any897_background_check_runs_after_widget_response_and_rechecks_p
         assert state.effective_state_document["grants"][0]["product_id"] == purchase.accepted.selection.product_id
 
 
+@pytest.mark.parametrize("scenario", [False, True], indirect=True, ids=["legacy", "metered"])
 @pytest.mark.parametrize(
     "mode",
     ["account", "inactive", "active", "financial_block", "current_primary", "previous_primary", "operator_primary"],
@@ -3226,6 +3193,8 @@ async def test_any897_only_waiting_first_activation_is_scheduled(
         else await payment(portal, purchase.id)
     )
     assert response.status_code == 200
+    target = response.json()["payment_target"]
+    assert target is None if mode == "account" else "first_activation_pending" not in target
     assert scheduled == (
         [widget_activation.enqueue_widget_activation]
         if mode in {"current_primary", "previous_primary", "operator_primary"}

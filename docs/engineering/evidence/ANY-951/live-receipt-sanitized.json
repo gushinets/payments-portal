@@ -1,0 +1,38 @@
+{
+  "real_receipts": [
+    {
+      "receipt_utc": "2026-12-14T06:11:51.979388+00:00",
+      "credential": {
+        "location": "query",
+        "field": "api_key",
+        "shape": "opaque value"
+      },
+      "outcome": "authenticated",
+      "agreement": 194,
+      "subscription": 177,
+      "provider_fields": {
+        "state": 2,
+        "current_blocking": 0
+      },
+      "top_level_message_fields": [],
+      "delivery_headers": [],
+      "same_body_seen": false
+    }
+  ],
+  "controls": [
+    {
+      "case": "missing",
+      "http_status": 401
+    },
+    {
+      "case": "wrong",
+      "http_status": 401
+    }
+  ],
+  "observed_at_utc": "2026-12-14T06:12:54.650571+00:00",
+  "final_capture_sample_utc": "2026-12-14T06:14:21.195617+00:00",
+  "capture_outcome_counts": {
+    "auth_rejected": 2,
+    "authenticated": 1
+  }
+}

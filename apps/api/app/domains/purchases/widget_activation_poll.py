@@ -245,6 +245,8 @@ def _try_handoff(
     window: ActivationWindowKey,
     claim: WorkClaim,
     allowed_until: datetime,
+    *,
+    coalesce_signals: bool,
 ) -> datetime:
     regular = billing_work.by_key(db, work.RECONCILIATION, work.key(subscription))
     link = ReconciliationQueuePayload.from_job(regular).first_primary
@@ -253,7 +255,7 @@ def _try_handoff(
     # The regular queue upsert can wait on another owner. Undo the hint if that wait consumes the budget.
     try:
         with db.begin_nested() as handoff:
-            work.hint_widget_reconciliation(db, subscription, window)
+            work.hint_widget_reconciliation(db, subscription, window, coalesce_signals=coalesce_signals)
             now = _claim_time(db, claim)
             if now > allowed_until:
                 handoff.rollback()
@@ -280,7 +282,14 @@ def finish_widget_activation_read(
             target = None
         now = _claim_time(db, claim)
         if target is not None and result == SubscriptionLifecycleReason.ACTIVE and now <= attempt.allowed_until:
-            now = _try_handoff(db, target, ActivationWindowKey.from_job(row), claim, attempt.allowed_until)
+            now = _try_handoff(
+                db,
+                target,
+                ActivationWindowKey.from_job(row),
+                claim,
+                attempt.allowed_until,
+                coalesce_signals=configuration.lbx_webhook_configured,
+            )
         if result is None:
             _restore_unstarted_attempt(row, attempt)
         elif now > attempt.allowed_until:

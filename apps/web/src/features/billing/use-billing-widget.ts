@@ -60,7 +60,7 @@ export function useBillingWidget(userId: string, emailVerified: boolean, onSessi
     };
   }, [userId, emailVerified, cancel, close]);
 
-  const open = useCallback(async (purchaseId?: string) => {
+  const open = useCallback(async (purchaseId?: string, onFirstActivationReady?: () => void) => {
     if (!emailVerified || opening.current) return;
     window.dispatchEvent(new CustomEvent(widgetOpeningEvent, { detail: owner.current }));
     opening.current = true;
@@ -105,6 +105,9 @@ export function useBillingWidget(userId: string, emailVerified: boolean, onSessi
           if (!operation.isCurrent() || failureReported) return;
           opening.current = false;
           setState({ status: WidgetStatus.Open, target, purchaseId });
+          if (purchaseId && target?.purchase_intent_id === purchaseId && target.first_activation_pending === true) {
+            onFirstActivationReady?.();
+          }
         });
       } catch {
         response.credential = "";

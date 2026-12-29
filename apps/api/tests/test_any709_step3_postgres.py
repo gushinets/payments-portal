@@ -20,12 +20,12 @@ from sqlalchemy.orm import Session, sessionmaker
 
 from app.composition.billing import bootstrap_account
 from app.composition.purchases import advance_purchase, confirm_purchase, recover_financial, review_purchase
-from app.composition.sources import SourceResources, source_resources
+from app.composition.sources import source_resources
 from app.core.time import utc_now
 from app.domains.billing.contracts import BillingRefused
 from app.domains.billing.work_contracts import WorkLane
 from app.domains.catalog.link_publication import publish_product_link
-from app.domains.purchases.contracts import Purchase, PurchaseMeaning, LegalSelection, PurchaseRefused
+from app.domains.purchases.contracts import PurchaseMeaning, LegalSelection, PurchaseRefused
 from app.domains.purchases import financial, service
 from app.infrastructure.preflight import PreflightBudget
 from app.integrations.lbx.financial import CreateCancellation, NewAgreement
@@ -51,9 +51,8 @@ from app.models import (
 )
 from apps.api.tests.factories.original_operation import advance_deadlines, original_proof
 from apps.api.tests.support.any709_step1 import link_document, link_selection, step1_settings
-from apps.api.tests.support.any709_step3 import PurchaseTransport
 from apps.api.tests.support.postgres import alembic_test_config, reset_public_schema
-from apps.api.tests.test_any709_step2_postgres import seed, TOKEN
+from apps.api.tests.support.billing_purchase import TOKEN as TOKEN, accept as accept, setup_purchase as setup_purchase
 
 pytestmark = [pytest.mark.postgres, pytest.mark.anyio]
 
@@ -68,39 +67,6 @@ def fixed_billing_calendar(monkeypatch: pytest.MonkeyPatch) -> None:
 @pytest.fixture
 def anyio_backend() -> str:
     return "asyncio"
-
-
-def setup_purchase(factory: sessionmaker[Session]) -> PurchaseTransport:
-    seed(factory)
-    config = step1_settings()
-    publish_product_link(
-        factory,
-        evaluation=link_document(),
-        expected_previous_revision=0,
-        deadline=time.monotonic() + 5,
-        lock_timeout_seconds=1,
-        provider_origin=config.lbx_provider_origin,
-    )
-    transport = PurchaseTransport()
-    transport.pool = factory.kw["bind"].pool
-    return transport
-
-
-async def accept(sources: SourceResources, factory: sessionmaker[Session], *, key: str = "one-request") -> Purchase:
-    config = step1_settings()
-    link, offer, documents, _terms = await review_purchase(
-        sources, config, factory=factory, token=TOKEN, product_id="proposal_ai"
-    )
-    meaning = PurchaseMeaning(
-        product_id="proposal_ai",
-        revision_id=link.mapping_revision_id,
-        expected_fingerprint=offer.fingerprint,
-        documents=tuple(
-            LegalSelection(document_version_id=doc.document_version_id, acceptance_text_hash=doc.acceptance_text_hash)
-            for doc in documents
-        ),
-    )
-    return await confirm_purchase(sources, config, factory=factory, token=TOKEN, key=key, meaning=meaning)
 
 
 async def test_any709_step3_complete_preparation_and_historical_manage(

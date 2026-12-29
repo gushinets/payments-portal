@@ -67,9 +67,11 @@ source-backed offers, purchase/Widget actions and reconciliation/recovery;
 Step 9 supplies confirmed access in the existing per-product slots.
 Parent Step 10 (ANY-766) implements actual usage/quota
 integration. UI “not ready/unknown” does not establish
-no subscription, no access, or zero usage/quota. Bundle 3 implements the
-existing ANY-539 navy and amber design and remains the shared design system
-for the redesign.
+no subscription, no access, or zero usage/quota.
+
+Existing pages use the [DEV-1068 Bundle 3 theme](docs/DESIGN.md#current-baseline)
+with indigo and teal accents and updated typography. The planned redesign
+migrates individual screens to the new shared components in later stages.
 
 ## Start here
 
@@ -185,7 +187,7 @@ do not use `alembic stamp`, downgrade, or an upgrade bridge.
   screens, pricing placeholder, direct account/auth entry, product-centric
   cabinet, recovery, verification, and canonical RU legal pages.
 - `apps/api` — FastAPI identity, password-reset, legal, health, metrics and billing
-  API; accepted-purchase preparation, polling-only reconciliation/recovery,
+  API with accepted-purchase preparation, reconciliation/recovery with default polling,
   scoped inventory, privileged operator commands, local paid projection and
   authenticated paid reads, consumer-bound session delegation V2, snapshot V3,
   recipient-specific invalidation delivery and cabinet usage readback.
@@ -202,6 +204,7 @@ same `ru` contour, with `ru` as the default locale:
 ```text
 /[locale]
 /[locale]/products
+/[locale]/welcome
 /[locale]/products/[product_id]
 /[locale]/pricing
 /[locale]/account
@@ -225,8 +228,11 @@ The transitional pre-production `/{locale}/auth-checkout` and
 routes because there is no production compatibility obligation for them. Future
 production route changes require their own compatibility decision.
 
-Product discovery uses the Portal catalog API. The `[product]` route segment
-receives a real `product_id`. Existing generated auth contracts and canonical
+Home and the catalog share six localized tool presentations. Product details
+read the Portal catalog API. The `[product]` segment accepts a source
+`product_id` or the presentation-only `document_summary` key. The localized
+`/[locale]/welcome` page introduces both workshops and links to the catalog.
+Existing generated auth contracts and canonical
 legal assets retain their ownership. Future web-consumed Portal APIs follow the
 ANY-541 backend Pydantic → named OpenAPI → repository generation → generated
 TypeScript wire contracts → shared API transport trust boundary.

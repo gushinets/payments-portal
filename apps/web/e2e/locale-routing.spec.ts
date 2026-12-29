@@ -1,9 +1,9 @@
-import { expect, test } from "@playwright/test";
+import { expect, openHeader, test } from "./portal-test";
 import {
   DISPLAY_NAME_BY_ROUTE_LOCALE,
   SUPPORTED_ROUTE_LOCALES
 } from "../src/generated/locales";
-import deMessages from "../src/messages/de.json";
+
 
 const localeLanguages = [
   ["en", "en"],
@@ -15,13 +15,13 @@ const localeLanguages = [
   ["pt", "pt-BR"]
 ] as const;
 const localePresentation = [
-  ["en", "AI utilities"],
-  ["fr", "Outils d’IA"],
-  ["it", "Strumenti di IA"],
-  ["de", "KI-Werkzeuge"],
-  ["es", "Herramientas de IA"],
-  ["ru", "AI-утилиты"],
-  ["pt", "Ferramentas de IA"]
+  ["en", "All AnytoolAI tools"],
+  ["fr", "Tous les outils AnytoolAI"],
+  ["it", "Tutti gli strumenti AnytoolAI"],
+  ["de", "Alle AnytoolAI-Tools"],
+  ["es", "Todas las herramientas de AnytoolAI"],
+  ["ru", "Все инструменты AnytoolAI"],
+  ["pt", "Todas as ferramentas AnytoolAI"]
 ] as const;
 const metadataCases = [
   {
@@ -68,6 +68,27 @@ test("all supported locale roots render with their canonical document language",
 
     expect(response?.status()).toBe(200);
     await expect(page.locator("html")).toHaveAttribute("lang", languageTag);
+  }
+});
+
+test("footer and About actions preserve all seven route locales", async ({ page }) => {
+  for (const [locale, languageTag] of localeLanguages) {
+    await page.goto(`/${locale}`);
+    const footer = page.getByRole("contentinfo");
+    const sections = footer.getByRole("navigation").first().getByRole("link");
+    const expected = [`/${locale}`, `/${locale}/products`, `/${locale}/workshops/freelancer`,
+      `/${locale}/workshops/ai`, "https://anytoolai.ru/ru/blog", `/${locale}/account`, `/${locale}/welcome`];
+    await expect(sections).toHaveCount(expected.length);
+    for (const [index, href] of expected.entries()) {
+      await expect(sections.nth(index)).toBeVisible();
+      await expect(sections.nth(index)).toHaveAttribute("href", href);
+    }
+    await footer.locator(`a[href="/${locale}/welcome"]`).click();
+    await expect(page).toHaveURL(publicUrl(`/${locale}/welcome`));
+    await expect(page.locator("html")).toHaveAttribute("lang", languageTag);
+    await expect(page.locator('link[rel="canonical"]')).toHaveAttribute("href", page.url());
+    await expect(page.locator('link[rel="alternate"][hreflang]')).toHaveCount(localeLanguages.length);
+    await expect(page.locator(`main a[href="/${locale}/products"]`)).toHaveCount(2);
   }
 });
 
@@ -131,6 +152,9 @@ test("explicit locale routes win and arbitrary unprefixed paths stay not-found",
   response = await page.goto("/products");
   expect(response?.status()).toBe(404);
 
+  response = await page.goto("/welcome");
+  expect(response?.status()).toBe(404);
+
   response = await page.goto("/unknown/products");
   expect(response?.status()).toBe(404);
 });
@@ -139,7 +163,7 @@ test("representative localized metadata uses the public origin and canonical lan
   page
 }) => {
   for (const metadataCase of metadataCases) {
-    for (const pathname of ["/products", "/pricing"]) {
+    for (const pathname of ["/products", "/pricing", "/welcome"]) {
       await page.goto(`/${metadataCase.locale}${pathname}`);
 
       await expect(page).toHaveTitle(metadataCase.title);
@@ -167,21 +191,17 @@ test("representative localized metadata uses the public origin and canonical lan
 test("ordinary navigation keeps the active locale", async ({ page }) => {
   await page.goto("/de");
 
-  await expect(page.getByRole("link", { name: "AnyToolAI" })).toHaveAttribute(
+  await expect(page.getByRole("link", { name: "AnytoolAI" })).toHaveAttribute(
     "href",
     "/de"
   );
-  await expect(page.getByRole("link", { name: "KI-Werkzeuge" })).toHaveAttribute(
-    "href",
-    "/de/products"
-  );
   await expect(
     page.getByRole("main").getByRole("link", {
-      name: deMessages.Home.hero.primaryAction
+      name: /Brief Decoder/
     }).first()
-  ).toHaveAttribute("href", "/de/account");
+  ).toHaveAttribute("href", "/de/products/brief_decoder");
 
-  await page.getByRole("button", { name: "Anmelden" }).click();
+  await (await openHeader(page)).getByRole("button", { name: "Anmelden" }).click();
   await expect(
     page
       .getByRole("dialog")
@@ -197,7 +217,9 @@ test("canonical RU footer labels retain Russian language metadata on non-RU rout
   const legalLinks = page.locator(".footer-links a");
   await expect(legalLinks).toHaveCount(legalSlugs.length);
 
-  for (const legalLink of await legalLinks.all()) {
+  for (const slug of legalSlugs) {
+    const legalLink = page.locator(`.footer-links a[href="/ru/${slug}"]`);
+    await expect(legalLink).toHaveAttribute("hreflang", "ru");
     await expect(legalLink).toHaveAttribute("lang", "ru");
   }
 });
@@ -207,6 +229,10 @@ test("source-owned seller facts retain Russian language metadata on non-RU route
 }) => {
   await page.goto("/de");
 
+  const footer = page.getByRole("contentinfo");
+  await expect(footer.getByRole("link", { name: "support@any-tool-ai.ru" }))
+    .toHaveAttribute("href", "mailto:support@any-tool-ai.ru");
+  await expect(footer.locator(".footer-payments")).toHaveCount(0);
   await expect(
     page.locator("footer").getByText("ИП Говоров Роман Стальевич", {
       exact: true
@@ -214,7 +240,7 @@ test("source-owned seller facts retain Russian language metadata on non-RU route
   ).toHaveAttribute("lang", "ru");
   await expect(
     page.locator("footer").getByText(
-      "630091 , Новосибирская область, г. Новосибирск",
+      "630091, Новосибирская область, г. Новосибирск",
       { exact: true }
     )
   ).toHaveAttribute("lang", "ru");
@@ -251,6 +277,7 @@ test("locale switching preserves pathname, query and auth storage across seven d
     },
     { key: sessionStorageKey, token: sessionToken }
   );
+  await openHeader(page);
   await expect(page.getByText("locale-switch@example.com")).toBeVisible();
   await page.getByLabel(/Sprache wählen\. Aktuelle Sprache:/).click();
 
@@ -277,6 +304,7 @@ test("locale switching preserves pathname, query and auth storage across seven d
   await expect(page).toHaveURL(
     /\/fr\/products\?source=campaign&filter=active$/
   );
+  await openHeader(page);
   await expect(page.getByText("locale-switch@example.com")).toBeVisible();
   expect(
     await page.evaluate(
@@ -333,12 +361,13 @@ test("all seven locales render representative shell and catalog content", async 
     const response = await page.goto(`/${locale}/products`);
 
     expect(response?.status()).toBe(200);
-    await expect(
-      page.getByRole("navigation").getByRole("link", {
-        name: productsLabel,
-        exact: true
-      })
-    ).toHaveAttribute("href", `/${locale}/products`);
+    const banner = await openHeader(page);
+    await expect(banner.getByRole("link", { name: "AnytoolAI" })).toHaveAttribute("href", `/${locale}`);
+    const links = banner.locator(".site-nav a");
+    await expect(links).toHaveCount(3);
+    await expect(links.nth(0)).toHaveAttribute("href", `/${locale}/workshops/freelancer`);
+    await expect(links.nth(1)).toHaveAttribute("href", `/${locale}/workshops/ai`);
+    await expect(links.nth(2)).toHaveAttribute("href", "https://anytoolai.ru/ru/blog");
     await expect(
       page.getByRole("heading", { name: productsLabel, exact: true })
     ).toBeVisible();

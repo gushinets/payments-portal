@@ -26,6 +26,7 @@ if TYPE_CHECKING:
     from app.domains.purchases.contracts import AcceptedPurchase
     from app.models import BillingStateObservation, ExternalSubscription
 
+SUBSCRIPTION_RECONCILIATION_BUSY = "subscription_reconciliation_busy"
 RECONCILIATION_SCHEMA = "subscription-reconciliation:v2"
 RECONCILIATION_READ_SCHEMAS = ("subscription-reconciliation:v1", RECONCILIATION_SCHEMA)
 

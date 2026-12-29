@@ -21,11 +21,16 @@ export const savedPurchase: PurchaseIntentResponse = {
   purchase_intent_id: "44444444-4444-4444-8444-444444444444", product_id: "proposal_ai",
   state: "linked", reason: null, scope_held: true, accepted: purchaseReview, paid_access_granted: false
 };
-export function widgetResponse(payment = false): WidgetBootstrapResponse {
+export function widgetResponse(payment = false, firstActivationPending?: true): WidgetBootstrapResponse {
   return {
     presentation: payment ? "payment" : "account", credential: "synthetic-widget-token",
     widget_origin: "https://billing.test", sdk_url: "https://billing.test/lbxwidget.js", serviceBaseUrl: "https://billing.test/api/rest/v1/client",
     disableCreateSubscription: true, disableEditSubscription: true, disableStopSubscription: true, disableAutopayments: true, disablePayments: !payment, disableInvoiceGeneration: true,
-    request_id: "synthetic-request", payment_target: payment ? { purchase_intent_id: savedPurchase.purchase_intent_id, agreement_reference: "synthetic-agreement", seller_reference: "synthetic-seller" } : null
+    request_id: "synthetic-request", payment_target: payment ? {
+      purchase_intent_id: savedPurchase.purchase_intent_id,
+      agreement_reference: "synthetic-agreement",
+      seller_reference: "synthetic-seller",
+      first_activation_pending: firstActivationPending,
+    } : null
   };
 }

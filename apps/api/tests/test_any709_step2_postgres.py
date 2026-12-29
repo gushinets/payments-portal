@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import asyncio
-import hashlib
 import json
 from concurrent.futures import ThreadPoolExecutor
 from datetime import timedelta
@@ -42,34 +41,10 @@ from app.models import (
 from apps.api.tests.support.any709_step1 import step1_settings
 from apps.api.tests.support.postgres import alembic_test_config, reset_public_schema
 
+from apps.api.tests.support.billing_purchase import TOKEN as TOKEN, seed as seed
+
+
 pytestmark = pytest.mark.postgres
-TOKEN = "isolated-portal-token"
-
-
-def seed(factory: sessionmaker[Session], *, verified: bool = True) -> None:
-    config = step1_settings()
-    with factory() as db:
-        user = User(
-            id=uuid4(),
-            tenant_id=config.instance_tenant_id,
-            region=config.instance_region,
-            email="synthetic@example.com",
-            email_normalized="synthetic@example.com",
-            email_verified_at=utc_now() if verified else None,
-            first_name="Synthetic",
-        )
-        db.add(user)
-        db.flush()
-        db.add(
-            AuthSession(
-                user_id=user.id,
-                tenant_id=user.tenant_id,
-                region=user.region,
-                token_hash=hashlib.sha256(TOKEN.encode()).hexdigest(),
-                expires_at=utc_now() + timedelta(days=1),
-            )
-        )
-        db.commit()
 
 
 def test_any709_step2_two_tabs_products_have_one_send_identity(

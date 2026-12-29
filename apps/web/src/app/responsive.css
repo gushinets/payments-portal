@@ -1,69 +1,108 @@
-@media (max-width: 860px) {
-  .nav-inner,
-  .page-section,
-  .footer-inner {
-    padding-left: 20px;
-    padding-right: 20px;
+/* Tab and Shift+Tab scroll the focused control. Leave room for the sticky
+   header above it and the focus ring at the bottom of the viewport. */
+.product-card,
+.catalog-item__workshop,
+.collection__step-title a,
+.ui-button,
+.chip,
+:where(.search-field, .form-field, .segmented-tabs) :is(button, input) {
+  scroll-margin-block: 80px 6px;
+}
+
+@media (max-width: 1100px) {
+  .site-header__bar {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) auto;
+    gap: 0 var(--space-3);
+    grid-template-rows: 64px;
   }
 
-  .nav-inner {
-    grid-template-columns: max-content minmax(0, 1fr);
-    min-height: 54px;
-    gap: 8px 16px;
+  .brand { justify-self: start; }
+  .menu-button .icon { width: 18px; height: 18px; }
+  .site-header__actions { margin-left: 0; }
+
+  .menu-button {
+    display: grid;
+    place-items: center;
+    width: 44px;
+    height: 44px;
+    color: var(--txt);
+    background: transparent;
+    border: 0;
+    border-radius: var(--radius-button);
   }
 
-  .nav-links {
+  .menu-button:hover {
+    background: var(--surf1);
+  }
+
+  .mobile-menu {
+    display: none;
     grid-column: 1 / -1;
-    grid-row: 2;
+    margin-inline: calc(-1 * var(--gutter));
+    background: var(--surface-nav);
+    max-height: calc(100dvh - 80px);
+    overflow-y: auto;
+    padding: var(--space-2) 0 var(--space-5);
+    border-top: 1px solid var(--border);
   }
 
-  .nav-actions {
-    grid-column: 2;
-    grid-row: 1;
+  .mobile-menu[data-open="true"],
+  .site-header__actions {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr);
+    gap: var(--space-2);
   }
 
-  .nav-actions .nav-account,
-  .nav-actions .locale-switcher {
-    min-width: 0;
+  .site-nav {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr);
+    gap: 0;
   }
 
-  .product-collection {
-    flex-direction: column;
-    gap: 16px;
-    padding: 24px;
-  }
-
-  .collection-icon {
-    flex-basis: auto;
-    width: 48px;
-  }
-
-  .collection-action {
-    align-self: flex-start;
-  }
-
-  .site-shell .footer-inner {
-    flex-direction: column;
-  }
-
-  .site-shell .footer-inner > div:first-child {
-    flex: 1 1 auto;
-  }
-
-  .locale-switcher-summary {
+  .site-nav__link {
     width: 100%;
+    justify-content: flex-start;
+    padding-inline: var(--space-2);
+    min-height: 48px;
+    font-size: var(--text-body);
   }
 
+  .locale-switcher-summary,
+  .site-header__actions button.nav-account {
+    width: 100%;
+    min-width: 0;
+    min-height: 44px;
+  }
+
+  .site-header__actions button.nav-account {
+    font-size: var(--text-body);
+  }
+
+  .mobile-menu :focus-visible {
+    outline-offset: -3px;
+  }
+
+  .locale-switcher-menu {
+    position: static;
+    margin-top: var(--space-2);
+  }
+
+  .site-header__actions .account-link {
+    justify-self: start;
+    max-width: 100%;
+  }
+}
+
+@media (max-width: 860px) {
   .bento-grid,
-  .tools-grid,
   .product-hero,
   .product-information-grid,
   .product-readiness-grid,
   .two-column,
   .account-layout,
   .account-products-grid,
-  .hero-card,
-  .footer-inner {
+  .hero-card {
     grid-template-columns: minmax(0, 1fr);
   }
 
@@ -101,11 +140,6 @@
     padding-bottom: 48px;
   }
 
-  .page-section.public-home-hero {
-    padding-top: 60px;
-    padding-bottom: 40px;
-  }
-
   .hero-card {
     padding: 26px 22px;
   }
@@ -133,10 +167,6 @@
     max-height: calc(100dvh - 32px);
   }
 
-  .footer-links {
-    grid-template-columns: 1fr;
-  }
-
   .footer-payments {
     justify-self: stretch;
     text-align: left;
@@ -146,85 +176,23 @@
     grid-template-columns: repeat(4, minmax(48px, 56px));
     justify-content: start;
   }
+}
 
-  .hero-h1,
-  .public-hero .hero-h1 {
-    font-size: 40px;
-  }
-
-  .public-hero .hero-copy {
-    font-size: 15px;
+@media (max-width: 360px) {
+  .segmented-list [role="tab"] {
+    padding-inline: var(--space-2);
   }
 }
 
 @media (max-width: 520px) {
-  body {
-    font-size: 13px;
-  }
-
-  .hero-h1,
-  .public-hero .hero-h1 {
-    font-size: 32px;
-  }
-
-  .section-title,
-  .legal-title,
-  .result-title,
-  .catalog-heading .catalog-title {
-    font-size: 28px;
+  :root {
+    --gutter: var(--space-4);
   }
 
   .stats-grid {
     grid-template-columns: 1fr;
   }
 
-  .nav-inner {
-    gap: 6px 12px;
-  }
-
-  .logo {
-    font-size: 16px;
-  }
-
-  .nav-links {
-    grid-column: 2;
-    grid-row: 1;
-    justify-content: flex-end;
-  }
-
-  .nav-links .nav-link {
-    padding: 8px;
-    text-align: center;
-  }
-
-  .nav-actions {
-    grid-column: 1 / -1;
-    grid-row: 2;
-    gap: 8px;
-  }
-
-  .nav-actions .nav-account,
-  .nav-actions .locale-switcher {
-    flex: 1 1 0;
-  }
-
-  .nav-actions .nav-account {
-    width: auto;
-    flex-wrap: wrap;
-  }
-
-  .nav-account-email {
-    max-width: 100%;
-    min-width: 0;
-  }
-
-  .public-hero .hero-actions {
-    max-width: 340px;
-    margin-right: auto;
-    margin-left: auto;
-  }
-
-  .product-collection,
   .tool-card,
   .product-info-card {
     padding: 20px;
@@ -237,10 +205,6 @@
 
   .account-product-card {
     padding: 18px 20px;
-  }
-
-  .product-hero .product-detail-title {
-    font-size: 28px;
   }
 
   .product-preview {
@@ -257,10 +221,6 @@
   .product-illustration-focus {
     min-height: 150px;
     padding: 12px;
-  }
-
-  .site-shell .footer-links {
-    gap: 4px 16px;
   }
 
   .btn-primary,

@@ -1,6 +1,5 @@
 "use client";
 
-import { Languages } from "lucide-react";
 import { useTranslations } from "next-intl";
 import { useSearchParams } from "next/navigation";
 
@@ -27,6 +26,11 @@ export function isLocaleSwitchingBlockedPathname(pathname: string): boolean {
   return localeSwitchingBlockedPathnames.has(pathname);
 }
 
+const displayOrder: Record<RouteLocale, number> = {
+  ru: 0, en: 1, de: 2, fr: 3, es: 4, it: 5, pt: 6
+};
+const menuLocales = [...SUPPORTED_ROUTE_LOCALES].sort((a, b) => displayOrder[a] - displayOrder[b]);
+
 export function LocaleSwitcher({ locale }: { locale: RouteLocale }) {
   const t = useTranslations("Navigation.localeSwitcher");
   const pathname = usePathname();
@@ -40,18 +44,29 @@ export function LocaleSwitcher({ locale }: { locale: RouteLocale }) {
   const destination = query ? `${pathname}?${query}` : pathname;
 
   return (
-    <details className="locale-switcher">
+    <details
+      className="lang-switch locale-switcher"
+      onKeyDown={(event) => {
+        if (event.key !== "Escape" || !event.currentTarget.open) return;
+        event.preventDefault();
+        event.currentTarget.open = false;
+        event.currentTarget.querySelector("summary")?.focus();
+      }}
+    >
       <summary
         className="locale-switcher-summary"
         aria-label={t("summaryAriaLabel", {
           language: DISPLAY_NAME_BY_ROUTE_LOCALE[locale]
         })}
       >
-        <Languages size={15} aria-hidden="true" />
         <span>{DISPLAY_NAME_BY_ROUTE_LOCALE[locale]}</span>
+        <svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor"
+          strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+          <path d="m4 6 4 4 4-4" />
+        </svg>
       </summary>
       <nav className="locale-switcher-menu" aria-label={t("menuAriaLabel")}>
-        {SUPPORTED_ROUTE_LOCALES.map((routeLocale) => (
+        {menuLocales.map((routeLocale) => (
           <Link
             className="locale-switcher-link"
             href={destination}

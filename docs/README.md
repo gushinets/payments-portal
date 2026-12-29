@@ -1,7 +1,7 @@
 # Documentation Index
 
 Status: authoritative index
-Last updated: 2026-12-18
+Last updated: 2026-12-24
 
 Start with the smallest document that matches the task.
 
@@ -43,11 +43,17 @@ Start with the smallest document that matches the task.
 - [As-built RU Portal 4F handoff and ANY-504 Steps 6–10 ownership](product/ru-mvp.md)
 - [Design entry point](DESIGN.md)
 - [Bundle 3 reference](design-system/bundle3/README.md)
+- DEV-1068 shared UI — [implementation plan](exec-plans/active/DEV-1068-implementation-plan.md)
+  and [local verification report](engineering/evidence/DEV-1068/review.md)
 
 ## Architecture
 
 - [AnyToolAI Portal repository architecture](../ARCHITECTURE.md)
 - [Platform Kernel integration map](integrations/platform-kernel.md) — current/target interfaces, peer evidence and change workflow
+- [External backend integration](integrations/external-backend-integration.md) — choose a sign-in client, register a product, verify access and test a purchase
+- [Server-side Python sign-in SDK](../sdk/python/README.md) — install the candidate wheel and run the offline sign-in example
+- [Product agent assignment](integrations/agent-instructions.md) — copy into a product task and adapt the two pilot examples
+- [External backend acceptance checklist](integrations/acceptance-checklist.md) — record contract, journey and metering evidence
 
 ### Target billing architecture (follow in order)
 
@@ -71,6 +77,10 @@ Start with the smallest document that matches the task.
 - [ANY-765 paid producer and Step 10 handoff](engineering/billing-background-operations.md#step-10-handoff--any-765)
   — implemented local projection/allowance/revision/outbox semantics, B10 boundary
   and acceptance limits; verification history is in the linked porting plan.
+- [ANY-951 Step 2 LBX 043 webhook probe](engineering/evidence/ANY-951/B14-webhook-probe.md)
+  — historical sender contract, purchase correlation and timing evidence.
+- [ANY-951 Step 4 candidate acceptance](engineering/evidence/ANY-951/candidate-acceptance.md)
+  — real receiver durability, three timed LBX 043 payments and rollback evidence.
 - [ANY-765 completed porting plan](exec-plans/completed/ANY-765-implementation-plan-refactor.md)
   — DONE and archived by owner request on 2026-11-09; verification and live-evidence limits retained.
 - [ANY-864 monthly LBX calendar and P03 checkpoint](engineering/billing-background-operations.md#monthly-lbx-instance-start-calendar-any-864)
@@ -144,7 +154,7 @@ Start with the smallest document that matches the task.
 - [Joint paid-runtime harness](../tools/joint_paid_runtime/README.md) — isolated real-app HTTP/PostgreSQL and desktop/mobile smoke, explicit external substitutes and run-owned cleanup.
 - [ANY-822 test-execution acceleration plan](exec-plans/active/ANY-822-implementation-plan.md) — acceptance criteria, retained test guarantees and verification.
 - [ANY-715 completed MVP rebuild plan](exec-plans/completed/ANY-715-mvp-rebuild-plan.md) — Stages 0–6 closed by owner decision; verification evidence, limitations and follow-ups under ANY-820 are retained.
-- [Background billing operations](engineering/billing-background-operations.md) — worker settings, scheduling, polling-only operation, retained inbox history, operator commands and diagnostics.
+- [Background billing operations](engineering/billing-background-operations.md) — worker settings, default polling, opt-in first-activation webhook, operator commands and diagnostics.
 
 ## Legal
 

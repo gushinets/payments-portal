@@ -1,6 +1,7 @@
 """Focused reconciliation row locks and database time; no business decisions."""
 
-from datetime import datetime
+from collections.abc import Callable
+from datetime import UTC, datetime
 from uuid import UUID
 
 from sqlalchemy import ColumnElement, Select, and_, func, or_, select
@@ -50,6 +51,13 @@ def original_refund(db: Session, purchase_id: UUID, *, schema: str) -> tuple[str
         .limit(1)
     ).first()
     return (row[0], row[1]) if row is not None else None
+
+
+def read_source_time(factory: Callable[[], Session]) -> datetime:
+    """Bracket source I/O with database time; close the session before HTTP."""
+    with factory() as db:
+        now = database_now(db)
+        return now.replace(tzinfo=UTC) if now.tzinfo is None else now.astimezone(UTC)
 
 
 def subscription(db: Session, subscription_id: UUID, *, lock: bool = False) -> ExternalSubscription | None:

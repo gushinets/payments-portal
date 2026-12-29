@@ -1,0 +1,19 @@
+{"phase": "observer_started", "at": "2026-12-14T06:10:43.600443+00:00"}
+{"phase": "periodic", "receipt_utc": null, "sent_utc": "2026-12-14T06:10:43.603471+00:00", "agreement": 194, "subscription": 177, "state": -2, "blocking": 0, "received_utc": "2026-12-14T06:10:44.169672+00:00"}
+{"phase": "periodic", "receipt_utc": null, "sent_utc": "2026-12-14T06:10:48.207822+00:00", "agreement": 194, "subscription": 177, "state": -2, "blocking": 0, "received_utc": "2026-12-14T06:10:48.304137+00:00"}
+{"phase": "periodic", "receipt_utc": null, "sent_utc": "2026-12-14T06:10:52.341604+00:00", "agreement": 194, "subscription": 177, "state": -2, "blocking": 0, "received_utc": "2026-12-14T06:10:52.438246+00:00"}
+{"phase": "periodic", "receipt_utc": null, "sent_utc": "2026-12-14T06:10:56.476052+00:00", "agreement": 194, "subscription": 177, "state": -2, "blocking": 0, "received_utc": "2026-12-14T06:10:56.571140+00:00"}
+{"phase": "periodic", "receipt_utc": null, "sent_utc": "2026-12-14T06:11:00.609784+00:00", "agreement": 194, "subscription": 177, "state": -2, "blocking": 0, "received_utc": "2026-12-14T06:11:00.705072+00:00"}
+{"phase": "periodic", "receipt_utc": null, "sent_utc": "2026-12-14T06:11:04.742435+00:00", "agreement": 194, "subscription": 177, "state": -2, "blocking": 0, "received_utc": "2026-12-14T06:11:04.838878+00:00"}
+{"phase": "periodic", "receipt_utc": null, "sent_utc": "2026-12-14T06:11:08.878804+00:00", "agreement": 194, "subscription": 177, "state": -2, "blocking": 0, "received_utc": "2026-12-14T06:11:08.975190+00:00"}
+{"phase": "periodic", "receipt_utc": null, "sent_utc": "2026-12-14T06:11:13.014885+00:00", "agreement": 194, "subscription": 177, "state": -2, "blocking": 0, "received_utc": "2026-12-14T06:11:13.111215+00:00"}
+{"phase": "periodic", "receipt_utc": null, "sent_utc": "2026-12-14T06:11:17.150519+00:00", "agreement": 194, "subscription": 177, "state": -2, "blocking": 0, "received_utc": "2026-12-14T06:11:17.249103+00:00"}
+{"phase": "periodic", "receipt_utc": null, "sent_utc": "2026-12-14T06:11:21.287575+00:00", "agreement": 194, "subscription": 177, "state": -2, "blocking": 0, "received_utc": "2026-12-14T06:11:21.383093+00:00"}
+{"phase": "periodic", "receipt_utc": null, "sent_utc": "2026-12-14T06:11:25.421916+00:00", "agreement": 194, "subscription": 177, "state": -2, "blocking": 0, "received_utc": "2026-12-14T06:11:25.517563+00:00"}
+{"phase": "periodic", "receipt_utc": null, "sent_utc": "2026-12-14T06:11:29.556684+00:00", "agreement": 194, "subscription": 177, "state": -2, "blocking": 0, "received_utc": "2026-12-14T06:11:29.652157+00:00"}
+{"phase": "periodic", "receipt_utc": null, "sent_utc": "2026-12-14T06:11:33.689962+00:00", "agreement": 194, "subscription": 177, "state": -2, "blocking": 0, "received_utc": "2026-12-14T06:11:33.786640+00:00"}
+{"phase": "periodic", "receipt_utc": null, "sent_utc": "2026-12-14T06:11:37.824821+00:00", "agreement": 194, "subscription": 177, "state": -2, "blocking": 0, "received_utc": "2026-12-14T06:11:37.921351+00:00"}
+{"phase": "periodic", "receipt_utc": null, "sent_utc": "2026-12-14T06:11:41.959509+00:00", "agreement": 194, "subscription": 177, "state": -2, "blocking": 0, "received_utc": "2026-12-14T06:11:42.055503+00:00"}
+{"phase": "periodic", "receipt_utc": null, "sent_utc": "2026-12-14T06:11:46.094127+00:00", "agreement": 194, "subscription": 177, "state": 2, "blocking": 0, "received_utc": "2026-12-14T06:11:46.190824+00:00"}
+{"phase": "event", "receipt_utc": "2026-12-14T06:11:51.979388+00:00", "sent_utc": "2026-12-14T06:11:51.994946+00:00", "agreement": 194, "subscription": 177, "state": 2, "blocking": 0, "received_utc": "2026-12-14T06:11:52.473371+00:00"}
+{"phase": "observer_finished", "at": "2026-12-14T06:11:54.240711+00:00"}

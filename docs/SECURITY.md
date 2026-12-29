@@ -115,12 +115,12 @@ receipt durable. A concrete integration may persist additional payload data only
 under a separately approved integration-specific requirement that defines its
 need, security treatment, and retention.
 
-The ANY-715 MVP is polling-only. `/api/billing/lbx/webhook` has no handler and
-returns 404, and receiver enablement/authentication settings are removed. The
-retained inbox is historical schema/data without an active receiver or processor.
-See [polling-only operations](engineering/billing-background-operations.md#polling-only-operation).
-Any future receiver must satisfy the authentication/redaction/durability rules
-above under its own integration scope.
+Polling is the default. The opt-in LBX receiver consumes the opaque `api_key`
+query parameter at ingress. Keep proxy access logging and upstream request
+capture disabled for this route. The shared token authenticates possession
+and provides no freshness proof. Durable fingerprints cover exact retries.
+Historical receipts stay inert. See the
+[LBX receiver operating procedure](engineering/billing-background-operations.md#lbx-first-activation-webhook).
 
 ## Trust boundaries
 

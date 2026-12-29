@@ -12,7 +12,12 @@ from app.core.backend_consumers import BackendConsumer
 from app.core.settings import Settings
 from app.domains.billing.contracts import BillingRefused
 from app.domains.billing.customers import authenticate
-from app.domains.billing.first_activation import ActivationWindowKey, ReconciliationQueuePayload, inventory_key
+from app.domains.billing.first_activation import (
+    ActivationWindowKey,
+    ReconciliationQueuePayload,
+    handoff_in_progress,
+    inventory_key,
+)
 from app.domains.billing.paid_contracts import EffectiveState
 from app.domains.billing.paid_deadlines import effective_deadline
 from app.domains.billing.paid_policy import MeteringPolicy
@@ -31,6 +36,7 @@ from app.domains.identity.services.auth import as_utc
 from app.domains.purchases.contracts import PurchaseRefused
 from app.domains.purchases.evidence import accepted
 from app.domains.purchases.technical_terms import AcceptedTechnicalTerms
+from app.domains.purchases.widget_activation import first_activation_reason
 from app.domains.purchases.widget_activation_window import (
     CLOSING_GRACE,
     HANDOFF_PICKUP_GRACE,
@@ -50,7 +56,9 @@ from app.models import (
     ExternalSubscriptionCommercialAccessStatus as Commercial,
     ExternalSubscriptionFinancialAccessStatus as Financial,
     ExternalSubscriptionLifecycleStatus as Lifecycle,
+    PurchaseIntent,
     PurchaseIntentState,
+    PurchasedAllowance,
 )
 
 
@@ -65,6 +73,16 @@ class ActivationCheckStatus(StrEnum):
     UNCONFIRMED = "unconfirmed"
 
 
+class PurchaseProgressStatus(StrEnum):
+    WAITING = "waiting_for_first_package"
+    CONFIRMED = "confirmed_package"
+
+
+class PurchaseProgress(BaseModel):
+    purchase_intent_id: UUID
+    status: PurchaseProgressStatus
+
+
 @dataclass(frozen=True)
 class ProductEvidence:
     product_id: str
@@ -72,6 +90,7 @@ class ProductEvidence:
     observed_at: datetime | None = None
     effective_until: datetime | None = None
     activation_check: ActivationCheckStatus | None = None
+    purchase_progress: PurchaseProgress | None = None
 
 
 @dataclass(frozen=True)
@@ -101,6 +120,7 @@ class CommittedPaidState:
     provenance: dict[str, SourceProvenance]
     committed_at: datetime | None
     scopes: dict[str, BillingProductAccessScope]
+    issued_allowances: dict[str, PurchasedAllowance]
 
     @property
     def effective_until(self) -> datetime | None:
@@ -149,12 +169,16 @@ def read_committed_state(
             if saved_owner != ownership:
                 raise BillingRefused("paid_access_owner_conflict", 503)
     provenance: dict[str, SourceProvenance] = {}
-    for item in queries.allowances(db, [UUID(item.allowance_id) for item in document.allowances]):
+    issued = {
+        str(item.allowance_id): item
+        for item in queries.allowances(db, [UUID(item.allowance_id) for item in document.allowances])
+    }
+    for allowance_id, item in issued.items():
         terms = AcceptedTechnicalTerms.model_validate(item.terms_document["technical_terms"])
         # Policy scope cannot transfer an issued allowance away from its usage owner.
         if ownership is not None and terms.ownership != ownership:
             raise BillingRefused("paid_access_owner_conflict", 503)
-        provenance[str(item.allowance_id)] = terms.provenance
+        provenance[allowance_id] = terms.provenance
     return CommittedPaidState(
         row.access_revision if row else 0,
         document,
@@ -165,6 +189,7 @@ def read_committed_state(
             for scope in queries.scopes(db, user_id)
             if products is None or scope.product_id in products
         },
+        issued,
     )
 
 
@@ -226,15 +251,6 @@ def _negative(proof: _RetainedProof | None, now: datetime) -> bool:
     )
 
 
-def _handoff_in_progress(job: BillingWorkItem | None, due_at: datetime | None, now: datetime) -> bool:
-    # A finished attempt moves the due time past the original hint.
-    if job is None or due_at is None or as_utc(job.next_attempt_at) > due_at:
-        return False
-    if job.work_state == BillingWorkState.RUNNING:
-        return job.lease_expires_at is not None and now < as_utc(job.lease_expires_at)
-    return job.work_state == BillingWorkState.PENDING and now < due_at + HANDOFF_PICKUP_GRACE
-
-
 def _activation_status(
     job: BillingWorkItem | None,
     purchase_id: UUID,
@@ -242,6 +258,7 @@ def _activation_status(
     now: datetime,
     *,
     reconciliation: BillingWorkItem | None,
+    source_expires_at: datetime | None,
     inventory: BillingWorkItem | None,
 ) -> ActivationCheckStatus | None:
     if (
@@ -273,24 +290,27 @@ def _activation_status(
                 if now < window.deadline_at + CLOSING_GRACE:
                     return ActivationCheckStatus.CHECKING
             elif completion.reason == WidgetActivationCompletionReason.ACTIVATION_DETECTED:
-                wakeup = (
-                    reconciliation_payload.wakeup_for_generation(reconciliation.enqueue_generation)
-                    if reconciliation is not None
-                    else None
-                )
+                if handoff_in_progress(inventory, completion.inventory_due_at, now):
+                    return ActivationCheckStatus.CHECKING
+                if reconciliation is None or reconciliation_payload.was_reclaimed_since(completion.at):
+                    return ActivationCheckStatus.UNCONFIRMED
+                generation = reconciliation.enqueue_generation
+                handoff_window, ordinary_due = reconciliation_payload.activation_schedule(generation)
+                signal = reconciliation_payload.signal_for_generation(generation)
+                handoff_at = signal.followup_due_at if signal and signal.followup_due_at else completion.at
                 # A pending job would be picked up at the current time.
                 pickup_at = (
                     reconciliation.last_attempt_started_at
-                    if reconciliation is not None and reconciliation.work_state == BillingWorkState.RUNNING
+                    if reconciliation.work_state == BillingWorkState.RUNNING
                     else now
                 )
                 if (
-                    wakeup is not None
-                    and wakeup.window == window_key
-                    and not wakeup.ordinary_check_due(pickup_at)
-                    and not reconciliation_payload.was_reclaimed_since(completion.at)
-                    and _handoff_in_progress(reconciliation, completion.at, now)
-                ) or _handoff_in_progress(inventory, completion.inventory_due_at, now):
+                    handoff_window == window_key
+                    and (ordinary_due is None or pickup_at is None or as_utc(pickup_at) < ordinary_due)
+                    and handoff_in_progress(
+                        reconciliation, handoff_at, now, source_expires_at=source_expires_at if signal else None
+                    )
+                ):
                     return ActivationCheckStatus.CHECKING
             return ActivationCheckStatus.UNCONFIRMED
     if (
@@ -303,6 +323,47 @@ def _activation_status(
     ):
         return ActivationCheckStatus.UNCONFIRMED
     return None
+
+
+def _metered_terms(purchase: PurchaseIntent) -> AcceptedTechnicalTerms | None:
+    try:
+        return accepted(purchase).technical_terms
+    except PurchaseRefused:
+        return None
+
+
+def _granted_purchase_progress(
+    state: CommittedPaidState,
+    product: str,
+    purchase: PurchaseIntent,
+    *,
+    held_purchase: PurchaseIntent | None,
+) -> PurchaseProgress | None:
+    terms = _metered_terms(purchase)
+    if terms is None or purchase.state != PurchaseIntentState.LINKED:
+        return None
+    if held_purchase is not None and held_purchase.purchase_intent_id != purchase.purchase_intent_id:
+        return None
+    primary = state.scopes[product].primary_subscription_id
+    allowances = [item for item in state.document.allowances if item.product_id == product]
+    if not allowances and held_purchase is not None:
+        # The client can only keep an existing wait from this value.
+        return PurchaseProgress(purchase_intent_id=purchase.purchase_intent_id, status=PurchaseProgressStatus.WAITING)
+    if len(allowances) != 1:
+        return None
+    allowance = allowances[0]
+    issued = state.issued_allowances.get(allowance.allowance_id)
+    offer = terms.offer
+    expected = (offer.metric_key, offer.unit, offer.quantity)
+    if (
+        issued is None
+        or issued.subscription_id != primary
+        or issued.product_id != product
+        or (issued.metric_key, issued.unit, issued.quantity) != expected
+        or (allowance.metric_key, allowance.unit, allowance.quantity) != expected
+    ):
+        return None
+    return PurchaseProgress(purchase_intent_id=purchase.purchase_intent_id, status=PurchaseProgressStatus.CONFIRMED)
 
 
 def read_paid_access(factory: SessionFactory, configuration: Settings, token: str) -> PaidRead:
@@ -318,6 +379,8 @@ def read_paid_access(factory: SessionFactory, configuration: Settings, token: st
             for purchase, sub, observation, binding in queries.sources(db, user.id, visible)
         }
         granted = {grant.product_id for grant in state.document.grants}
+        visible_grants = [product for product in visible if product in granted]
+        grant_purchases = queries.grant_purchases(db, user.id, visible_grants) if visible_grants else {}
         candidates = {
             product: (purchase.purchase_intent_id, sub)
             for product, (purchase, sub, _, binding) in sources.items()
@@ -332,7 +395,10 @@ def read_paid_access(factory: SessionFactory, configuration: Settings, token: st
         }
         subscription_ids = {sub.subscription_id for _, sub in candidates.values()}
         selected = primary_selections(db, subscription_ids) if subscription_ids else set()
-        reviews = open_review_references(db, subscription_ids) if subscription_ids else set()
+        review_ids = subscription_ids | {
+            primary for product in grant_purchases if (primary := scopes[product].primary_subscription_id) is not None
+        }
+        reviews = open_review_references(db, review_ids) if review_ids else set()
         subscription_keys = {key(sub) for _, sub in candidates.values()}
         customer_keys = {inventory_key(sub) for _, sub in candidates.values()}
         jobs = queries.activation_jobs(db, subscription_keys, customer_keys) if subscription_keys else {}
@@ -342,7 +408,7 @@ def read_paid_access(factory: SessionFactory, configuration: Settings, token: st
         state.require_current(now, MeteringPolicy.for_environment(configuration.app_env))
         products = []
         for product in visible:
-            _, sub, observation, _ = sources.get(product, (None, None, None, None))
+            purchase, sub, observation, binding = sources.get(product, (None, None, None, None))
             scope = scopes.get(product)
             proof = _retained_proof(observation)
             if product in granted:
@@ -352,6 +418,14 @@ def read_paid_access(factory: SessionFactory, configuration: Settings, token: st
             else:
                 status = ProductPaidStatus.UNAVAILABLE
             activation_check = None
+            progress = None
+            if (
+                scope is not None
+                and str(scope.primary_subscription_id) not in reviews
+                and (grant_purchase := grant_purchases.get(product)) is not None
+                and (purchase is None or binding == Binding.BOUND)
+            ):
+                progress = _granted_purchase_progress(state, product, grant_purchase, held_purchase=purchase)
             if candidate := candidates.get(product):
                 purchase_id, pending = candidate
                 active_block = pending.lifecycle_status == Lifecycle.ACTIVE and (
@@ -371,9 +445,23 @@ def read_paid_access(factory: SessionFactory, configuration: Settings, token: st
                         purchase_id,
                         proof,
                         now,
+                        source_expires_at=pending.reconciliation_lease_expires_at,
                         reconciliation=jobs.get((BillingWorkKind.SUBSCRIPTION_RECONCILIATION, subscription_key)),
                         inventory=jobs.get((BillingWorkKind.CUSTOMER_INVENTORY, inventory_key(pending))),
                     )
+                    expected_reason = first_activation_reason(pending, existing_window=True)
+                    if (
+                        purchase is not None
+                        and not active_block
+                        and proof is not None
+                        and proof.fresh_match(now)
+                        and proof.commercial == CommercialProof.MATCH
+                        and expected_reason in proof.reasons
+                        and _metered_terms(purchase) is not None
+                    ):
+                        progress = PurchaseProgress(
+                            purchase_intent_id=purchase_id, status=PurchaseProgressStatus.WAITING
+                        )
             products.append(
                 ProductEvidence(
                     product,
@@ -387,6 +475,7 @@ def read_paid_access(factory: SessionFactory, configuration: Settings, token: st
                     ),
                     effective_deadline(scope) if scope else None,
                     activation_check,
+                    progress,
                 )
             )
         return PaidRead(

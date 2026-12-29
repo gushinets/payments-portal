@@ -1,12 +1,12 @@
 from __future__ import annotations
 
-from collections.abc import Iterator
+from collections.abc import AsyncIterator, Iterator
 from datetime import UTC, datetime, timedelta
 from itertools import count
 from typing import TYPE_CHECKING
 
 import pytest
-from sqlalchemy import create_engine
+from sqlalchemy import create_engine, select
 from sqlalchemy.engine import Engine, URL, make_url
 from sqlalchemy.orm import Session, sessionmaker
 from sqlalchemy.pool import StaticPool
@@ -19,7 +19,14 @@ from .support.postgres import (
 from .support.settings import configure_api_test_environment
 
 if TYPE_CHECKING:
+    import httpx
+    from fastapi import FastAPI
+
+    from app.composition.sources import SourceResources
+    from app.domains.purchases.contracts import Purchase
     from .factories.paid_access import AcceptedSubscription
+    from .support.any709_step3 import PurchaseTransport
+    from .support.billing_activation import ActivationPolling
 
 
 configure_api_test_environment()
@@ -247,3 +254,115 @@ async def paid_terms_scenario(
         subscription_id = db.scalar(select(ExternalSubscription.subscription_id))
         assert subscription_id is not None
     return AcceptedSubscription(subscription_id, purchase.user_id, purchase.accepted)
+
+
+@pytest.fixture
+def widget_app(
+    scenario: tuple[PurchaseTransport, SourceResources, Purchase],
+    postgres_session_factory: sessionmaker[Session],
+    monkeypatch: pytest.MonkeyPatch,
+) -> FastAPI:
+    from app.domains.billing import router as billing_routes
+    from app.domains.purchases import router as purchase_routes
+    from app.http.dependencies import get_session_factory
+    from app.main import create_app
+    from apps.api.tests.support.any709_step1 import step1_settings
+
+    configuration = step1_settings()
+    monkeypatch.setattr(billing_routes, "settings", configuration)
+    monkeypatch.setattr(purchase_routes, "settings", configuration)
+    app = create_app()
+    app.dependency_overrides[get_session_factory] = lambda: postgres_session_factory
+    app.state.sources = scenario[1]
+    return app
+
+
+@pytest.fixture
+async def portal(widget_app: FastAPI) -> AsyncIterator[httpx.AsyncClient]:
+    import httpx
+
+    from apps.api.tests.support.billing_purchase import TOKEN
+
+    async with httpx.AsyncClient(
+        transport=httpx.ASGITransport(app=widget_app, raise_app_exceptions=False),
+        base_url="http://portal.test",
+        headers={"Authorization": "Bearer " + TOKEN},
+    ) as client:
+        yield client
+
+
+@pytest.fixture
+async def cabinet(
+    portal: httpx.AsyncClient,
+    widget_app: FastAPI,
+    postgres_session_factory: sessionmaker[Session],
+    monkeypatch: pytest.MonkeyPatch,
+) -> AsyncIterator[httpx.AsyncClient]:
+    from app.composition.paid_reads import paid_read_resources
+    from app.domains.billing import paid_router
+    from apps.api.tests.support.any709_step1 import step1_settings
+
+    configuration = step1_settings()
+    monkeypatch.setattr(paid_router, "settings", configuration)
+    async with paid_read_resources(configuration, factory=postgres_session_factory) as reads:
+        widget_app.state.paid_reads = reads
+        yield portal
+
+
+@pytest.fixture
+async def activation_polling(
+    scenario: tuple[PurchaseTransport, SourceResources, Purchase],
+    portal: httpx.AsyncClient,
+    postgres_session_factory: sessionmaker[Session],
+    monkeypatch: pytest.MonkeyPatch,
+    request: pytest.FixtureRequest,
+) -> AsyncIterator[ActivationPolling]:
+    from app.domains.billing import router as billing_routes, work
+    from app.domains.billing.work_contracts import WorkLane
+    from app.domains.purchases import widget_activation_window as activation_windows, widget_admission
+    from app.domains.purchases.widget_activation_window import WidgetActivationWindow
+    from app.infrastructure.queries import billing_reconciliation
+    from app.jobs.billing import BillingWorker
+    from app.models import BillingWorkItem, BillingWorkKind
+    from apps.api.tests.support.any709_step1 import step1_settings
+    from apps.api.tests.support.billing_activation import ActivationPolling, activation_job, payment
+
+    transport, sources, purchase = scenario
+    factory = postgres_session_factory
+    has_terms = purchase.accepted.technical_terms is not None
+    overrides = dict(getattr(request, "param", {}))
+    fixed_prepared_at = overrides.pop("prepared_at", None)
+    config = step1_settings(
+        purchase_test_terms_enabled=has_terms,
+        paid_access_clock_skew_seconds=5 if has_terms else None,
+        **{"billing_widget_activation_window_seconds": 110, **overrides},
+    )
+    monkeypatch.setattr(billing_routes, "settings", config)
+    worker = BillingWorker(config, factory, sources.require_lbx())
+    try:
+        if fixed_prepared_at is not None:
+            monkeypatch.setattr(billing_reconciliation, "database_now", lambda db: fixed_prepared_at)
+            monkeypatch.setattr(widget_admission, "database_now", lambda db: fixed_prepared_at)
+            monkeypatch.setattr(activation_windows, "database_now", lambda db: fixed_prepared_at)
+        if has_terms:
+            with factory() as db:
+                for row in db.scalars(select(BillingWorkItem).where(BillingWorkItem.work_kind != work.RECONCILIATION)):
+                    row.next_attempt_at = billing_reconciliation.database_now(db) + timedelta(days=1)
+                db.commit()
+            assert await worker.tick(WorkLane.URGENT)  # Establish the ordinary cadence while still unpaid.
+        assert (await payment(portal, purchase.id)).status_code == 200
+        window = WidgetActivationWindow.from_work(activation_job(factory))
+        if not has_terms:
+            with factory() as db:
+                for row in db.scalars(
+                    select(BillingWorkItem).where(BillingWorkItem.work_kind != BillingWorkKind.WIDGET_ACTIVATION_CHECK)
+                ):
+                    row.next_attempt_at = window.deadline_at + timedelta(days=1)
+                db.commit()
+
+        transport.requests.clear()
+        polling = ActivationPolling(factory, transport, worker, window, window.prepared_at)
+        monkeypatch.setattr(billing_reconciliation, "database_now", lambda db: polling.now)
+        yield polling
+    finally:
+        await worker.aclose()

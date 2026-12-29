@@ -18,6 +18,7 @@ from app.composition.billing_background import (
     inventory_customer,
     apply_deadline,
     check_widget_activation,
+    reconciliation_outcome,
 )
 from app.composition.one_time_purchase import provision_one_time_purchase
 from app.composition.sources import SourceResources, TechnicalSource
@@ -306,7 +307,7 @@ class BillingWorker:
                             delegate=partial(self.db, lane),
                         )
                         outcome, observed_at = await self.db(
-                            lane, work.reconciliation_outcome, self.factory, result.observation_id
+                            lane, reconciliation_outcome, self.factory, result.observation_id
                         )
                         metrics.PROOFS.labels(outcome=outcome).inc()
                         if outcome == "verified":

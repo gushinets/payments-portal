@@ -8,8 +8,8 @@ Before Portal UI work, read [DESIGN.md](../../DESIGN.md),
   [archive and UI Kit](../../DESIGN.md#planned-visual-direction). Use the new
   layout and visual references for the affected screens. The current navigation,
   pricing placeholder and purchase-led cabinet are due to change.
-- **Maintenance of unchanged screens** — preserve the ANY-539 baseline,
-  including navy panels, amber primary actions and Manrope.
+- **Maintenance of unchanged screens** — preserve existing page behavior
+  and use the shared DEV-1068 theme and font stacks.
 
 Keep Bundle 3 as the shared system. Use [tokens.json](tokens.json) as the
 only token source and `npm run generate` for CSS changes. Never copy the

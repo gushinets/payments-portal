@@ -36,6 +36,7 @@ from app.domains.purchases.contracts import Purchase, PurchaseRefused
 from app.domains.purchases.widget_activation import WidgetActivationOpening
 from app.infrastructure.preflight import PreflightBudget, PreflightCleanupPending, PreflightDeadlineExceeded
 from app.integrations.lbx._transport import customer_diagnostics
+from app.integrations.lbx.activation_events import decode_activation_event as decode_activation_event
 from app.integrations.lbx.client import LbxServerClient
 from app.integrations.lbx.current_offer import current_billing_date
 from app.integrations.lbx.customer import NewCustomer, sign_widget_jwt
@@ -67,6 +68,7 @@ class AccountWidget:
     agreement_reference: str | None = None
     seller_reference: str | None = None
     activation_opening: WidgetActivationOpening | None = None
+    first_activation_pending: bool = False
 
 
 async def _find_customer(
@@ -381,7 +383,9 @@ async def bootstrap_account(
                         await run_in_threadpool(apply_customer_read, factory, current, ambiguous=True)
                         raise BillingAccountFailure("billing_identity_conflict", 409)
                     budget.check()
-                    activation_opening = None
+                    from app.domains.purchases.widget_admission import PaymentPurchaseAdmission
+
+                    payment_admission = PaymentPurchaseAdmission()
                     if payment_purchase is not None and payment_purchase.one_time_payment_ready:
                         from app.domains.purchases.widget_admission import recheck_one_time_widget
 
@@ -391,7 +395,7 @@ async def bootstrap_account(
                     elif verification is not None:
                         from app.domains.purchases.widget_admission import recheck_payment_purchase
 
-                        activation_opening = await run_in_threadpool(
+                        payment_admission = await run_in_threadpool(
                             recheck_payment_purchase,
                             factory,
                             configuration,
@@ -421,7 +425,8 @@ async def bootstrap_account(
                             payment_purchase.id,
                             agreement.key,
                             str(payment_purchase.accepted.seller_id),
-                            activation_opening=activation_opening,
+                            activation_opening=payment_admission.activation_opening,
+                            first_activation_pending=payment_admission.first_activation_pending,
                         )
                     return AccountWidget(credential, configuration.lbx_provider_origin)
                 except AppError as error:

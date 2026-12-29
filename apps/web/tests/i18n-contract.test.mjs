@@ -52,21 +52,6 @@ function directCopyKey({ filePath, surface, value }) {
 const directCopyExceptions = new Set(
   [
     {
-      filePath: "apps/web/src/shared/ui/SiteShell.tsx",
-      surface: "JsxText",
-      value: "AnyTool"
-    },
-    {
-      filePath: "apps/web/src/shared/ui/SiteShell.tsx",
-      surface: "JsxText",
-      value: "AI"
-    },
-    {
-      filePath: "apps/web/src/shared/ui/SiteShell.tsx",
-      surface: "aria-label",
-      value: "AnyToolAI"
-    },
-    {
       filePath: "apps/web/src/shared/ui/AuthForm.tsx",
       surface: "placeholder",
       value: "user@example.com"
@@ -351,10 +336,6 @@ test("ordinary UI direct-copy detector covers only bounded literal surfaces", ()
   );
 
   const modeledExceptions = [
-    ...collectDirectCopyFindings(
-      "apps/web/src/shared/ui/SiteShell.tsx",
-      '<a aria-label="AnyToolAI">AnyTool<span>AI</span></a>'
-    ),
     ...collectDirectCopyFindings(
       "apps/web/src/shared/ui/AuthForm.tsx",
       '<input placeholder="user@example.com" />'

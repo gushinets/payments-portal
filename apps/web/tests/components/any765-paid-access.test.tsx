@@ -19,6 +19,20 @@ function renderCabinet(userId = purchaseUser.user_id, emailVerified = true) {
   return renderWithIntl(<AccountBilling userId={userId} emailVerified={emailVerified} />, { locale: "ru", messages: ru });
 }
 const refresh = () => fireEvent.click(screen.getByRole("button", { name: a.refresh }));
+function expectPackageStatus(message: string) {
+  const card = within(screen.getByRole("article"));
+  expect(card.getByText(message)).toBeVisible();
+  const announcements = screen.getAllByRole("status").filter((node) => node.textContent?.includes(message));
+  expect(announcements).toHaveLength(1);
+  expect(screen.getByRole("region", { name: ru.Billing.title })).toContainElement(announcements[0]);
+  expect(announcements[0]).toBeVisible();
+}
+
+function eligibleWidget() {
+  const originalFetch = fetcher.getMockImplementation()!;
+  fetcher.mockImplementation((input, init) => new URL(String(input)).pathname === "/api/billing/widget-bootstrap"
+    ? Promise.resolve(Response.json(widgetResponse(true, true))) : originalFetch(input, init));
+}
 beforeEach(() => {
   window.localStorage.setItem(sessionStorageKey, "synthetic-paid-session");
   paid.mockReset().mockImplementation(async () => Response.json(paidState()));
@@ -70,6 +84,192 @@ it("does not request paid access before email verification", async () => {
   await act(async () => {});
   expect(paid).not.toHaveBeenCalled();
   expect(screen.queryByRole("button", { name: a.refresh })).not.toBeInTheDocument();
+});
+
+it("starts a local two-second read after eligible Widget READY and completes only for its purchase", async () => {
+  vi.useFakeTimers();
+  eligibleWidget();
+  let ready!: () => void;
+  mount.mockImplementationOnce((_node, _response, _title, _current, _failure, onReady: () => void) => {
+    ready = onReady;
+    return () => {};
+  });
+  paid.mockImplementation(async () => Response.json(emptyPaidState()));
+  const pending = "Проверяем активацию вашего пакета";
+  renderCabinet();
+  await act(async () => vi.advanceTimersByTimeAsync(1));
+  fireEvent.click(screen.getByRole("button", { name: ru.Billing.pay }));
+  await act(async () => {});
+  expect(screen.queryByText(pending)).not.toBeInTheDocument();
+  act(() => ready());
+  expectPackageStatus(pending);
+  const reads = paid.mock.calls.length;
+  await act(async () => vi.advanceTimersByTimeAsync(1_999));
+  expect(paid).toHaveBeenCalledTimes(reads);
+  await act(async () => vi.advanceTimersByTimeAsync(1));
+  expect(paid).toHaveBeenCalledTimes(reads + 1);
+  const committed = (purchaseId: string) => {
+    const data = paidState();
+    return { ...data, products: [{ ...data.products[0], purchase_progress: {
+      purchase_intent_id: purchaseId, status: "confirmed_package",
+    } }] };
+  };
+  const summary = within(screen.getByRole("region", { name: ru.Billing.title }));
+  paid.mockImplementationOnce(async () => Response.json(committed("55555555-5555-4555-8555-555555555555")));
+  await act(async () => vi.advanceTimersByTimeAsync(2_000));
+  expect(summary.queryByText("Приобретённый лимит: 100 generation")).not.toBeInTheDocument();
+  paid.mockImplementation(async () => Response.json(committed(purchase.purchase_intent_id)));
+  await act(async () => vi.advanceTimersByTimeAsync(2_000));
+  expect(summary.getByText("Приобретённый лимит: 100 generation")).toBeVisible();
+  expectPackageStatus(a.confirmed);
+  expect(screen.queryByText(pending)).not.toBeInTheDocument();
+  await act(async () => vi.advanceTimersByTimeAsync(2_000));
+  expect(paid).toHaveBeenCalledTimes(reads + 3);
+});
+
+it("keeps the saved wait through close, a busy read and one late hidden return", async () => {
+  vi.useFakeTimers();
+  eligibleWidget();
+  mount.mockImplementation((_node, _response, _title, _current, _failure, ready: () => void) => { ready(); return () => {}; });
+  paid.mockImplementation(async () => Response.json(emptyPaidState()));
+  const advance = (ms: number) => act(async () => vi.advanceTimersByTimeAsync(ms));
+  const visibility = vi.spyOn(document, "visibilityState", "get").mockReturnValue("visible");
+  const changeVisibility = (value: DocumentVisibilityState) => {
+    visibility.mockReturnValue(value);
+    fireEvent(document, new Event("visibilitychange"));
+  };
+  renderCabinet();
+  await advance(1);
+  fireEvent.click(screen.getByRole("button", { name: ru.Billing.pay }));
+  await advance(1);
+
+  let finish!: (response: Response) => void;
+  paid.mockImplementationOnce(() => new Promise<Response>((resolve) => { finish = resolve; }));
+  await advance(2_000);
+  const reads = paid.mock.calls.length;
+  fireEvent.click(screen.getByRole("button", { name: ru.Billing.close }));
+  fireEvent.focus(window);
+  expectPackageStatus(a.checkingPackage);
+  expect(paid).toHaveBeenCalledTimes(reads);
+  await act(async () => finish(Response.json({ detail: { code: "paid_access_busy" } }, { status: 503 })));
+  expect(paid).toHaveBeenCalledTimes(reads + 1);
+  expectPackageStatus(a.checkingPackage);
+
+  changeVisibility("hidden");
+  await advance(300_000);
+  expect(paid).toHaveBeenCalledTimes(reads + 1);
+  expectPackageStatus(a.unconfirmed);
+  changeVisibility("visible");
+  expectPackageStatus(a.checkingPackage);
+  await advance(1);
+  expect(paid).toHaveBeenCalledTimes(reads + 2);
+  await advance(29_998);
+  changeVisibility("hidden");
+  await advance(2);
+  changeVisibility("visible");
+  fireEvent.focus(window);
+  await advance(1);
+  expectPackageStatus(a.unconfirmed);
+  const ordinaryReads = paid.mock.calls.length;
+  await advance(2_000);
+  expect(paid).toHaveBeenCalledTimes(ordinaryReads);
+  await advance(30_000);
+  expect(paid).toHaveBeenCalledTimes(ordinaryReads + 1);
+  fireEvent.click(screen.getByRole("button", { name: ru.Billing.pay }));
+  await advance(1);
+  expectPackageStatus(a.checkingPackage);
+  fireEvent.change(screen.getByRole("combobox"), { target: { value: "" } });
+  expect(screen.queryByText(a.checkingPackage)).not.toBeInTheDocument();
+  const clearedReads = paid.mock.calls.length;
+  await advance(2_000);
+  expect(paid).toHaveBeenCalledTimes(clearedReads);
+});
+
+it("shows the exact package on return when an in-flight read finished while hidden", async () => {
+  vi.useFakeTimers();
+  eligibleWidget();
+  mount.mockImplementation((_node, _response, _title, _current, _failure, ready: () => void) => { ready(); return () => {}; });
+  paid.mockImplementation(async () => Response.json(emptyPaidState()));
+  const advance = (ms: number) => act(async () => vi.advanceTimersByTimeAsync(ms));
+  renderCabinet();
+  await advance(1);
+  fireEvent.click(screen.getByRole("button", { name: ru.Billing.pay }));
+  await advance(1);
+  let finish!: (response: Response) => void;
+  paid.mockImplementationOnce(() => new Promise<Response>((resolve) => { finish = resolve; }));
+  await advance(2_000);
+  const visibility = vi.spyOn(document, "visibilityState", "get").mockReturnValue("hidden");
+  fireEvent(document, new Event("visibilitychange"));
+  const committed = paidState();
+  committed.products[0].purchase_progress = {
+    status: "confirmed_package", purchase_intent_id: purchase.purchase_intent_id,
+  };
+  await act(async () => finish(Response.json(committed)));
+  paid.mockImplementationOnce(() => new Promise<Response>(() => {}));
+  visibility.mockReturnValue("visible");
+  fireEvent(document, new Event("visibilitychange"));
+  const summary = within(screen.getByRole("region", { name: ru.Billing.title }));
+  expect(summary.getByText("Приобретённый лимит: 100 generation")).toBeVisible();
+});
+
+it("keeps the confirmed package at popup return during the ordinary refresh", async () => {
+  vi.useFakeTimers();
+  eligibleWidget();
+  mount.mockImplementation((_node, _response, _title, _current, _failure, ready: () => void) => { ready(); return () => {}; });
+  paid.mockImplementation(async () => Response.json(emptyPaidState()));
+  const advance = (ms: number) => act(async () => vi.advanceTimersByTimeAsync(ms));
+  renderCabinet();
+  await advance(1);
+  fireEvent.click(screen.getByRole("button", { name: ru.Billing.pay }));
+  await advance(1);
+
+  const focus = vi.spyOn(document, "hasFocus").mockReturnValue(false);
+  fireEvent.blur(window);
+  const committed = paidState();
+  committed.products[0].purchase_progress = { status: "confirmed_package", purchase_intent_id: purchase.purchase_intent_id };
+  paid.mockResolvedValueOnce(Response.json(committed));
+  await advance(2_000);
+  const summary = within(screen.getByRole("region", { name: ru.Billing.title }));
+  const quantity = "Приобретённый лимит: 100 generation";
+  expect(summary.getByText(quantity)).toBeVisible();
+
+  const reads = paid.mock.calls.length;
+  paid.mockImplementation(() => new Promise<Response>((resolve) => {
+    setTimeout(() => resolve(Response.json(committed)), 300);
+  }));
+  await advance(paidAccessRefreshMs - 2_002);
+  expect(paid).toHaveBeenCalledTimes(reads + 1);
+  await advance(100);
+  focus.mockReturnValue(true);
+  fireEvent.focus(window);
+  expect(summary.getByText(quantity)).toBeVisible();
+  await advance(600);
+  expect(summary.getByText(quantity)).toBeVisible();
+});
+
+it.each(["session refused", "different current purchase"])("ends the fast wait when %s is observed", async (reason) => {
+  vi.useFakeTimers();
+  eligibleWidget();
+  mount.mockImplementation((_node, _response, _title, _current, _failure, ready: () => void) => { ready(); return () => {}; });
+  paid.mockImplementation(async () => Response.json(emptyPaidState()));
+  const advance = (ms: number) => act(async () => vi.advanceTimersByTimeAsync(ms));
+  renderCabinet();
+  await advance(1);
+  fireEvent.click(screen.getByRole("button", { name: ru.Billing.pay }));
+  await advance(1);
+  expectPackageStatus(a.checkingPackage);
+  const next = emptyPaidState();
+  next.products = [{
+    product_id: purchase.product_id, status: "no_paid_access", observed_at: null, effective_until: null,
+    purchase_progress: { purchase_intent_id: "55555555-5555-4555-8555-555555555555", status: "waiting_for_first_package" },
+  }];
+  paid.mockResolvedValueOnce(reason === "session refused"
+    ? Response.json({ detail: { code: "billing_session_required" } }, { status: 401 }) : Response.json(next));
+  await advance(2_000);
+  expect(screen.queryByText(a.checkingPackage)).not.toBeInTheDocument();
+  const reads = paid.mock.calls.length;
+  await advance(2_000);
+  expect(paid).toHaveBeenCalledTimes(reads);
 });
 
 it("reads local committed state again after closing the Widget", async () => {

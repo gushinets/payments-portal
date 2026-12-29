@@ -7,17 +7,20 @@ from uuid import UUID, uuid4
 from sqlalchemy.orm import Session
 
 from app.core.settings import Settings
+from app.domains.billing.activation_pickup import retain_widget_schedule
 from app.domains.billing.contracts import BillingRefused
 from app.domains.billing.first_activation import (
+    ActivationWakeup,
     ActivationWindowKey,
     ReconciliationAttempt,
     ReconciliationQueuePayload,
-    WidgetReconciliationWakeup,
-    retain_widget_schedule,
+    hint_reconciliation,
+    settle_activation_wakeup,
 )
 from app.domains.billing.paid_policy import MeteringPolicy
 from app.domains.billing.customers import lock_user
 from app.domains.billing.customer_scope import connection_account
+from app.domains.billing.reconciliation_contracts import SUBSCRIPTION_RECONCILIATION_BUSY
 from app.domains.billing.work_contracts import WorkClaim, WorkLane
 from app.domains.billing.paid_deadlines import effective_deadline, schedule_deadline, trust_expiry_payload
 from app.domains.billing.paid_access import commit_paid_state
@@ -47,21 +50,6 @@ URGENT_TRUST_WINDOW = timedelta(minutes=30)
 SOURCE_WORK_KINDS = (RECONCILIATION, BillingWorkKind.EXTERNAL_CREATE_RECOVERY, BillingWorkKind.CUSTOMER_INVENTORY)
 
 
-def reconciliation_outcome(factory: SessionFactory, observation_id: UUID) -> tuple[str, datetime]:
-    """Telemetry reads committed evidence; queue progress is not proof success."""
-    with factory() as db:
-        observation = queries.observation(db, observation_id)
-        outcome = (
-            "verified"
-            if observation.completeness_classification == "complete"
-            and observation.result_classification == "COMPLETE_MATCH"
-            else "incomplete"
-            if observation.completeness_classification == "incomplete"
-            else "conflict"
-        )
-        return outcome, as_utc(observation.observed_at)
-
-
 def enroll_subscription(
     db: Session,
     subscription: ExternalSubscription,
@@ -84,29 +72,10 @@ def enroll_subscription(
     )
 
 
-def hint_widget_reconciliation(db: Session, subscription: ExternalSubscription, window: ActivationWindowKey) -> None:
-    row = queries.by_key(db, RECONCILIATION, key(subscription), lock=True)
-    now = as_utc(billing_reconciliation.database_now(db))
-    ordinary_due = (
-        as_utc(row.next_attempt_at) if row is not None and row.work_state == BillingWorkState.PENDING else None
-    )
-    payload = None
-    if (
-        row is None
-        or row.work_state in (BillingWorkState.RUNNING, BillingWorkState.COMPLETED)
-        or (ordinary_due is not None and ordinary_due > now)
-    ):
-        wakeup = WidgetReconciliationWakeup(
-            window=window,
-            generation=row.enqueue_generation + 1 if row is not None else 0,
-            running_attempt=ReconciliationAttempt(generation=row.enqueue_generation, number=row.attempt_count)
-            if row is not None and row.work_state == BillingWorkState.RUNNING
-            else None,
-            original_due_at=ordinary_due,
-            original_priority=row.priority if row is not None else 1,
-        )
-        payload = ReconciliationQueuePayload.from_job(row).model_copy(update={"widget_wakeup": wakeup})
-    enroll_subscription(db, subscription, hint=row is not None, payload=payload)
+def hint_widget_reconciliation(
+    db: Session, subscription: ExternalSubscription, window: ActivationWindowKey, *, coalesce_signals: bool = False
+) -> None:
+    hint_reconciliation(db, subscription, window=window, coalesce_signals=coalesce_signals)
 
 
 def enroll_batch(factory: SessionFactory, configuration: Settings) -> int:
@@ -306,7 +275,10 @@ def schedule_reconciliation(
     complete: bool,
     attempt_started_at: datetime | None = None,
     inventory_claim: WorkClaim | None = None,
-) -> None:
+    first_primary_proof: bool = False,
+    can_retry_activation: bool = False,
+) -> ActivationWakeup | None:
+    """Return the covered signal whose schedule the linked inventory may refresh."""
     now = as_utc(billing_reconciliation.database_now(db))
     scope = billing_reconciliation.scope(db, sub.user_id, sub.product_id)
     allowance_end = (
@@ -337,11 +309,12 @@ def schedule_reconciliation(
         row.priority = int(urgent or row.enqueue_generation != claim.generation)
         payload = ReconciliationQueuePayload.from_job(row)
         wakeup = payload.widget_wakeup
-        if wakeup is not None:
+        if payload.activation_wakeup is None and wakeup is not None:
             if wakeup.generation <= claim.generation:
                 wakeup = None
-            elif wakeup.generation == row.enqueue_generation and wakeup.running_attempt == ReconciliationAttempt(
-                generation=claim.generation, number=row.attempt_count
+            elif (
+                wakeup.generation == row.enqueue_generation
+                and wakeup.running_attempt == ReconciliationAttempt.from_claim(row, claim)
             ):
                 # The old claim has now established the ordinary schedule behind the Widget signal.
                 regular_due, regular_priority = wakeup.ordinary_schedule(due, int(urgent))
@@ -351,23 +324,43 @@ def schedule_reconciliation(
             if wakeup is not payload.widget_wakeup:
                 row.payload_document = payload.model_copy(update={"widget_wakeup": wakeup}).model_dump(mode="json")
     else:
-        # For an exact Widget wakeup, merge urgent follow-up into the underlying
-        # schedule so the wakeup retains its generation and current lease waits.
         due = next_due(sub.subscription_id, attempt_started_at or now, URGENT_SECONDS if urgent else NORMAL_SECONDS)
-        hint = urgent and not retain_widget_schedule(db, sub, key(sub), inventory_claim, due)
-        coalesce(
-            db,
-            kind=RECONCILIATION,
-            key=key(sub),
-            scope_kind="subscription",
-            reference=str(sub.subscription_id),
+        # The locked read refreshes the row and would discard pending schedule changes.
+        db.flush()
+        row = queries.by_key(db, RECONCILIATION, key(sub), lock=True)
+        payload = ReconciliationQueuePayload.from_job(row)
+        if first_primary_proof and row is not None and inventory_claim is not None:
+            payload = payload.with_inventory_activation(row, inventory_claim)
+        if payload.activation_wakeup is None:
+            hint = urgent and not retain_widget_schedule(db, sub, row, payload, inventory_claim, due)
+            coalesce(
+                db,
+                kind=RECONCILIATION,
+                key=key(sub),
+                scope_kind="subscription",
+                reference=str(sub.subscription_id),
+                due=due,
+                priority=int(urgent),
+                payload=None,
+                hint=hint,
+            )
+    signal = payload.activation_wakeup
+    if row is not None and signal is not None:
+        if first_primary_proof:
+            due = next_due(row.work_item_id, attempt_started_at or now, URGENT_SECONDS)
+        settle_activation_wakeup(
+            row,
+            payload,
+            claim,
+            now=now,
             due=due,
-            priority=int(urgent),
-            payload=None,
-            hint=hint,
+            priority=int(urgent or first_primary_proof),
+            first_primary_proof=first_primary_proof,
+            covered=not can_retry_activation or signal.covered(attempt_started_at, first_primary_proof),
         )
     # Source trust and the earliest conservative paid boundary share one row.
     schedule_deadline(db, sub, scope)
+    return signal if first_primary_proof and inventory_claim is None else None
 
 
 def retry_work(
@@ -385,18 +378,26 @@ def retry_work(
         except BillingRefused:
             return False
         now = as_utc(billing_reconciliation.database_now(db))
-        # Source lease may still be occupied after cancellation: wait until its
-        # finite expiry; never promote an old result or extend source trust.
         due = max(now + timedelta(seconds=30), claim.expires_at + timedelta(seconds=1))
-        if before_source_claim and claim.kind == RECONCILIATION:
-            wakeup = ReconciliationQueuePayload.from_job(row).widget_wakeup
-            if (
-                wakeup is not None
-                and wakeup.generation == row.enqueue_generation == claim.generation
-                and wakeup.original_due_at is not None
-                and wakeup.original_due_at > claim.started_at
-            ):
-                due = min(due, wakeup.original_due_at)
+        if before_source_claim and claim.kind == RECONCILIATION and row.enqueue_generation == claim.generation:
+            payload = ReconciliationQueuePayload.from_job(row)
+            _, ordinary_due = payload.activation_schedule(claim.generation)
+            signal = payload.signal_for_generation(claim.generation)
+            if error == SUBSCRIPTION_RECONCILIATION_BUSY and signal is not None:
+                if signal.covered_through is not None and signal.covered_through >= signal.latest_signal_at:
+                    # A concurrent read committed its schedule while this worker still owned the job.
+                    if ordinary_due is not None and ordinary_due > now:
+                        due, row.priority = ordinary_due, signal.ordinary_priority
+                        row.payload_document = payload.model_copy(update={"activation_wakeup": None}).model_dump(
+                            mode="json"
+                        )
+                elif sub := billing_reconciliation.subscription(db, UUID(claim.reference)):
+                    # Read without locking the subscription under the queue lock.
+                    expiry = as_utc(sub.reconciliation_lease_expires_at or now)
+                    fallback = expiry if ordinary_due is not None else due
+                    due = fallback if expiry > now else min(now, as_utc(row.next_attempt_at))
+            if ordinary_due is not None and ordinary_due > claim.started_at:
+                due = min(due, ordinary_due)
         finish(db, row, claim, due=due, error=error)
         if claim.kind == "customer_inventory":
             row.priority = 1
