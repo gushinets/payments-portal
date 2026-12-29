@@ -5,8 +5,10 @@ from __future__ import annotations
 import asyncio
 from pathlib import Path
 from datetime import UTC, datetime, timedelta
+from unittest.mock import patch
 from uuid import uuid4
 from sqlalchemy import create_engine
+from sqlalchemy.dialects import postgresql
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session, sessionmaker
 from app.domains.billing import work
@@ -75,6 +77,21 @@ def anyio_backend() -> str:
 def test_billing_worker_settings_refuse_unbounded_or_invalid(field: str, value: float) -> None:
     with pytest.raises(ValidationError):
         step1_settings(**{field: value})
+
+
+@pytest.mark.parametrize("lane,recipient", [(WorkLane.LOCAL, None), (WorkLane.DELIVERY, "platform-kernel")])
+def test_local_and_delivery_skip_source_urgency_sql(
+    monkeypatch: pytest.MonkeyPatch, lane: WorkLane, recipient: str | None
+) -> None:
+    monkeypatch.setattr(billing_reconciliation, "database_now", lambda db: utc_now())
+    with patch.object(Session, "scalar", return_value=None) as fetch:
+        assert work.claim_work(Session, step1_settings(), lane, recipient_id=recipient) is None
+    fetch.assert_called_once()
+    selector = str(fetch.call_args.args[0].compile(dialect=postgresql.dialect()))
+    assert "FOR UPDATE SKIP LOCKED" in selector
+    assert "projection_valid_until" not in selector
+    assert "cycle_schema_version" not in selector
+    assert "reconciliation_fencing_token" not in selector
 
 
 def test_any897_sqlite_enforces_account_subscription_key_for_completed_windows() -> None:

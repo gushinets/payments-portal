@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 from concurrent.futures import ThreadPoolExecutor
 from datetime import UTC, datetime, timedelta
+from threading import Barrier
 from uuid import UUID, uuid4
 
 import pytest
@@ -15,12 +16,13 @@ from app.composition.purchase_observation import prepared_subscription_observati
 from app.composition.reconciliation import reconcile_subscription
 from app.domains.billing import work
 from app.domains.billing.contracts import BillingRefused
-from app.domains.billing.work_contracts import WorkLane
+from app.domains.billing.work_contracts import WorkClaim, WorkLane
 from app.domains.purchases import financial, service
 from app.integrations.lbx.financial import Subscription
 from app.jobs.billing import BillingWorker
 from app.models import (
     BillingWorkItem,
+    BillingWorkState,
     ExternalSubscription,
     ExternalSubscriptionLifecycleStatus as Lifecycle,
     ExternalSubscriptionFinancialAccessStatus as Financial,
@@ -155,25 +157,42 @@ async def test_billing_worker_hint_during_execution_survives_completion_and_comp
 ) -> None:
     _, sources, _ = scenario
     factory = postgres_session_factory
+    config = step1_settings()
+    barrier = Barrier(2)
+
+    def compete() -> WorkClaim | None:
+        barrier.wait(timeout=10)
+        return work.claim_work(factory, config, WorkLane.URGENT)
+
     with ThreadPoolExecutor(max_workers=2) as pool:
-        claims = list(pool.map(lambda _: work.claim_work(factory, step1_settings(), WorkLane.URGENT), range(2)))
-    assert sum(claim is not None for claim in claims) == 1
-    claim = next(claim for claim in claims if claim)
-    with factory() as db:
+        attempts = [pool.submit(compete) for _ in range(2)]
+        results = [attempt.result() for attempt in attempts]
+    (claim,) = [result for result in results if result is not None]
+    row = jobs(factory)[0]
+    assert row.work_item_id == claim.id and row.lease_owner == claim.owner
+    assert row.work_state == BillingWorkState.RUNNING and row.attempt_count == 1
+    assert row.enqueue_generation == claim.generation == 0 and row.last_attempt_started_at == claim.started_at
+    assert (
+        row.lease_expires_at
+        == claim.expires_at
+        == claim.started_at + timedelta(seconds=config.billing_worker_io_timeout_seconds + 30)
+    )
+    with factory.begin() as db:
         work.enroll_subscription(db, db.get(ExternalSubscription, UUID(claim.reference)), hint=True)
-        db.commit()
+    hinted_due = jobs(factory)[0].next_attempt_at
     await reconcile_subscription(
         sources.require_lbx(),
         sources.billing,
-        step1_settings(),
+        config,
         factory=factory,
         subscription_id=UUID(claim.reference),
         work_claim=claim,
     )
     row = jobs(factory)[0]
-    assert row.work_state == "pending" and row.lease_owner is None
-    assert row.enqueue_generation == 1 and row.next_attempt_at <= datetime.now(UTC)
-    assert work.claim_work(factory, step1_settings(), WorkLane.URGENT) is not None
+    assert row.work_state == BillingWorkState.PENDING and row.lease_owner is row.lease_expires_at is None
+    assert row.enqueue_generation == 1 and row.next_attempt_at == hinted_due <= datetime.now(UTC)
+    assert row.attempt_count == 1
+    assert work.claim_work(factory, config, WorkLane.URGENT) is not None
 
 
 async def test_billing_worker_expired_live_handler_cannot_apply_or_complete_new_owner(
@@ -199,11 +218,19 @@ async def test_billing_worker_expired_live_handler_cannot_apply_or_complete_new_
         return await original_get(**kwargs)
 
     monkeypatch.setattr(sources.require_lbx(), "get_subscription", paused)
+    before = len(transport.requests)
+    assert not await worker_a.tick(WorkLane.NORMAL)
+    assert len(transport.requests) == before
     task_a = asyncio.create_task(worker_a.tick(WorkLane.URGENT))
     await asyncio.wait_for(entered.wait(), 5)
     assert worker_a.admissions[WorkLane.URGENT].active_count == 1
     with factory() as db:
-        row = db.get(BillingWorkItem, jobs(factory)[0].work_item_id)
+        # The first source read must see a committed claim with no queue lock held.
+        row = db.scalars(
+            select(BillingWorkItem).where(BillingWorkItem.work_kind == work.RECONCILIATION).with_for_update(nowait=True)
+        ).one()
+        assert row.work_state == BillingWorkState.RUNNING and row.lease_owner and row.attempt_count == 1
+        assert row.lease_expires_at > row.last_attempt_started_at
         row.lease_expires_at = datetime.now(UTC) - timedelta(seconds=1)
         sub = db.get(ExternalSubscription, UUID(row.scope_reference))
         sub.reconciliation_lease_expires_at = row.lease_expires_at
@@ -402,10 +429,12 @@ async def test_billing_worker_atomic_link_enrollment_and_concurrent_sweeps(
     assert len(subs(factory)) == 1 and len(jobs(factory)) == 1
 
 
-async def test_billing_worker_lost_claim_ack_starts_no_http_and_customer_send_is_excluded(
+@pytest.mark.parametrize("committed", [False, True], ids=["rollback", "lost-ack"])
+async def test_billing_worker_failed_claim_starts_no_http_and_customer_send_is_excluded(
     scenario: tuple,
     postgres_session_factory: sessionmaker[Session],
     monkeypatch: pytest.MonkeyPatch,
+    committed: bool,
 ) -> None:
     transport, sources, _ = scenario
     factory = postgres_session_factory
@@ -421,19 +450,26 @@ async def test_billing_worker_lost_claim_ack_starts_no_http_and_customer_send_is
             )
         )
         db.commit()
-    original = work.claim_work
+    commit = Session.commit
 
-    def lose(*args: object, **kwargs: object) -> None:
-        assert original(*args, **kwargs) is not None
-        raise RuntimeError("lost claim acknowledgement")
+    def fail(db: Session) -> None:
+        if committed:
+            commit(db)
+        raise RuntimeError("claim commit failed")
 
-    monkeypatch.setattr(work, "claim_work", lose)
+    monkeypatch.setattr(Session, "commit", fail)
     worker = BillingWorker(step1_settings(), factory, sources.require_lbx())
     before = len(transport.requests)
-    with pytest.raises(RuntimeError, match="lost claim"):
-        await worker.tick(WorkLane.URGENT)
+    try:
+        with pytest.raises(RuntimeError, match="claim commit failed"):
+            await worker.tick(WorkLane.URGENT)
+    finally:
+        await worker.aclose()
     assert len(transport.requests) == before
-    assert jobs(factory)[0].lease_owner is not None
+    row = jobs(factory)[0]
+    assert (row.lease_owner is not None) == committed
+    assert row.attempt_count == int(committed)
+    assert row.work_state == (BillingWorkState.RUNNING if committed else BillingWorkState.PENDING)
     assert any(row.lease_owner == "customer-send:test" for row in jobs(factory, "external_create_recovery"))
 
 

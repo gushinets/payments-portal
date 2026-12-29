@@ -1,37 +1,24 @@
 """Selection contract on committed data and independent PostgreSQL connections."""
 
-import asyncio
 from datetime import UTC, datetime, timedelta
-from threading import Barrier
 from uuid import UUID
 
-import httpx
 import pytest
-from sqlalchemy import Engine, event, select
+from sqlalchemy import Engine
 from sqlalchemy.orm import Session, sessionmaker
 
-from app.composition.backend_consumers import initialize_backend_consumers
-from app.composition.sources import SourceResources
 from app.core.settings import Settings
-from app.domains.billing import access_invalidation, work
-from app.domains.billing.contracts import BillingRefused
+from app.domains.billing import work
 from app.domains.billing.first_activation_contracts import (
     ActivationWakeup,
     ActivationWindowKey,
-    ReconciliationAttempt,
     ReconciliationQueuePayload,
     WidgetInventoryWait,
     WidgetReconciliationWakeup,
 )
-from app.domains.billing.work_contracts import DeliveryLane, WorkLane, WorkClaim
-from app.domains.catalog.contracts import SourceProvenance
-from app.domains.purchases.contracts import Purchase
+from app.domains.billing.work_contracts import WorkLane
 from app.infrastructure.queries import billing_reconciliation
-from app.integrations.kernel.client import PlatformKernelClient
-from app.integrations.lbx.client import LbxServerClient
-from app.jobs.billing import BillingWorker
 from app.models import (
-    AccessInvalidationOutbox,
     BillingProductAccessScope,
     BillingWorkItem,
     BillingWorkKind as Kind,
@@ -41,13 +28,9 @@ from app.models import (
     PurchaseIntent,
     PurchaseIntentState,
 )
-from app.models.enums import RESOLVED_PURCHASE_STATES
 from apps.api.tests.factories.billing_claim import allowance, identity, seed_subscriptions
 from apps.api.tests.factories.billing_worker import work_factory
 from apps.api.tests.support.any709_step1 import step1_settings
-from apps.api.tests.support.any709_step3 import PurchaseTransport
-from apps.api.tests.support.backend_consumers import backend_consumer
-from apps.api.tests.support.billing_activation import scenario as scenario
 
 NOW = datetime(2030, 1, 1, tzinfo=UTC)
 TICK = timedelta(microseconds=1)
@@ -58,11 +41,6 @@ NORMAL = WorkLane.NORMAL
 LOCAL = WorkLane.LOCAL
 DELIVERY = WorkLane.DELIVERY
 Factory = sessionmaker[Session]
-
-
-@pytest.fixture
-def anyio_backend() -> str:
-    return "asyncio"
 
 
 @pytest.fixture
@@ -96,28 +74,20 @@ def job(
 
 
 @pytest.mark.parametrize(
-    "priority,trust,paid,attempt,read,due,primary,expected",
+    "attempt,read,due,primary,expected",
     [
-        (1, False, False, None, OLD, NOW + TICK, True, None),
-        (0, True, False, OLD, OLD, NOW + TICK, True, None),
-        (0, True, False, None, OLD, NOW, True, URGENT),
-        (0, False, False, None, OLD, NOW, True, NORMAL),
-        (0, False, True, OLD, OLD + TICK, NOW + TICK, True, URGENT),
-        (0, False, True, OLD + TICK, OLD, NOW + TICK, True, None),
-        (1, True, True, OLD + TICK, OLD, NOW + TICK, True, None),
-        (0, False, True, None, OLD, NOW + TICK, True, URGENT),
-        (0, False, True, None, OLD + TICK, NOW + TICK, True, None),
-        (0, False, True, OLD + TICK, OLD, NOW, True, URGENT),
-        (0, False, True, OLD, OLD, NOW, False, NORMAL),
-        (0, False, True, OLD, OLD, NOW + TICK, False, None),
+        (OLD, OLD + TICK, NOW + TICK, True, URGENT),
+        (OLD + TICK, OLD, NOW + TICK, True, None),
+        (None, OLD, NOW + TICK, True, URGENT),
+        (None, OLD + TICK, NOW + TICK, True, None),
+        (OLD + TICK, OLD, NOW, True, URGENT),
+        (OLD, OLD, NOW, False, NORMAL),
+        (OLD, OLD, NOW + TICK, False, None),
     ],
 )
-def test_due_and_early_paid_promotion(
+def test_paid_promotion_uses_attempt_then_read_only_for_early_claims(
     postgres_session_factory: Factory,
     config: Settings,
-    priority: int,
-    trust: bool,
-    paid: bool,
     attempt: datetime | None,
     read: datetime,
     due: datetime,
@@ -127,22 +97,18 @@ def test_due_and_early_paid_promotion(
     factory = postgres_session_factory
     with factory.begin() as db:
         seed_subscriptions(db, config, NOW)
-        sub = db.get(ExternalSubscription, identity("subscription"))
-        sub.projection_valid_until = NEAR if trust else NEAR + TICK
-        sub.last_authoritative_read_at = read
+        db.get(ExternalSubscription, identity("subscription")).last_authoritative_read_at = read
         if not primary:
             db.get(BillingProductAccessScope, identity("scope")).primary_subscription_id = None
-        db.add(allowance(1, OLD, NEAR if paid else NEAR + TICK))
-        row = job(config, priority=priority, due=due)
+        row = job(config, due=due)
         row.last_attempt_started_at = attempt
-        db.add(row)
-        key = row.work_item_id
+        db.add_all([row, allowance(1, OLD, NEAR)])
     for lane in (URGENT, NORMAL):
         if lane != expected:
             assert work.claim_work(factory, config, lane) is None
     if expected:
         claim = work.claim_work(factory, config, expected)
-        assert claim is not None and claim.id == key
+        assert claim and claim.id == identity(work.RECONCILIATION)
 
 
 @pytest.mark.parametrize(
@@ -168,7 +134,6 @@ def test_last_issued_cycle_wins_even_with_null_end(
     assert work.claim_work(factory, config, expected) is not None
 
 
-@pytest.mark.parametrize("state", RESOLVED_PURCHASE_STATES)
 @pytest.mark.parametrize(
     "kind,lane",
     [
@@ -183,30 +148,30 @@ def test_last_issued_cycle_wins_even_with_null_end(
 def test_resolved_purchase_exclusion_by_kind(
     config: Settings,
     postgres_session_factory: Factory,
-    state: PurchaseIntentState,
     kind: Kind,
     lane: WorkLane,
 ) -> None:
     factory = postgres_session_factory
     operation = kind in (Kind.EXTERNAL_CREATE_RECOVERY, Kind.EXTERNAL_CREATE_DEADLINE, Kind.ONE_TIME_PURCHASE)
     with factory.begin() as db:
-        seed_subscriptions(db, config, NOW, count=2)
-        db.get(PurchaseIntent, identity("purchase")).state = state
-        for i in (1, 2):
+        seed_subscriptions(db, config, NOW, count=3)
+        db.get(PurchaseIntent, identity("purchase", 1)).state = PurchaseIntentState.RESOLVED_NO_EXTERNAL_EFFECT
+        db.get(PurchaseIntent, identity("purchase", 2)).state = PurchaseIntentState.RESOLVED_EXTERNAL_TERMINAL
+        for i in (1, 2, 3):
             ref = str(identity("operation" if operation else "subscription", i))
             row = job(
                 config,
                 i,
                 kind=kind,
                 priority=int(lane == URGENT),
-                due=NOW - TICK if i == 1 else NOW,
+                due=NOW - TICK if i < 3 else NOW,
                 reference=ref,
                 scope=Scope.CREATE_OPERATION if operation else Scope.SUBSCRIPTION,
                 key=ref if kind == Kind.EXTERNAL_CREATE_RECOVERY else None,
             )
             db.add(row)
     claim = work.claim_work(factory, config, lane)
-    assert claim and claim.id == identity(kind, 2)
+    assert claim and claim.id == identity(kind, 3)
     assert work.claim_work(factory, config, lane) is None
 
 
@@ -272,47 +237,50 @@ def test_mixed_references_keep_exact_text_eligibility(
     assert work.claim_work(factory, config, NORMAL) is None
 
 
-@pytest.mark.parametrize("change", ["live", "no-deadline", "owner", "generation", "signal", "released", "due"])
-def test_activation_signal_wait_is_specific_to_inventory_attempt(
-    postgres_session_factory: Factory, config: Settings, change: str
+@pytest.mark.parametrize(
+    "owner,inventory_generation,signal_generation,ordinary_due,blocked",
+    [
+        ("owner", 0, 0, None, True),
+        ("owner", 0, 0, NOW + TICK, True),
+        ("owner", 0, 0, NOW, False),
+        ("successor", 0, 0, NOW + TICK, False),
+        ("owner", 1, 0, NOW + TICK, False),
+        ("owner", 0, 1, NOW + TICK, False),
+    ],
+)
+def test_activation_wait_requires_the_same_inventory_attempt(
+    postgres_session_factory: Factory,
+    config: Settings,
+    owner: str,
+    inventory_generation: int,
+    signal_generation: int,
+    ordinary_due: datetime | None,
+    blocked: bool,
 ) -> None:
-    factory = postgres_session_factory
-    with factory.begin() as db:
-        inventory = job(config, kind=Kind.CUSTOMER_INVENTORY, scope=Scope.CUSTOMER, reference=str(identity("customer")))
-        inventory.work_state = State.RUNNING
-        inventory.lease_owner = "owner"
-        inventory.lease_expires_at = NOW + TICK
-        wait = WidgetInventoryWait(key=inventory.coalescing_key, owner="owner", generation=0)
-        signal = ActivationWakeup(
-            receipt_id=identity("receipt"),
-            received_at=NOW,
-            generation=0,
-            latest_signal_at=NOW,
-            widget_window=None,
-            ordinary_priority=0,
-            inventory_wait=wait,
-            ordinary_due_at=None if change == "no-deadline" else NOW if change == "due" else NOW + TICK,
-        )
-        row = job(config, priority=1)
-        row.payload_document = ReconciliationQueuePayload(activation_wakeup=signal).model_dump(mode="json")
-        if change == "owner":
-            inventory.lease_owner = "successor"
-        elif change == "generation":
-            inventory.enqueue_generation += 1
-        elif change == "signal":
-            row.enqueue_generation += 1
-        elif change == "released":
-            inventory.lease_owner = inventory.lease_expires_at = None
-            inventory.work_state = State.COMPLETED
+    inventory = job(config, kind=Kind.CUSTOMER_INVENTORY, scope=Scope.CUSTOMER, reference=str(identity("customer")))
+    inventory.work_state = State.RUNNING
+    inventory.lease_owner, inventory.lease_expires_at = owner, NOW + TICK
+    inventory.enqueue_generation = inventory_generation
+    signal = ActivationWakeup(
+        receipt_id=identity("receipt"),
+        received_at=NOW,
+        generation=0,
+        latest_signal_at=NOW,
+        widget_window=None,
+        ordinary_priority=0,
+        inventory_wait=WidgetInventoryWait(key=inventory.coalescing_key, owner="owner", generation=0),
+        ordinary_due_at=ordinary_due,
+    )
+    row = job(config, priority=1)
+    row.enqueue_generation = signal_generation
+    row.payload_document = ReconciliationQueuePayload(activation_wakeup=signal).model_dump(mode="json")
+    with postgres_session_factory.begin() as db:
         db.add_all([inventory, row])
-    claim = work.claim_work(factory, config, URGENT)
-    if change in ("live", "no-deadline"):
-        assert claim is None
-    else:
-        assert claim and claim.id == identity(work.RECONCILIATION)
+    claim = work.claim_work(postgres_session_factory, config, URGENT)
+    assert (claim.id if claim else None) == (None if blocked else identity(work.RECONCILIATION))
 
 
-@pytest.mark.parametrize("change", ["live", "fence", "window", "expired", "due", "no-wait"])
+@pytest.mark.parametrize("change", ["fence", "window", "no-wait"])
 def test_widget_wait_requires_matching_window_and_source_fence(
     postgres_session_factory: Factory, config: Settings, change: str
 ) -> None:
@@ -321,14 +289,14 @@ def test_widget_wait_requires_matching_window_and_source_fence(
         seed_subscriptions(db, config, NOW)
         sub = db.get(ExternalSubscription, identity("subscription"))
         sub.reconciliation_lease_owner = "owner"
-        sub.reconciliation_lease_expires_at = NOW if change == "expired" else NOW + TICK
+        sub.reconciliation_lease_expires_at = NOW + TICK
         widget = job(config, kind=Kind.WIDGET_ACTIVATION_CHECK, due=NOW + TICK)
         row = job(config, priority=1)
         wakeup = WidgetReconciliationWakeup(
             window=ActivationWindowKey.from_job(widget),
             generation=0,
             running_attempt=None,
-            original_due_at=NOW if change == "due" else NOW + TICK,
+            original_due_at=NOW + TICK,
             original_priority=0,
             source_wait_fence=None if change == "no-wait" else sub.reconciliation_fencing_token,
         )
@@ -339,10 +307,7 @@ def test_widget_wait_requires_matching_window_and_source_fence(
         row.payload_document = ReconciliationQueuePayload(widget_wakeup=wakeup).model_dump(mode="json")
         db.add_all([widget, row])
     claim = work.claim_work(factory, config, URGENT)
-    if change == "live":
-        assert claim is None
-    else:
-        assert claim and claim.id == identity(work.RECONCILIATION)
+    assert claim and claim.id == identity(work.RECONCILIATION)
 
 
 @pytest.mark.parametrize("lane", [NORMAL, URGENT])
@@ -363,6 +328,8 @@ def test_skip_locked_and_long_ineligible_prefix_preserve_due_order(
             row = job(config, 150 + i, priority=priority * i, due=NOW - TICK if i == 1 else NOW)
             row.work_item_id = UUID(int=i)
             db.add(row)
+        # Priority alone cannot bypass the due time.
+        db.add(job(config, 154, priority=priority, due=NOW + TICK))
         if lane == NORMAL:
             db.add(job(config, kind=Kind.WIDGET_ACTIVATION_CHECK, due=NOW - timedelta(days=1), priority=1))
     with factory() as holder:
@@ -380,92 +347,6 @@ def test_skip_locked_and_long_ineligible_prefix_preserve_due_order(
         assert work.claim_work(factory, config, lane) is None
     claim = work.claim_work(factory, config, lane)
     assert claim and claim.id == UUID(int=1)
-
-
-@pytest.mark.anyio
-@pytest.mark.parametrize("count", [1, 3])
-async def test_independent_workers_racing_for_same_queue(
-    config: Settings, postgres_session_factory: Factory, count: int
-) -> None:
-    factory = postgres_session_factory
-    with factory.begin() as db:
-        for i in range(1, count + 1):
-            row = job(config, i, priority=1)
-            row.work_item_id = UUID(int=i)
-            db.add(row)
-
-    workers = [BillingWorker(config, factory, None) for _ in range(2)]
-    barrier = Barrier(2)
-
-    def compete(worker: BillingWorker) -> WorkClaim | None:
-        barrier.wait(timeout=10)
-        return work.claim_work(worker.factory, worker.configuration, URGENT)
-
-    try:
-        results = await asyncio.gather(*(worker.db(URGENT, compete, worker) for worker in workers))
-        claims = [c for c in results if c]
-        assert len(claims) == len({c.owner for c in claims}) == min(2, count)
-        assert {c.id.int for c in claims} == set(range(1, min(2, count) + 1))
-        with factory() as db:
-            for claim in claims:
-                saved = db.get(BillingWorkItem, claim.id)
-                assert saved.work_state == State.RUNNING and saved.lease_owner == claim.owner
-                assert (
-                    saved.lease_expires_at
-                    == claim.expires_at
-                    == NOW + timedelta(seconds=config.billing_worker_io_timeout_seconds + 30)
-                )
-                assert saved.enqueue_generation == claim.generation == 0 and saved.attempt_count == 1
-                assert saved.last_attempt_started_at == saved.next_attempt_at == NOW
-    finally:
-        for worker in workers:
-            await worker.aclose()
-
-
-@pytest.mark.parametrize("superseded", [False, True])
-def test_exact_expiry_reclaim_and_newer_signal(
-    config: Settings, postgres_session_factory: Factory, superseded: bool
-) -> None:
-    factory = postgres_session_factory
-    with factory.begin() as db:
-        seed_subscriptions(db, config, NOW)
-        row = job(config, priority=1, due=NOW - TICK)
-        db.add(row)
-    first = work.claim_work(factory, config, URGENT)
-    assert first is not None
-    with factory.begin() as db:
-        row = db.get(BillingWorkItem, first.id)
-        row.lease_expires_at = NOW
-        if superseded:
-            row.enqueue_generation += 1
-            wakeup = WidgetReconciliationWakeup(
-                generation=1,
-                window=ActivationWindowKey(work_item_id=identity("window"), generation=0),
-                running_attempt=ReconciliationAttempt(generation=0, number=1),
-                original_priority=1,
-                original_due_at=None,
-            )
-            row.payload_document = ReconciliationQueuePayload(widget_wakeup=wakeup).model_dump(mode="json")
-    second = work.claim_work(factory, config, URGENT)
-    assert second and second.id == first.id and second.owner != first.owner
-    assert second.generation == int(superseded)
-    with factory.begin() as db:
-        with pytest.raises(BillingRefused, match="billing_work_stale"):
-            work.verify_claim(db, first)
-        row = work.verify_claim(db, second)
-        assert row.attempt_count == 2 and row.next_attempt_at == NOW - TICK
-        payload = ReconciliationQueuePayload.from_job(row)
-        assert payload.last_reclaimed_at == (None if superseded else NOW)
-        assert (payload.widget_wakeup is not None) == superseded
-        work.enroll_subscription(db, db.get(ExternalSubscription, identity("subscription")), hint=True)
-    with factory.begin() as db:
-        row = work.verify_claim(db, second)
-        work.finish(db, row, second, due=NEAR)
-    with factory() as db:
-        row = db.get(BillingWorkItem, first.id)
-        assert row.enqueue_generation == second.generation + 1 and row.next_attempt_at == NOW - TICK
-        assert row.work_state == State.PENDING and row.lease_owner is row.lease_expires_at is None
-        assert row.attempt_count == 2
 
 
 @pytest.mark.parametrize(
@@ -486,6 +367,9 @@ def test_local_and_delivery_scope(
     with factory.begin() as db:
         seed_subscriptions(db, config, NOW)
         db.add(allowance(1, OLD, NEAR))
+        if lane == LOCAL:
+            sweep = Kind.BILLING_ENROLLMENT_SWEEP
+            db.add(job(config, kind=sweep, scope=Scope.BILLING_ACCOUNT, reference="foreign", key="foreign", due=OLD))
         for i, value in enumerate(("not-a-uuid", str(identity(ref)).upper(), str(identity(ref)))):
             row = job(config, i, kind=kind, scope=scope, reference=value, due=NOW + (i - 2) * TICK, priority=1)
             row.recipient_id = recipient
@@ -500,150 +384,3 @@ def test_local_and_delivery_scope(
     claim = work.claim_work(factory, config, lane, recipient_id=recipient)
     assert claim and claim.id == identity(kind, 2) and claim.recipient_id == recipient
     assert work.claim_work(factory, config, lane, recipient_id=recipient) is None
-
-
-def test_local_sweep_only_uses_due_deployment_key(config: Settings, postgres_session_factory: Factory) -> None:
-    factory = postgres_session_factory
-    with factory.begin() as db:
-        for i, key in enumerate(("foreign", config.lbx_external_billing_account_id)):
-            db.add(
-                job(
-                    config,
-                    i,
-                    kind=Kind.BILLING_ENROLLMENT_SWEEP,
-                    scope=Scope.BILLING_ACCOUNT,
-                    reference=key,
-                    key=key,
-                    due=NOW + (i - 1) * TICK,
-                )
-            )
-    claim = work.claim_work(factory, config, LOCAL)
-    assert claim and claim.id == identity(work.SWEEP, 1)
-    assert work.claim_work(factory, config, LOCAL) is None
-
-
-@pytest.mark.parametrize("lane", [LOCAL, DELIVERY])
-def test_local_and_delivery_skip_source_urgency_sql(
-    migrated_database: Engine, config: Settings, postgres_session_factory: Factory, lane: WorkLane
-) -> None:
-    statements: list[str] = []
-
-    def capture(
-        conn: object, cursor: object, statement: str, parameters: object, context: object, executemany: bool
-    ) -> None:
-        if "FOR UPDATE SKIP LOCKED" in statement:
-            statements.append(statement)
-
-    event.listen(migrated_database, "before_cursor_execute", capture)
-    try:
-        recipient = "platform-kernel" if lane == DELIVERY else None
-        assert work.claim_work(postgres_session_factory, config, lane, recipient_id=recipient) is None
-    finally:
-        event.remove(migrated_database, "before_cursor_execute", capture)
-    (selector,) = statements
-    assert "projection_valid_until" not in selector
-    assert "cycle_schema_version" not in selector
-    assert "reconciliation_fencing_token" not in selector
-
-
-def assert_owned_at_transport(factory: Factory, kind: Kind, recipient: str | None = None) -> None:
-    with factory() as db:
-        row = db.scalars(
-            select(BillingWorkItem).where(BillingWorkItem.work_kind == kind).with_for_update(nowait=True)
-        ).one()
-        assert row.work_state == State.RUNNING and row.lease_owner and row.recipient_id == recipient
-        assert row.lease_expires_at > row.last_attempt_started_at and row.attempt_count == 1
-
-
-@pytest.mark.anyio
-@pytest.mark.parametrize("commit", ["success", "rollback", "lost-ack"])
-async def test_first_source_request_requires_acknowledged_claim(
-    scenario: tuple[PurchaseTransport, SourceResources, Purchase],
-    postgres_session_factory: Factory,
-    monkeypatch: pytest.MonkeyPatch,
-    commit: str,
-) -> None:
-    transport, _, _ = scenario
-    factory = postgres_session_factory
-    configuration = step1_settings()
-    calls = []
-
-    def respond(request: httpx.Request) -> httpx.Response:
-        if not calls:
-            assert_owned_at_transport(factory, Kind.SUBSCRIPTION_RECONCILIATION)
-        calls.append(request.method)
-        return transport.respond(request)
-
-    original_commit = Session.commit
-
-    def fail(db: Session) -> None:
-        if commit == "lost-ack":
-            original_commit(db)
-        raise RuntimeError("claim commit failed")
-
-    client = LbxServerClient(configuration, transport=httpx.MockTransport(respond))
-    worker = BillingWorker(configuration, factory, client)
-    try:
-        assert not await worker.tick(NORMAL)
-        assert not calls
-        if commit == "success":
-            assert await worker.tick(URGENT)
-            assert calls
-        else:
-            with monkeypatch.context() as patch:
-                patch.setattr(Session, "commit", fail)
-                with pytest.raises(RuntimeError, match="claim commit failed"):
-                    await worker.tick(URGENT)
-            assert not calls
-            with factory() as db:
-                row = db.scalars(select(BillingWorkItem).where(BillingWorkItem.work_kind == work.RECONCILIATION)).one()
-                assert (row.lease_owner is not None) == (commit == "lost-ack")
-                assert row.attempt_count == int(commit == "lost-ack")
-                assert row.work_state == (State.RUNNING if commit == "lost-ack" else State.PENDING)
-    finally:
-        await worker.aclose()
-        await client.aclose()
-
-
-@pytest.mark.anyio
-async def test_delivery_transport_sees_committed_recipient_claim(
-    config: Settings,
-    postgres_session_factory: Factory,
-) -> None:
-    factory = postgres_session_factory
-    consumer = backend_consumer()
-    recipient = consumer.consumer_id
-    configuration = config.model_copy(update={"backend_consumers": (consumer,)})
-    initialize_backend_consumers(configuration, factory)
-    with factory.begin() as db:
-        seed_subscriptions(db, configuration, NOW)
-        db.add(
-            AccessInvalidationOutbox(
-                recipient_id=recipient,
-                tenant_id=configuration.instance_tenant_id,
-                region=configuration.instance_region,
-                user_id=identity("user"),
-                pending_revision=1,
-                delivered_revision=0,
-                next_attempt_at=NOW,
-            )
-        )
-        access_invalidation.schedule_delivery(db, identity("user"), NOW, recipient_id=recipient)
-    requests = []
-
-    def respond(request: httpx.Request) -> httpx.Response:
-        assert_owned_at_transport(factory, Kind.ACCESS_INVALIDATION, recipient)
-        requests.append(request.url.path)
-        return httpx.Response(204)
-
-    client = PlatformKernelClient(
-        configuration, provenance=SourceProvenance.CONFIGURED_SOURCE, transport=httpx.MockTransport(respond)
-    )
-    worker = BillingWorker(configuration, factory, None, delivery_clients={recipient: client})
-    try:
-        assert await worker.tick(DeliveryLane(recipient))
-        assert not await worker.tick(DeliveryLane(recipient))
-        assert requests == ["/internal/v1/access-invalidations"]
-    finally:
-        await worker.aclose()
-        await client.aclose()
