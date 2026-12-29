@@ -33,12 +33,15 @@ from app.domains.catalog.commercial_offer import CommercialScope, canonical_docu
 from app.domains.catalog.link_publication import publish_product_link, validate_product_link
 from app.domains.catalog.mapping_evidence import MappingRefused
 from app.domains.catalog.product_link import ProductLinkDocument
+from app.domains.catalog.technical_source import TechnicalOwnership
 from app.domains.purchases.contracts import AcceptedPurchase
 from app.domains.purchases import router as purchase_http
 from app.domains.purchases.router import present_purchase
 from app.http.dependencies import get_session_factory
+from app.infrastructure.queries.backend_policies import BackendPolicyConflict
 
 from app.models import (
+    BackendConsumerPolicy,
     BillingProductAccessScope,
     CommercialMappingRevision,
     ExternalBillingCustomer,
@@ -56,8 +59,8 @@ from apps.api.tests.factories.paid_access import reader_identity
 from apps.api.tests.factories.purchase_terms import reviewed_meaning
 from apps.api.tests.support.any709_step1 import link_selection
 from apps.api.tests.support.any709_step3 import PurchaseTransport
-from apps.api.tests.support.backend_consumers import backend_consumer, second_consumer
-from apps.api.tests.support.kernel import manifest_fixture
+from apps.api.tests.support.backend_consumers import backend_consumer, scg_consumer, second_consumer
+from apps.api.tests.support.kernel import manifest_fixture, resign
 from apps.api.tests.test_any709_step2_postgres import TOKEN, seed
 from apps.api.tests.test_any766_technical_sources import source_settings, summary_manifest, summary_offer
 from apps.api.tests.test_paid_access_read_postgres import billing_snapshot
@@ -82,6 +85,112 @@ def fixed_billing_calendar(monkeypatch: pytest.MonkeyPatch) -> None:
 
 def cycle() -> CalendarEvidence:
     return CalendarEvidence(precision="date", start="2026-10-31", end="2026-11-29", anchor="2026-01-31")
+
+
+@pytest.mark.parametrize("scenario", ["B05", "B06", "B07"])
+@pytest.mark.usefixtures("migrated_database")
+async def test_scg_catalog_registration_and_restoration(
+    postgres_session_factory: sessionmaker[Session], monkeypatch: pytest.MonkeyPatch, scenario: str
+) -> None:
+    factory = postgres_session_factory
+    kernel, summary, scg = backend_consumer(), second_consumer(), scg_consumer()
+    existing = (kernel,) if scenario == "B05" else (kernel, summary)
+    original_products = {"brief_decoder", "proposal_ai"}
+    if scenario != "B05":
+        original_products.add("synthetic_summary")
+    scg_product = "scope_creep_guard"
+    scg_manifest = manifest_fixture()
+    scg_manifest["products"] = [{"product_id": scg_product, "enabled": True}]
+    scg_manifest["usage_metrics"] = [
+        {"product_id": scg_product, "metric_key": "scope_creep_guard.checks", "unit": "check", "enabled": True}
+    ]
+    manifests = {
+        "kernel.example.test": manifest_fixture(),
+        "summary.example.test": summary_manifest(),
+        "scg.example.test": resign(scg_manifest),
+    }
+    keys = {
+        url: consumer.portal_to_backend_current_secret.get_secret_value()
+        for url, consumer in zip(manifests, (kernel, summary, scg), strict=True)
+    }
+    seen: list[str] = []
+    scg_offline = False
+
+    def respond(request: httpx.Request) -> httpx.Response:
+        host = request.url.host
+        seen.append(host)
+        assert request.url.path == "/internal/v1/capability-manifest"
+        assert request.headers["authorization"] == "Bearer " + keys[host]
+        if scg_offline and host == "scg.example.test":
+            return httpx.Response(503)
+        return httpx.Response(200, json=manifests[host])
+
+    app = FastAPI()
+    app.include_router(catalog_http.router)
+    app.dependency_overrides[get_session_factory] = lambda: factory
+    baseline: dict[str, tuple[str, TechnicalOwnership]] = {}
+
+    async def verify_stage(
+        consumers: tuple[BackendConsumer, ...], *, active: bool = False, partial: bool = False
+    ) -> None:
+        config = source_settings(
+            backend_consumers=consumers,
+            kernel_base_url=kernel.backend_base_url,
+            kernel_service_token=kernel.portal_to_backend_current_secret,
+        )
+        initialize_backend_consumers(config, factory)
+        monkeypatch.setattr(catalog_http, "settings", config)
+        seen.clear()
+        async with (
+            source_resources(config, kernel_transport=httpx.MockTransport(respond)) as sources,
+            httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://portal.test") as http,
+        ):
+            app.state.sources = sources
+            listing = await http.get("/api/catalog/products")
+            assert listing.status_code == 200
+            assert listing.json()["completeness"] == ("partial" if partial else "complete")
+            products = original_products | ({scg_product} if active and not partial else set())
+            assert sorted(item["product_id"] for item in listing.json()["products"]) == sorted(products)
+
+            for product in products:
+                detail = await http.get(f"/api/catalog/products/{product}")
+                assert detail.status_code == 200
+                assert detail.json()["product_id"] == product
+                owner = scg if product == scg_product else summary if product == "synthetic_summary" else kernel
+                ownership = sources.technical_source(product).ownership
+                assert ownership == TechnicalOwnership(owner.technical_source_id, owner.consumer_id)
+                observation = (detail.json()["availability"], ownership)
+                assert baseline.setdefault(product, observation) == observation
+
+            if not active:
+                missing = await http.get(f"/api/catalog/products/{scg_product}")
+                assert missing.status_code == 404
+                assert missing.json()["detail"]["code"] == "catalog_product_not_found"
+                assert "scg.example.test" not in seen
+            elif not partial:
+                async with sources.preflight.operation() as budget:
+                    manifest = await sources.technical_source(scg_product).client.fetch_manifest(budget=budget)
+                assert manifest.provenance == "CONFIGURED_SOURCE"
+                assert [(m.product_id, m.metric_key, m.unit, m.enabled) for m in manifest.usage_metrics] == [
+                    (scg_product, "scope_creep_guard.checks", "check", True)
+                ]
+
+    await verify_stage(() if scenario == "B05" else existing)
+    await verify_stage((*existing, scg))
+    if scenario == "B05":
+        return
+    enabled = scg_consumer(allowed_products=[scg_product], consumer_policy_revision=2)
+    await verify_stage((*existing, enabled), active=True)
+    if scenario == "B06":
+        return
+    scg_offline = True
+    await verify_stage((*existing, enabled), active=True, partial=True)
+    await verify_stage((*existing, scg_consumer(consumer_policy_revision=3)))
+    with pytest.raises(BackendPolicyConflict):
+        await verify_stage((*existing, enabled), active=True)
+    with factory() as db:
+        stored = db.get(BackendConsumerPolicy, (scg.consumer_id, scg.tenant_id, scg.region))
+        assert stored is not None and stored.consumer_policy_revision == 3
 
 
 def assert_snapshot_keeps_retained_owner(

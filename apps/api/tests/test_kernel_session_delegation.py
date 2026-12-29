@@ -9,14 +9,15 @@ import pytest
 import httpx
 from collections.abc import AsyncIterator, Iterator
 from typing import Any
-from pydantic import ValidationError
+from pydantic import SecretStr, ValidationError
 from sqlalchemy import event
 from sqlalchemy.exc import OperationalError
 
 from app.core.database import SessionLocal
 from app.composition.backend_consumers import initialize_backend_consumers
 from app.composition.backend_introspection import BackendIntrospectionResources, backend_introspection_resources
-from apps.api.tests.support.backend_consumers import backend_consumer, second_consumer
+from apps.api.tests.support.backend_consumers import backend_consumer, scg_consumer, second_consumer
+from app.core.observability import JsonFormatter
 from app.core.settings import Settings, settings
 from app.domains.identity.backend_router import BackendExchangeResponse, BackendIntrospectionResponse
 from app.domains.identity.services import backend_delegation as delegation
@@ -79,17 +80,17 @@ def issue(consumer_id: str = "platform-kernel") -> tuple[dict[str, Any], str]:
     return auth, response.json()["code"]
 
 
-def exchange(code: str, verifier: str = VERIFIER) -> httpx.Response:
+def exchange(code: str, verifier: str = VERIFIER, *, service_token: str = SERVICE_TOKEN) -> httpx.Response:
     return client.post(
         INTERNAL + "exchange",
         json={"code": code, "code_verifier": verifier},
-        headers={"Authorization": "Bearer " + SERVICE_TOKEN},
+        headers={"Authorization": "Bearer " + service_token},
     )
 
 
-def introspect(token: str) -> httpx.Response:
+def introspect(token: str, *, service_token: str = SERVICE_TOKEN) -> httpx.Response:
     return client.post(
-        INTERNAL + "introspect", json={"access_token": token}, headers={"Authorization": "Bearer " + SERVICE_TOKEN}
+        INTERNAL + "introspect", json={"access_token": token}, headers={"Authorization": "Bearer " + service_token}
     )
 
 
@@ -481,6 +482,150 @@ def test_consumer_registry_rejects_ambiguous_authority(change: str) -> None:
         second = second.model_copy(update={"region": "eu"})
     with pytest.raises(ValidationError):
         Settings.model_validate({**settings.model_dump(), "backend_consumers": (first, second)})
+
+
+@pytest.mark.parametrize("direction", ["portal_to_backend", "backend_to_portal"])
+def test_scg_registry_rejects_cross_direction_rotation_keys(
+    direction: str, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    """B01: validate the deployment JSON and redact both directions."""
+    scg, neighbor = (
+        scg_consumer(),
+        second_consumer(portal_to_backend_previous_secret="synthetic-summary-previous-outgoing-" + "p" * 32),
+    )
+    registry = []
+    secrets = []
+    for consumer in (scg, neighbor):
+        record = consumer.model_dump(mode="json")
+        for field, value in consumer.model_dump().items():
+            if isinstance(value, SecretStr):
+                record[field] = value.get_secret_value()
+                secrets.append(record[field])
+        registry.append(record)
+    marker = "synthetic-registry-canary"
+    registry[0]["callback_url"] += "/" + marker
+    monkeypatch.setenv("BACKEND_CONSUMERS", json.dumps(registry))
+    assert tuple(item.consumer_id for item in Settings().backend_consumers) == (scg.consumer_id, neighbor.consumer_id)
+
+    opposite = {"portal_to_backend": "backend_to_portal", "backend_to_portal": "portal_to_backend"}
+    registry[0][direction + "_current_secret"] = registry[1][opposite[direction] + "_previous_secret"]
+    raw = json.dumps(registry)
+    monkeypatch.setenv("BACKEND_CONSUMERS", raw)
+    with pytest.raises(ValidationError, match="Backend consumer credentials must not overlap") as error:
+        Settings()
+    formatter = JsonFormatter()
+    evidence = str(error.value) + caplog.text + "".join(formatter.format(record) for record in caplog.records)
+    assert all(value not in evidence for value in (marker, raw, *secrets))
+
+
+def test_scg_can_delegate_before_manifest_publication() -> None:
+    """B08: direction and audience refusals leave the code usable by SCG."""
+    scg, neighbor = scg_consumer(), second_consumer()
+    incoming = scg.backend_to_portal_current_secret.get_secret_value()
+    outgoing = scg.portal_to_backend_current_secret.get_secret_value()
+    foreign = neighbor.backend_to_portal_current_secret.get_secret_value()
+    with override_settings(settings, backend_consumers=(scg, neighbor)):
+        initialize_backend_consumers(settings, SessionLocal)
+        auth, code = issue(scg.consumer_id)
+        for secret, error in ((outgoing, "service_unauthorized"), (foreign, "backend_session_code_invalid")):
+            response = exchange(code, service_token=secret)
+            assert response.status_code == 401
+            assert response.json() == {"detail": {"code": error}}
+
+        response = exchange(code, service_token=incoming)
+        assert response.status_code == 200
+        result = response.json()
+        assert result["schema_version"] == 2
+        assert result["consumer_id"] == scg.consumer_id
+        assert result["user_id"] == auth["user"]["user_id"]
+        assert introspect(result["access_token"], service_token=incoming).status_code == 200
+        refused = introspect(result["access_token"], service_token=foreign)
+        assert refused.status_code == 401
+        assert refused.json() == {"detail": {"code": "backend_parent_authority_invalid"}}
+
+
+@pytest.mark.parametrize(
+    "field,suffix",
+    [
+        ("backend_base_url", "https://scg.example.test/api"),
+        ("callback_url", "https://scg.example.test:8443/portal-session/callback"),
+        ("callback_url", "https://synthetic-user@scg.example.test/portal-session/callback"),
+        ("callback_url", "https://scg.example.test/portal-session/callback?next=x"),
+        ("callback_url", "https://scg.example.test/portal-session/callback#x"),
+        ("callback_url", "http://scg.example.test/portal-session/callback"),
+    ],
+)
+def test_scg_consumer_url_boundaries(field: str, suffix: str) -> None:
+    """B02: use a canonical pair and hide each invalid URL."""
+    assert scg_consumer().callback_url == "https://scg.example.test/portal-session/callback"
+    with pytest.raises(ValidationError) as error:
+        scg_consumer(**{field: suffix})
+    assert suffix not in str(error.value)
+
+
+def test_scg_registration_respects_registry_capacity() -> None:
+    """B03: accept the last slot and reject overflow."""
+    existing = tuple(
+        second_consumer(
+            consumer_id=f"existing-{index}",
+            technical_source_id=f"existing-{index}",
+            allowed_products=[f"existing_{index}"],
+            backend_to_portal_current_secret=f"synthetic-incoming-{index}-" + "i" * 32,
+            backend_to_portal_previous_secret=None,
+            portal_to_backend_current_secret=f"synthetic-outgoing-{index}-" + "o" * 32,
+        )
+        for index in range(16)
+    )
+    scg = scg_consumer()
+    full = Settings(backend_consumers=(*existing[:15], scg))
+    assert full.backend_consumers == (*existing[:15], scg)
+    with pytest.raises(ValidationError, match="at most 16 items"):
+        Settings(backend_consumers=(*existing, scg))
+
+
+@pytest.mark.parametrize("end", ["logout", "revoked", "deadline"])
+def test_scg_delegation_keeps_deadline_across_policy_change(end: str, monkeypatch: pytest.MonkeyPatch) -> None:
+    """B10: read the new policy through the same delegation until authority ends."""
+    now = datetime.now(UTC)
+    monkeypatch.setattr(delegation, "utc_now", lambda: now)
+    scg = scg_consumer()
+    incoming = scg.backend_to_portal_current_secret.get_secret_value()
+    with override_settings(settings, backend_consumers=(scg,)):
+        initialize_backend_consumers(settings, SessionLocal)
+        auth, code = issue(scg.consumer_id)
+        exchanged = exchange(code, service_token=incoming)
+        assert exchanged.status_code == 200
+        token = exchanged.json()["access_token"]
+        initial = introspect(token, service_token=incoming)
+        assert initial.status_code == 200
+        original = initial.json()
+        assert original["consumer_policy_revision"] == 1
+
+    now += timedelta(minutes=1)
+    updated = scg_consumer(consumer_policy_revision=2, allowed_products=["scope_creep_guard"])
+    with override_settings(settings, backend_consumers=(updated,)):
+        initialize_backend_consumers(settings, SessionLocal)
+        current = introspect(token, service_token=incoming)
+        assert current.status_code == 200
+        assert current.json() == {**original, "consumer_policy_revision": 2}
+        assert current.json()["user_id"] == auth["user"]["user_id"]
+        assert current.json()["consumer_id"] == scg.consumer_id
+
+        if end == "logout":
+            logout = client.post("/api/auth/logout", headers={"Authorization": "Bearer " + auth["token"]})
+            assert logout.status_code == 200
+        elif end == "revoked":
+            with SessionLocal.begin() as db:
+                db.query(AuthSession).one().revoked_at = now
+        else:
+            now = datetime.fromisoformat(original["valid_until"])
+            with SessionLocal() as db:
+                assert db.query(AuthSession).one().expires_at.replace(tzinfo=UTC) > now
+
+        refused = introspect(token, service_token=incoming)
+        assert refused.status_code == 401
+        error = "backend_delegation_expired" if end == "deadline" else "backend_parent_authority_invalid"
+        assert refused.json() == {"detail": {"code": error}}
 
 
 def test_callback_body_tampering_and_unknown_consumer_are_refused() -> None:
