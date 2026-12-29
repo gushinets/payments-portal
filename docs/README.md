@@ -54,6 +54,7 @@ Start with the smallest document that matches the task.
 - [Server-side Python sign-in SDK](../sdk/python/README.md) — install the candidate wheel and run the offline sign-in example
 - [Product agent assignment](integrations/agent-instructions.md) — copy into a product task and adapt the two pilot examples
 - [External backend acceptance checklist](integrations/acceptance-checklist.md) — record contract, journey and metering evidence
+- [DEV-1022 FitCheck onboarding matrix](integrations/fitcheck-onboarding-matrix.md) — inspected readiness, two-sided settings and staged registration gates
 
 ### Target billing architecture (follow in order)
 
