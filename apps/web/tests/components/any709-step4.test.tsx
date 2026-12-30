@@ -366,12 +366,13 @@ it("offers fresh terms and consent when polling confirms terminal resolution bef
   expect(screen.getByText(ru.Purchase.states.resolved_external_terminal)).toBeVisible();
   expect(screen.queryByText(ru.Purchase.working)).not.toBeInTheDocument();
   expect(review).not.toHaveBeenCalled();
-  const buyButton = screen.getByRole("button", { name: ru.Purchase.buy });
+  const checkAvailability = screen.getByRole("button", { name: ru.CatalogPreview.checkAvailability });
+  expect(screen.queryByRole("button", { name: ru.Purchase.buy })).toBeNull();
   expect(screen.getByRole("link", { name: ru.Account.products.detailAction })).toHaveFocus();
   const currentReview = { ...purchaseReview, expected_fingerprint: "sha256:" + "f".repeat(64) };
   review.mockResolvedValueOnce(json(currentReview));
   owned = null;
-  await act(async () => { fireEvent.click(buyButton); });
+  await act(async () => { fireEvent.click(checkAvailability); });
   expect(screen.queryByRole("checkbox")).toBeNull();
   await act(async () => { fireEvent.click(screen.getByRole("button", { name: ru.Purchase.buy })); });
   expect(screen.getByRole("checkbox")).not.toBeChecked();
@@ -583,7 +584,7 @@ describe("ANY-709 Step 4 purchase journey", () => {
     owned = { ...savedPurchase, state };
     await act(async () => vi.advanceTimersByTimeAsync(2_100));
 
-    const action = screen.getByRole(role, { name });
+    const action = billing().getByRole(role, { name });
     expect(action).toBeEnabled();
     expect(retry).not.toBeInTheDocument();
     expect(focus === "retry" ? action : statusCheck).toHaveFocus();

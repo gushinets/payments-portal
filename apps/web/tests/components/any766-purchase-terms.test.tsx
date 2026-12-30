@@ -188,6 +188,7 @@ it.each([["one_time_payment_review", ru.Purchase.paymentReview], ["purchase_term
   expect(await screen.findByText(message)).toBeVisible();
   expect(screen.queryByRole("button", { name: ru.Purchase.recover })).not.toBeInTheDocument();
   fireEvent.click(screen.getByRole("button", { name: ru.Purchase.refresh }));
-  expect(await screen.findByRole("button", { name: ru.Purchase.buy })).toBeEnabled();
+  expect(await screen.findByRole("button", { name: ru.CatalogPreview.checkAvailability })).toBeEnabled();
+  expect(screen.queryByRole("button", { name: ru.Purchase.buy })).toBeNull();
   expect(screen.queryByText(ru.Purchase.awaitingVerification)).not.toBeInTheDocument();
 });

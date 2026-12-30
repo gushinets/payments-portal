@@ -2,7 +2,8 @@
 
 import { useTranslations } from "next-intl";
 import { PurchaseTerms } from "./PurchaseTerms";
-import { ReviewSubmission, type useCheckout } from "./use-checkout";
+import { ReviewSubmission } from "./checkout-session";
+import type { useCheckout } from "./use-checkout";
 
 export function CheckoutPanel({ checkout }: { checkout: ReturnType<typeof useCheckout> }) {
   const t = useTranslations("Purchase");

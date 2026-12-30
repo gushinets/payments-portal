@@ -1,6 +1,8 @@
-import { act, fireEvent, screen, waitFor } from "@testing-library/react";
+import { act, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { NextIntlClientProvider } from "next-intl";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { AccountClient } from "@/features/account";
+import { CheckoutSessionProvider } from "@/features/billing";
 import ru from "@/messages/ru.json";
 import { sessionChangedEvent, sessionStorageKey } from "@/shared/api/auth";
 import { LocaleSwitchProvider } from "@/shared/ui/locale-switching";
@@ -8,7 +10,6 @@ import { LocaleSwitcher } from "@/shared/ui/LocaleSwitcher";
 import { configuredProduct } from "../fixtures/catalog";
 import { emptyPaidState } from "../fixtures/paid-access";
 import { configuredReview, purchaseUser, savedPurchase } from "../fixtures/purchase";
-import { renderWithIntl } from "../setup/render-with-intl";
 
 const productId = configuredProduct.product_id;
 const productUrl = `/ru/account?product=${productId}#billing`;
@@ -65,19 +66,25 @@ afterEach(() => {
   window.history.replaceState(null, "", "/");
 });
 
-async function submit() {
-  renderWithIntl(
+function checkoutPage(inAccount = true) {
+  return <NextIntlClientProvider locale="ru" messages={ru}>
     <LocaleSwitchProvider>
       <LocaleSwitcher locale="ru" />
-      <AccountClient languageTag="ru" initialTarget={{ kind: "product", productId }} />
-    </LocaleSwitchProvider>,
-    { locale: "ru", messages: ru }
-  );
+      <CheckoutSessionProvider>
+        {inAccount && <AccountClient languageTag="ru" initialTarget={{ kind: "product", productId }} />}
+      </CheckoutSessionProvider>
+    </LocaleSwitchProvider>
+  </NextIntlClientProvider>;
+}
+
+async function submit() {
+  const page = render(checkoutPage());
   await click(ru.Purchase.buy);
   fireEvent.click(await screen.findByRole("checkbox"));
   expect(localeMenu()).toBeInTheDocument();
   await click(ru.Purchase.confirm);
   await waitFor(() => expect(confirmation).toHaveBeenCalledTimes(1));
+  return page;
 }
 
 function viewAccount() {
@@ -233,19 +240,82 @@ it("drops the frozen request on session replacement while viewing the account", 
   expect(confirmation).toHaveBeenCalledTimes(1);
 });
 
-it.each(["replacement", "empty"])("offers one restart after release and checks the product again (%s current)", async (result) => {
+it.each(["held", "replaced session"])("rechecks ownership after leaving the account during confirmation (%s)", async (outcome) => {
+  const response = Promise.withResolvers<Response>();
+  confirmation.mockReturnValueOnce(response.promise);
+  const page = await submit();
+  page.rerender(checkoutPage(false));
+  expect(localeMenu()).toBeNull();
+  if (outcome === "replaced session") {
+    act(() => {
+      window.localStorage.setItem(sessionStorageKey, "another-session");
+      window.dispatchEvent(new Event(sessionChangedEvent));
+    });
+    expect(localeMenu()).toBeInTheDocument();
+  } else {
+    current.mockImplementation(async () => json({ purchase }));
+  }
+  await act(async () => response.reject(new TypeError("lost response")));
+  page.rerender(checkoutPage());
+  if (outcome === "held") {
+    expect(await button(ru.Billing.pay)).toBeEnabled();
+    expect(screen.getByRole("combobox")).toHaveValue(purchase.purchase_intent_id);
+  } else {
+    await click(ru.Purchase.buy);
+    expect(await screen.findByRole("checkbox")).not.toBeChecked();
+  }
+  expect(localeMenu()).toBeInTheDocument();
+  expect(screen.queryByRole("button", { name: ru.Purchase.retryConfirm })).toBeNull();
+  expect(confirmation).toHaveBeenCalledTimes(1);
+  expect(advance).not.toHaveBeenCalled();
+});
+
+it.each(["confirmed", "adopted"])("keeps a newly %s purchase in the cards and selector after leaving checkout", async (source) => {
+  advance.mockImplementation(() => json(purchase));
+  if (source === "adopted") {
+    confirmation.mockRejectedValueOnce(new TypeError("lost response"));
+    await submit();
+    await button(ru.Purchase.retryConfirm);
+    current.mockImplementation(async () => json({ purchase }));
+    await click(ru.Purchase.refresh);
+  } else {
+    await submit();
+  }
+  await button(ru.Billing.pay);
+  expect(screen.queryByText(ru.Account.products.empty)).toBeNull();
+  expect(screen.getByRole("article")).toHaveTextContent(ru.Account.products.prepared);
+  viewAccount();
+  const selector = screen.getByRole("combobox", { name: ru.Billing.selectedPurchase });
+  expect(selector).toHaveValue("");
+  expect(screen.getAllByRole("option", { name: /proposal_ai/ })).toHaveLength(1);
+  fireEvent.change(selector, { target: { value: purchase.purchase_intent_id } });
+  expect(await button(ru.Billing.pay)).toBeEnabled();
+  expect(selector).toHaveValue(purchase.purchase_intent_id);
+  expect(confirmation).toHaveBeenCalledTimes(1);
+  expect(advance).toHaveBeenCalledTimes(source === "confirmed" ? 1 : 0);
+});
+
+it.each(["replacement", "empty", "incomplete", "missing"])("offers one restart after release and checks the product again (%s current)", async (result) => {
   await submit();
   await screen.findByText(ru.Purchase.termsChanged);
-  expect(screen.getAllByRole("button", { name: ru.Purchase.buy })).toHaveLength(1);
+  expect(screen.queryByRole("button", { name: ru.Purchase.buy })).toBeNull();
+  expect(screen.getAllByRole("button", { name: ru.CatalogPreview.checkAvailability })).toHaveLength(1);
   current.mockClear();
   if (result === "replacement") current.mockImplementation(async () => json({ purchase: replacement }));
-  await click(ru.Purchase.buy);
+  if (result === "incomplete") catalog.mockImplementationOnce(() => json({ ...configuredProduct, availability: "OFFER_INCOMPLETE", offer: null }));
+  if (result === "missing") catalog.mockImplementationOnce(() => json({ detail: { code: "catalog_product_not_found" } }, 404));
+  await click(ru.CatalogPreview.checkAvailability);
   if (result === "replacement") {
     expect(await button(ru.Billing.pay)).toBeEnabled();
     expect(screen.getByRole("combobox")).toHaveValue(replacement.purchase_intent_id);
     expect(catalog).toHaveBeenCalledTimes(1);
-  } else {
+  } else if (result === "empty") {
     expect(await button(ru.Purchase.buy)).toBeEnabled();
+    expect(catalog).toHaveBeenCalledTimes(2);
+  } else {
+    await screen.findByText(ru.CatalogPreview.purchaseUnavailable);
+    expect(screen.queryByRole("button", { name: ru.Purchase.buy })).toBeNull();
+    expect(await button(ru.CatalogPreview.checkAvailability)).toBeEnabled();
     expect(catalog).toHaveBeenCalledTimes(2);
   }
   expect(current).toHaveBeenCalledTimes(1);

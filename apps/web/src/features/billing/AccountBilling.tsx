@@ -37,6 +37,7 @@ function Cabinet({ userId, emailVerified, target, onNavigate }: AccountBillingPr
   const t = useTranslations("Account.products");
   const b = useTranslations("Billing");
   const p = useTranslations("Purchase");
+  const catalog = useTranslations("CatalogPreview");
   const a = useTranslations("Account.products.paid");
   const billingSection = useRef<HTMLElement>(null);
   const paymentNotice = useRef<HTMLDivElement>(null);
@@ -80,8 +81,6 @@ function Cabinet({ userId, emailVerified, target, onNavigate }: AccountBillingPr
   const { purchase, released, checking, readRefused } = checkout;
   const selectedId = purchase?.purchase_intent_id ?? purchaseId;
   const selection = selectedId ? purchases.findPurchase(selectedId) : undefined;
-  const options = selection && !purchases.items.some((item) => item.purchase_intent_id === selectedId)
-    ? [selection, ...purchases.items] : purchases.items;
   const hasTarget = !!(purchaseId || productId);
   const invalid = choice.kind === "invalid";
   const loading = hasTarget && checkout.state.kind === "loading";
@@ -128,8 +127,15 @@ function Cabinet({ userId, emailVerified, target, onNavigate }: AccountBillingPr
   }), [clearWait]);
 
   useEffect(() => {
-    if (choice.kind === "plain" || window.location.hash !== "#billing") return;
-    billingSection.current?.scrollIntoView?.({ behavior: "instant", block: "start" });
+    if (choice.kind === "plain") return;
+    // When revisiting a cached deep link, Next can append the link's hash
+    // to the same hash from the initial URL. Keep this history entry intact.
+    if (window.location.hash === "#billing#billing") {
+      window.history.replaceState(window.history.state, "", "#billing");
+    }
+    if (window.location.hash === "#billing") {
+      billingSection.current?.scrollIntoView?.({ behavior: "instant", block: "start" });
+    }
   }, [choice]);
 
   const widgetStatus = widget.state.status;
@@ -249,7 +255,7 @@ function Cabinet({ userId, emailVerified, target, onNavigate }: AccountBillingPr
             {placeholder && <option value="choose-view" disabled>{productId && !released ? productId : b("chooseView")}</option>}
             <option value="">{b("accountView")}</option>
             {selectedId && !selection && !released && <option value={selectedId}>{loading ? p("loading") : b("selectionUnavailable")}</option>}
-            {options.map((item) => <option key={item.purchase_intent_id} value={item.purchase_intent_id}>{b("purchaseOption", { product: item.product_id, id: item.purchase_intent_id })}</option>)}
+            {purchases.items.map((item) => <option key={item.purchase_intent_id} value={item.purchase_intent_id}>{b("purchaseOption", { product: item.product_id, id: item.purchase_intent_id })}</option>)}
           </select>
           {invalid && <p role="alert">{b("selectionUnavailable")}</p>}
           {selectedProduct && <p className="billing-selected-product">{b("selectedProduct", { product: selectedProduct })}</p>}
@@ -261,7 +267,7 @@ function Cabinet({ userId, emailVerified, target, onNavigate }: AccountBillingPr
           {released && purchase && <div className="notice">
             <Link ref={releasedProductLink} href={`/products/${encodeURIComponent(purchase.product_id)}`}>{t("detailAction")}</Link>
             {isCommercialProduct(purchase.product_id) && <button type="button" className="btn-secondary"
-              onClick={() => choose({ kind: "product", productId: purchase.product_id })}>{p("buy")}</button>}
+              onClick={() => choose({ kind: "product", productId: purchase.product_id })}>{catalog("checkAvailability")}</button>}
           </div>}
         </>}
       </div>}

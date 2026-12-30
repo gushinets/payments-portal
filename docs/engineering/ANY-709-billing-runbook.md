@@ -795,10 +795,10 @@ Live catalog/review/confirm/advance/bootstrap requests have a 130-second browser
 deadline covering body consumption. Identity and local purchase GETs use five
 seconds. A lost confirm/advance reply, a generic `internal_server_error`, or
 a 5xx response without an API error code triggers a local status read.
-The account keeps unresolved confirmations in memory per product for the
-current session. Switch to account view and go Back to check the current
-purchase first. If none is visible, an outstanding confirmation can finish
-and the account checks its exact ID on success. After a lost response, the
+The Portal keeps unresolved confirmations in memory per product for the
+current session in this tab. Returning from the catalog or account view
+checks the current purchase first. If none is visible, the account waits for
+any pending confirmation and checks its exact ID on success. After a lost response, the
 buyer can explicitly retry with the same key, terms and locked consents.
 Reloading checks the exact ID when available.
 Otherwise it checks the current purchase for the product. It never repeats
@@ -809,9 +809,9 @@ waiting for its reply after five seconds, the checkout checks saved status
 for the same purchase.
 While that reply is pending, a held periodic purchase can open payment when
 linked. A held one-time purchase can do so when `one_time_payment_ready=true`.
-A confirmed release shows the saved outcome. In the account, the single
-Buy action checks for a new hold first. It resumes a purchase found there
-or reloads the offer before allowing a new review.
+A confirmed release shows the saved outcome. **Check availability again**
+looks for a new hold first and resumes it if found. Otherwise the account
+reloads the offer and shows **Buy** only when its terms are complete.
 If release commits between the purchase and hold reads, the response can pair
 an earlier state with `scope_held: false`. The checkout confirms release only
 when that flag is false and the state is `failed_before_external_effect`,

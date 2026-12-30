@@ -1,4 +1,4 @@
-import { act, cleanup, render, fireEvent, screen } from "@testing-library/react";
+import { act, cleanup, render, fireEvent, screen, within } from "@testing-library/react";
 import { AccountBilling } from "@/features/billing";
 import { NextIntlClientProvider } from "next-intl";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
@@ -192,7 +192,8 @@ it("retains the accepted snapshot on a post-pin missing product error", async ()
   await accept();
   expect(await screen.findByRole("alert")).toHaveTextContent(ru.Billing.errors.offer);
   expect(screen.getByText(ru.Purchase.acceptedTerms)).toBeVisible();
-  expect(screen.getByRole("button", { name: ru.Purchase.continue })).toBeEnabled();
+  const billing = within(screen.getByRole("region", { name: ru.Billing.title }));
+  expect(billing.getByRole("button", { name: ru.Purchase.continue })).toBeEnabled();
   expect(screen.queryByRole("button", { name: ru.Purchase.buy })).toBeNull();
 });
 

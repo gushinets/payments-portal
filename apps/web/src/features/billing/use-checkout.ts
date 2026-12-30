@@ -7,6 +7,7 @@ import { ApiError, apiErrorCode } from "@/shared/api/transport";
 import { saleAvailable } from "@/shared/catalog/sale";
 import { subscribeToSessionChanges, useSessionOperation } from "@/shared/session/use-session-operation";
 import { SetLocaleSwitchBlocked } from "@/shared/ui/locale-switching";
+import { CheckoutSession, ReviewSubmission, type CheckoutReview, type PendingConfirmation } from "./checkout-session";
 import {
   advanceOutcomeUncertain, billingErrorKey, commandOutcomeUncertain, confirmationRefused, newRequestId, purchaseReadRefusal, safeRequestId,
   reportBillingSessionRefusal, type OnBillingSessionRefused, type BillingErrorKey, type PurchaseReadRefusal
@@ -16,10 +17,8 @@ import { purchaseCanPay, purchaseNeedsStatus, purchaseReleased, usePurchaseStatu
 
 type PurchaseState =
   | { kind: "loading" | "unavailable" | "none" | "refused" }
-  | { kind: "review"; review: PurchaseReviewResponse; key: string; selected: string[]; submission: ReviewSubmission }
+  | CheckoutReview
   | { kind: "purchase"; purchase: PurchaseIntentResponse };
-export const ReviewSubmission = { Draft: "draft", Submitted: "submitted", Uncertain: "uncertain" } as const;
-type ReviewSubmission = typeof ReviewSubmission[keyof typeof ReviewSubmission];
 const PurchaseWork = { Idle: "idle", Working: "working", Advancing: "advancing" } as const;
 type PurchaseWork = typeof PurchaseWork[keyof typeof PurchaseWork];
 type Failure = { message: `errors.${BillingErrorKey}` | PurchaseReadRefusal["message"]; requestId: string; readRefused?: true };
@@ -33,14 +32,6 @@ function hasMixedHoldStatus(purchase: PurchaseIntentResponse): boolean {
   // A status read can see the old purchase state after the hold was removed.
   return !purchase.scope_held && !purchaseReleased(purchase);
 }
-
-type PendingConfirmation = {
-  frozen: Extract<PurchaseState, { kind: "review" }>;
-  request: Promise<PurchaseIntentResponse>;
-  settled?: boolean;
-  id: string;
-  isCurrentSession: () => boolean;
-};
 
 type CheckoutOptions = {
   productId: string;
@@ -63,19 +54,20 @@ export function useCheckout({ productId, purchaseId, emailVerified, account }: C
   const [state, setState] = useState<PurchaseState>({ kind: "loading" });
   const [failure, setFailure] = useState<Failure | null>(null);
   const [work, setWork] = useState<PurchaseWork>(PurchaseWork.Idle);
-  // Scoped to this cabinet, never persisted or shared with another session.
-  const pendingByProduct = useRef(new Map<string, PendingConfirmation>());
+  const session = useContext(CheckoutSession);
+  const localPending = useRef(new Map<string, PendingConfirmation>());
+  const pendingByProduct = session?.pendingByProduct ?? localPending;
   const setLocaleSwitchBlocked = useContext(SetLocaleSwitchBlocked);
-  useEffect(() => () => setLocaleSwitchBlocked?.(false), [setLocaleSwitchBlocked]);
 
   function settleConfirmation(product: string, offscreenRequestId?: string) {
     const pending = pendingByProduct.current;
     const entry = pending.get(product);
     if (!entry || (offscreenRequestId && entry.id !== offscreenRequestId)) return;
-    // Back still needs the original result to read its exact ID or show the refusal.
-    if (offscreenRequestId) entry.settled = true;
+    // Back needs the result to read its exact ID or show the refusal, but
+    // the key and consents are no longer needed once the outcome is known.
+    if (offscreenRequestId) entry.frozen = null;
     else pending.delete(product);
-    setLocaleSwitchBlocked?.([...pending.values()].some((item) => !item.settled));
+    setLocaleSwitchBlocked?.([...pending.values()].some((item) => item.frozen !== null));
   }
 
   const busy = useRef(false);
@@ -254,8 +246,8 @@ export function useCheckout({ productId, purchaseId, emailVerified, account }: C
       accepted = await pending.request;
     } catch (error) {
       if (!current()) return;
-      const uncertain = pending.frozen.submission === ReviewSubmission.Uncertain || commandOutcomeUncertain(error);
-      if (!uncertain && confirmationRefused(error)) {
+      const uncertain = pending.frozen?.submission === ReviewSubmission.Uncertain || commandOutcomeUncertain(error);
+      if (!pending.frozen || (!uncertain && confirmationRefused(error))) {
         settleConfirmation(productId);
         setState({ kind: "refused" });
       } else {
@@ -283,8 +275,7 @@ export function useCheckout({ productId, purchaseId, emailVerified, account }: C
   useEffect(() => {
     const hasTarget = emailVerified && (productId || purchaseId);
     const unsubscribe = subscribeToSessionChanges(() => {
-      pendingByProduct.current.clear();
-      setLocaleSwitchBlocked?.(false);
+      localPending.current.clear();
       if (!hasTarget) return;
       cancel();
       finishWork();
@@ -300,7 +291,7 @@ export function useCheckout({ productId, purchaseId, emailVerified, account }: C
     }
     load().catch((error: unknown) => rejectInitial(error, requestId, operation));
     return () => { cancel(); unsubscribe(); };
-  }, [attempt, begin, cancel, finishWork, productId, purchaseId, emailVerified, setLocaleSwitchBlocked]);
+  }, [attempt, begin, cancel, finishWork, productId, purchaseId, emailVerified]);
 
   async function run(work: (token: string, requestId: string, current: () => boolean, isCurrentSession: () => boolean) => Promise<void>, visibleFailure: Failure | null = null) {
     // Pending purchase actions can stay focusable while this guard blocks repeat activation.
@@ -417,7 +408,8 @@ export function useCheckout({ productId, purchaseId, emailVerified, account }: C
   function confirm() {
     if (state.kind !== "review" || !state.review.documents.length || state.selected.length !== state.review.documents.length) return;
     const frozen = state;
-    return run(async (token, id, current, isCurrentSession) => {
+    return run(async (token, id, current, isCabinetSession) => {
+      const isCurrentSession = session?.begin().isCurrentSession ?? isCabinetSession;
       const startedAt = performance.now();
       if (frozen.submission === ReviewSubmission.Draft) setState({ ...frozen, submission: ReviewSubmission.Submitted });
       let result: PurchaseIntentResponse;
