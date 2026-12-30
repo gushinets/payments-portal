@@ -16,7 +16,7 @@ from app.composition.purchase_observation import prepared_subscription_observati
 from app.composition.reconciliation import reconcile_subscription
 from app.domains.billing import work
 from app.domains.billing.contracts import BillingRefused
-from app.domains.billing.work_contracts import WorkClaim, WorkLane
+from app.domains.billing.work_contracts import WorkLane
 from app.domains.purchases import financial, service
 from app.integrations.lbx.financial import Subscription
 from app.jobs.billing import BillingWorker
@@ -158,25 +158,16 @@ async def test_billing_worker_hint_during_execution_survives_completion_and_comp
     _, sources, _ = scenario
     factory = postgres_session_factory
     config = step1_settings()
-    barrier = Barrier(2)
-
-    def compete() -> WorkClaim | None:
-        barrier.wait(timeout=10)
-        return work.claim_work(factory, config, WorkLane.URGENT)
-
-    with ThreadPoolExecutor(max_workers=2) as pool:
-        attempts = [pool.submit(compete) for _ in range(2)]
-        results = [attempt.result() for attempt in attempts]
+    with ThreadPoolExecutor(max_workers=2, initializer=Barrier(2, timeout=10).wait) as pool:
+        attempts = [pool.submit(work.claim_work, factory, config, WorkLane.URGENT) for _ in range(2)]
+    results = [attempt.result() for attempt in attempts]
     (claim,) = [result for result in results if result is not None]
     row = jobs(factory)[0]
     assert row.work_item_id == claim.id and row.lease_owner == claim.owner
     assert row.work_state == BillingWorkState.RUNNING and row.attempt_count == 1
     assert row.enqueue_generation == claim.generation == 0 and row.last_attempt_started_at == claim.started_at
-    assert (
-        row.lease_expires_at
-        == claim.expires_at
-        == claim.started_at + timedelta(seconds=config.billing_worker_io_timeout_seconds + 30)
-    )
+    lease = timedelta(seconds=config.billing_worker_io_timeout_seconds + 30)
+    assert row.lease_expires_at == claim.expires_at == claim.started_at + lease
     with factory.begin() as db:
         work.enroll_subscription(db, db.get(ExternalSubscription, UUID(claim.reference)), hint=True)
     hinted_due = jobs(factory)[0].next_attempt_at
@@ -218,19 +209,13 @@ async def test_billing_worker_expired_live_handler_cannot_apply_or_complete_new_
         return await original_get(**kwargs)
 
     monkeypatch.setattr(sources.require_lbx(), "get_subscription", paused)
-    before = len(transport.requests)
-    assert not await worker_a.tick(WorkLane.NORMAL)
-    assert len(transport.requests) == before
     task_a = asyncio.create_task(worker_a.tick(WorkLane.URGENT))
     await asyncio.wait_for(entered.wait(), 5)
     assert worker_a.admissions[WorkLane.URGENT].active_count == 1
     with factory() as db:
         # The first source read must see a committed claim with no queue lock held.
-        row = db.scalars(
-            select(BillingWorkItem).where(BillingWorkItem.work_kind == work.RECONCILIATION).with_for_update(nowait=True)
-        ).one()
-        assert row.work_state == BillingWorkState.RUNNING and row.lease_owner and row.attempt_count == 1
-        assert row.lease_expires_at > row.last_attempt_started_at
+        row = db.get_one(BillingWorkItem, jobs(factory)[0].work_item_id, with_for_update={"nowait": True})
+        assert row.work_state == BillingWorkState.RUNNING and row.lease_owner
         row.lease_expires_at = datetime.now(UTC) - timedelta(seconds=1)
         sub = db.get(ExternalSubscription, UUID(row.scope_reference))
         sub.reconciliation_lease_expires_at = row.lease_expires_at

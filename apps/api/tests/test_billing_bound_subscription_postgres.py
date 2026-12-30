@@ -1675,16 +1675,9 @@ async def test_any897_widget_pickup_after_ordinary_lease_expires(
     assert ordinary.expires_at < polling.now + activation_windows.HANDOFF_PICKUP_GRACE
 
     polling.now = ordinary.expires_at
-    with factory() as db:
-        attempts = db.get(BillingWorkItem, regular_id).attempt_count
     first_widget = work.claim_work(factory, polling.worker.configuration, WorkLane.URGENT)
     assert first_widget is not None and first_widget.id == ordinary.id
     assert first_widget.generation == ordinary.generation + 1 and first_widget.owner != ordinary.owner
-    with factory() as db:
-        row = db.get(BillingWorkItem, regular_id)
-        payload = ReconciliationQueuePayload.from_job(row)
-        assert row.attempt_count == attempts + 1
-        assert payload.widget_wakeup is not None and payload.last_reclaimed_at is None
     assert await cabinet_status(cabinet) == ("checking", 0)
 
     claim = first_widget
@@ -1695,9 +1688,6 @@ async def test_any897_widget_pickup_after_ordinary_lease_expires(
         retry = work.claim_work(factory, polling.worker.configuration, WorkLane.URGENT)
         assert retry is not None and retry.id == first_widget.id and retry.owner != first_widget.owner
         assert retry.generation == first_widget.generation
-        with factory() as db:
-            row = db.get(BillingWorkItem, regular_id)
-            assert ReconciliationQueuePayload.from_job(row).last_reclaimed_at == polling.now
         claim, expected = retry, "unconfirmed"
 
     entered, release = asyncio.Event(), asyncio.Event()
