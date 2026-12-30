@@ -130,6 +130,8 @@ async def test_exact_sent_n_keeps_concurrent_n_plus_one_without_lbx(pending: tup
             with factory() as db:
                 user = work.lock_user(db, identity)
                 outbox = delivery.paid_access.outbox(db, user.id, "platform-kernel")
+                job = db.scalars(select(BillingWorkItem).with_for_update(nowait=True)).one()
+                assert job.work_state == BillingWorkState.RUNNING and job.lease_owner and job.attempt_count == 1
                 outbox.pending_revision = 2
                 delivery.schedule_delivery(db, identity, datetime.now(UTC), recipient_id="platform-kernel")
                 db.commit()
