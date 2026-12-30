@@ -1,8 +1,6 @@
 import type { Metadata } from "next";
 
-import { ProductDetail } from "@/features/catalog";
-import { getCurrentRouteLocale } from "@/i18n/current-locale";
-import { createLocalizedMetadata } from "@/i18n/metadata";
+import { createProductMetadata, ProductDetail } from "@/features/catalog";
 
 type ProductPageProps = Readonly<{
   params: Promise<{ locale: string; product: string }>;
@@ -12,14 +10,7 @@ type ProductPageProps = Readonly<{
 export async function generateMetadata({
   params
 }: ProductPageProps): Promise<Metadata> {
-  const [{ product: productSlug }, routeLocale] = await Promise.all([
-    params,
-    getCurrentRouteLocale()
-  ]);
-  return createLocalizedMetadata(
-    routeLocale,
-    `/products/${encodeURIComponent(productSlug)}`
-  );
+  return createProductMetadata((await params).product);
 }
 
 export default async function ProductDetailPage({

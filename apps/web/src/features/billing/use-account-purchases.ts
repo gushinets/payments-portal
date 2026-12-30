@@ -157,13 +157,20 @@ export function useAccountPurchases(enabled: boolean, onSessionRefused: OnBillin
     return [{ ...status, checking: true }];
   });
 
+  // A confirmed or newly discovered hold can postdate the inventory. Only
+  // a newer complete list can prove its absence.
+  const listedIds = new Set(items.map((item) => item.purchase_intent_id));
+  for (const [id, status] of observed) {
+    if (!status.scope_held || listedIds.has(id)) continue;
+    if (!listed.completeRead || readFollows(status.read, listed.completeRead)) {
+      items.push(withPaymentCheck(status, status.read));
+    } else if (!readFollows(listed.completeRead, status.read)) {
+      items.push({ ...status, checking: true });
+    }
+  }
+
   function findPurchase(purchaseId: string): CabinetPurchase | undefined {
-    const item = items.find((purchase) => purchase.purchase_intent_id === purchaseId);
-    if (item) return item;
-    const status = observed.get(purchaseId);
-    if (!status?.scope_held) return;
-    if (!listed.completeRead || readFollows(status.read, listed.completeRead)) return withPaymentCheck(status, status.read);
-    if (!readFollows(listed.completeRead, status.read)) return { ...status, checking: true };
+    return items.find((purchase) => purchase.purchase_intent_id === purchaseId);
   }
 
   function paymentSelectionLost(purchaseId: string, productId: string, openedAt: number): boolean {

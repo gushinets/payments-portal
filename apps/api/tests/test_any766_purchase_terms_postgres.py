@@ -16,12 +16,15 @@ from sqlalchemy.engine import Engine
 from sqlalchemy.orm import Session, sessionmaker
 
 from app.composition import purchases
+from app.composition.catalog import catalog_preview
 from app.composition.mapping_operator import fresh_link_evaluation
 from app.composition.sources import source_resources
 from app.domains.billing.paid_allowances import materialize_allowance
 from app.domains.billing.paid_cycles import CalendarEvidence
 from app.domains.billing.paid_router import PaidAccessAllowanceResponse
+from app.domains.catalog import router as catalog_http
 from app.domains.catalog.admission import SelectedCapabilityUnavailable
+from app.domains.catalog.commercial_offer import commercial_digest
 from app.domains.catalog.link_publication import (
     StoredProductLink,
     publish_product_link,
@@ -29,14 +32,21 @@ from app.domains.catalog.link_publication import (
     MappingRevisionConflict,
 )
 from app.domains.catalog.mapping_evidence import MappingRefused
+from app.domains.catalog.product_link import OWNED_LINK_SCHEMA, QUANTITY_LINK_SCHEMA, ProductLinkDocument
 from app.domains.catalog.technical_offer import TechnicalOffer
 from app.domains.purchases import router, service
 from app.domains.purchases.contracts import AcceptedPurchase, PurchaseRefused
 from app.domains.purchases.technical_terms import AcceptedTechnicalTerms
 from app.http.dependencies import get_session_factory
-from app.models import CommercialMappingRevision, ExternalSubscription, LegalAcceptanceEvent, PurchaseIntent
+from app.models import (
+    BillingPurchaseScopeHold,
+    CommercialMappingRevision,
+    ExternalSubscription,
+    LegalAcceptanceEvent,
+    PurchaseIntent,
+)
 from apps.api.tests.factories.purchase_terms import reviewed_meaning
-from apps.api.tests.support.any709_step1 import link_selection, step1_settings
+from apps.api.tests.support.any709_step1 import link_selection, recording, step1_settings
 from apps.api.tests.support.any709_step3 import PurchaseTransport
 from apps.api.tests.support.kernel import manifest_fixture, resign
 from apps.api.tests.test_any709_step2_postgres import TOKEN, seed
@@ -85,6 +95,7 @@ async def publish(
     *,
     quantity: int = 7,
     previous: int = 0,
+    schema: str = OWNED_LINK_SCHEMA,
 ) -> StoredProductLink:
     fresh = await fresh_link_evaluation(
         step1_settings(kernel_mock_enabled=False),
@@ -94,9 +105,24 @@ async def publish(
         kernel_transport=httpx.MockTransport(lambda request: httpx.Response(200, json=configured_manifest())),
         lbx_transport=httpx.MockTransport(transport.respond),
     )
+    document = fresh.document
+    if schema == QUANTITY_LINK_SCHEMA:
+        # Reproduce a pre-ownership publication with its original identity format.
+        legacy = document.model_copy(
+            update={
+                "schema_version": schema,
+                "kernel_provenance": document.manifest_provenance,
+                "manifest_provenance": None,
+                "technical_source_id": None,
+                "backend_consumer_id": None,
+            }
+        )
+        document = ProductLinkDocument.model_validate_json(
+            legacy.model_copy(update={"identity_digest": commercial_digest(legacy.identity_json())}).model_dump_json()
+        )
     return publish_product_link(
         factory,
-        evaluation=fresh.document,
+        evaluation=document,
         expected_previous_revision=previous,
         deadline=fresh.deadline,
         lock_timeout_seconds=1,
@@ -110,18 +136,122 @@ def test_technical_quantity_is_strict_and_lossless(quantity: object) -> None:
         technical_offer(quantity)
 
 
+def confirmation_body(review: dict) -> dict:
+    meaning = {
+        key: review[key]
+        for key in (
+            "product_id",
+            "revision_id",
+            "expected_fingerprint",
+            "expected_technical_terms_digest",
+        )
+    }
+    meaning["documents"] = [
+        {key: doc[key] for key in ("document_version_id", "acceptance_text_hash")} for doc in review["documents"]
+    ]
+    return meaning
+
+
+@pytest.mark.parametrize(
+    ("fault", "status", "code"),
+    [
+        ("incomplete", 409, "purchase_offer_unavailable"),
+        ("metric_disabled", 503, "purchase_technical_terms_unavailable"),
+        ("product_disabled", 503, "catalog_product_not_found"),
+        ("removed", 503, "catalog_product_not_found"),
+        ("accepted_then_removed", 200, None),
+    ],
+)
+async def test_confirmation_after_live_offer_loss(
+    migrated_database: Engine,
+    postgres_session_factory: sessionmaker[Session],
+    monkeypatch: pytest.MonkeyPatch,
+    fault: str,
+    status: int,
+    code: str | None,
+) -> None:
+    factory = postgres_session_factory
+    seed(factory)
+    transport = PurchaseTransport()
+    await publish(factory, transport)
+    manifest = configured_manifest()
+    config = step1_settings(kernel_mock_enabled=False)
+    monkeypatch.setattr(router, "settings", config)
+    monkeypatch.setattr(catalog_http, "settings", config)
+    app = FastAPI()
+    app.include_router(catalog_http.router)
+    app.include_router(router.router)
+    app.dependency_overrides[get_session_factory] = lambda: factory
+    headers = {"Authorization": "Bearer " + TOKEN, "Idempotency-Key": "original"}
+    async with source_resources(
+        config,
+        kernel_transport=httpx.MockTransport(lambda request: httpx.Response(200, json=manifest)),
+        lbx_transport=httpx.MockTransport(transport.respond),
+    ) as sources:
+        app.state.sources = sources
+        async with httpx.AsyncClient(
+            transport=httpx.ASGITransport(app=app), base_url="http://portal.test", headers=headers
+        ) as client:
+            response = await client.post("/api/purchases/review", json={"product_id": "proposal_ai"})
+            assert response.status_code == 200
+            review = response.json()
+            meaning = confirmation_body(review)
+            if fault == "accepted_then_removed":
+                accepted = await client.post("/api/purchase-intents", json=meaning)
+                assert accepted.status_code == 200 and accepted.json()["accepted"] == review
+
+            if fault == "incomplete":
+                transport.offer.replace("prices", '"period_id":901', '"period_id":902')
+            elif fault == "metric_disabled":
+                manifest["usage_metrics"][-1]["enabled"] = False
+            elif fault == "product_disabled":
+                next(p for p in manifest["products"] if p["product_id"] == "proposal_ai")["enabled"] = False
+            else:
+                for key in ("products", "usage_metrics"):
+                    manifest[key] = [item for item in manifest[key] if item["product_id"] != "proposal_ai"]
+            resign(manifest)
+            preview = await client.get("/api/catalog/products/proposal_ai")
+            if fault == "incomplete":
+                assert preview.status_code == 200 and preview.json()["availability"] == "OFFER_INCOMPLETE"
+            elif fault == "metric_disabled":
+                assert preview.status_code == 200 and "periodic" not in preview.json()["offer"]
+            else:
+                assert preview.status_code == 404 and preview.json()["detail"]["code"] == "catalog_product_not_found"
+
+            def unexpected_pin(*args: object, **kwargs: object) -> None:
+                pytest.fail("refused or replayed request reached pin_purchase")
+
+            monkeypatch.setattr(service, "pin_purchase", unexpected_pin)
+            if fault == "accepted_then_removed":
+                monkeypatch.setattr(purchases, "review_purchase", unexpected_pin)
+            result = await client.post("/api/purchase-intents", json=meaning)
+            assert result.status_code == status
+            if code:
+                assert result.json()["detail"]["code"] == code
+            else:
+                assert result.json() == accepted.json()
+
+    with factory() as db:
+        for model in (PurchaseIntent, LegalAcceptanceEvent, BillingPurchaseScopeHold):
+            assert db.scalar(select(func.count()).select_from(model)) == (1 if code is None else 0)
+    assert all(request.method == "GET" for request in transport.requests if not request.url.path.endswith("/auth"))
+
+
+@pytest.mark.parametrize("schema", [QUANTITY_LINK_SCHEMA, OWNED_LINK_SCHEMA])
 @pytest.mark.parametrize("quantity", [0, 7, 2**53 - 1])
 async def test_http_pins_exact_published_quantity_and_replays_before_source_io(
     migrated_database: Engine,
     postgres_session_factory: sessionmaker[Session],
     monkeypatch: pytest.MonkeyPatch,
     quantity: int,
+    schema: str,
 ) -> None:
     factory = postgres_session_factory
     seed(factory)
     transport = PurchaseTransport()
     transport.pool = migrated_database.pool
-    link = await publish(factory, transport, quantity=quantity)
+    transport.offer = recording()
+    link = await publish(factory, transport, quantity=quantity, schema=schema)
     config = step1_settings(
         app_env="production",
         app_public_base_url="https://portal.example.test",
@@ -130,7 +260,9 @@ async def test_http_pins_exact_published_quantity_and_replays_before_source_io(
         kernel_mock_enabled=False,
     )
     monkeypatch.setattr(router, "settings", config)
+    monkeypatch.setattr(catalog_http, "settings", config)
     app = FastAPI()
+    app.include_router(catalog_http.router)
     app.include_router(router.router)
     app.dependency_overrides[get_session_factory] = lambda: factory
     headers = {"Authorization": "Bearer " + TOKEN, "Idempotency-Key": "published-terms"}
@@ -144,22 +276,23 @@ async def test_http_pins_exact_published_quantity_and_replays_before_source_io(
             response = await client.post("/api/purchases/review", headers=headers, json={"product_id": "proposal_ai"})
             assert response.status_code == 200 and response.headers["cache-control"] == "no-store"
             review = response.json()
+            detail = await client.get("/api/catalog/products/proposal_ai")
+            assert detail.status_code == 200
+            offer = detail.json()["offer"]
+            assert offer["revision_id"] == review["revision_id"] == str(link.mapping_revision_id)
+            assert offer["periodic"] == {"quantity": quantity, "unit": "generation"}
+            assert "one_time" not in offer
+            assert offer["commercial_quantity"] == review["terms"]["commercial_quantity"] == "1"
+            for field, expected in (
+                ("recurring_amount", "100.01"),
+                ("connection_amount", "7.03"),
+                ("decimal_places", 2),
+            ):
+                assert offer["money"][field] == review["terms"][field] == expected
+            assert review["technical_terms"]["source_version"] == schema
             assert review["technical_terms"]["provenance"] == "CONFIGURED_SOURCE"
             assert review["technical_terms"]["offer"]["quantity"] == quantity
-            assert review["terms"]["commercial_quantity"] == "1"
-            meaning = {
-                key: review[key]
-                for key in (
-                    "product_id",
-                    "revision_id",
-                    "expected_fingerprint",
-                    "expected_technical_terms_digest",
-                )
-            }
-            meaning["documents"] = [
-                {key: doc[key] for key in ("document_version_id", "acceptance_text_hash")}
-                for doc in review["documents"]
-            ]
+            meaning = confirmation_body(review)
             confirmed = await client.post("/api/purchase-intents", headers=headers, json=meaning)
             assert confirmed.status_code == 200 and confirmed.json()["accepted"] == review
             assert confirmed.headers["cache-control"] == "no-store"
@@ -167,8 +300,15 @@ async def test_http_pins_exact_published_quantity_and_replays_before_source_io(
                 row = db.scalars(select(PurchaseIntent)).one()
                 saved = service.accepted(row)
                 terms = saved.technical_terms
-                assert saved.schema_version == row.accepted_snapshot_schema_version == "accepted-purchase:v4"
-                assert terms.schema_version == "purchased-technical-terms:v3"
+                owned = schema == OWNED_LINK_SCHEMA
+                assert (
+                    saved.schema_version
+                    == row.accepted_snapshot_schema_version
+                    == ("accepted-purchase:v4" if owned else "accepted-purchase:v3")
+                )
+                assert terms.schema_version == (
+                    "purchased-technical-terms:v3" if owned else "purchased-technical-terms:v2"
+                )
                 assert terms.mapping_digest == link.document.identity_digest
                 assert terms.offer == technical_offer(quantity) and terms.selection.quantity == 1
                 assert terms.account_id == row.external_billing_account_id
@@ -303,6 +443,11 @@ async def test_publication_and_new_purchase_require_selected_enabled_capability(
     async with source_resources(
         config, kernel_transport=kernel, lbx_transport=httpx.MockTransport(transport.respond)
     ) as sources:
+        if fault != "product_disabled":
+            (preview,) = await catalog_preview(sources, config, session_factory=factory, product_id="proposal_ai")
+            result = catalog_http.present_product(preview).model_dump(mode="json")
+            assert result["availability"] == "CURRENT_OFFER"
+            assert "periodic" not in result["offer"] and "one_time" not in result["offer"]
         with pytest.raises((PurchaseRefused, CatalogProductNotFound)):
             await purchases.review_purchase(sources, config, factory=factory, token=TOKEN, product_id="proposal_ai")
     with factory() as db:

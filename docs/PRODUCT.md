@@ -1,7 +1,7 @@
 # Product Scope
 
 Status: authoritative
-Last updated: 2026-12-23
+Last updated: 2026-12-28
 
 AnyToolAI Portal combines public product discovery, direct account entry, and
 identity/legal-consent flows for AnyToolAI products, deployed as one contour
@@ -23,7 +23,7 @@ baseline as each screen changes.
 | Surface | Implemented today | Target for DEV-1041 |
 | --- | --- | --- |
 | Home and menu | Home C, linked logo, both workshops, fixed `https://anytoolai.ru/ru/blog`, language and account controls, mobile disclosure | Preserve workshop, Blog, language and account navigation as the redesign progresses. |
-| Discovery | Six searchable tools, category links, workshop tasks and workflows, interim product details and About at `/[locale]/welcome` | Add full product instructions. |
+| Discovery | Six searchable tools, category links, workshop tasks and workflows, six localized descriptions with examples, instructions and About at `/[locale]/welcome` | Keep descriptions available when later work adds execution. |
 | Guest account | Header dialog and direct account entry | Use the localized account page for sign-in and registration. Return to the original Portal action after authentication. |
 | Public `/[locale]/pricing` | Localized placeholder reachable by direct URL | Preserve direct access to the placeholder. |
 | Authenticated `/[locale]/account` | Purchase cards, access, usage and a shared billing Widget | Provide navigable Overview, Subscriptions, History and Profile sections for the signed-in user. |
@@ -52,8 +52,18 @@ baseline as each screen changes.
   and its own current LBX terms. Stage 1.2 keeps existing sale admission.
   The Home C free-runs statement does not establish a quota or grant access.
   Keep demo prices, combined prices, bundles and invented usage out of the UI.
-- DEV-1070 keeps `document_summary` as a public presentation key only.
-  It shows the example without billing even if a matching offer appears.
+- DEV-1089 delivers stage 1.4 descriptions in seven languages. Guests can
+  read and copy nine prepared examples without running a model, signing in
+  or spending quota. Each page links to one related description in its own
+  workshop. Web execution belongs to stage 2.1.
+- The two extension pages link to Chrome Web Store on explicit activation.
+  Installation and launch happen in desktop Chrome. Prompt Optimizer shows
+  prompt improvement with optional explanations. Document Summary covers
+  articles and PDFs. Its three points illustrate one sample, with no fixed
+  result length or guaranteed extraction of particular fields.
+- `document_summary` remains a presentation key. The store listing establishes
+  neither a quota policy nor a commercial identity. The page shows a quota
+  placeholder and omits billing pending confirmation from the product owner.
 - Resolve each card through the real `product_id` and backend mapping. Mockup
   directories are examples. Decide visibility, launch and purchase separately.
   Verify access and the owning service's launch destination before offering a
@@ -115,9 +125,9 @@ Kernel conformance and sales remain gated. There are no production direct-
 provider subscribers or subscriptions to migrate.
 ANY-709 adds independently optional FIO and explicit verified-email account
 Widget viewing with one shared customer. It requires no offer/subscription and
-grants no paid access. The product page owns immutable purchase consent and
-explicit preparation and recovery. The cabinet verifies the selected purchase
-before opening payment.
+grants no paid access. DEV-1089 product pages show public conditions and
+link to the selected checkout. The cabinet owns consent, preparation and
+recovery and verifies the selected purchase before opening payment.
 Delivery and acceptance evidence are in
 [ANY-709](https://linear.app/paveldik/issue/ANY-709).
 

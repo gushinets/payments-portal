@@ -92,6 +92,16 @@ describe("LocaleSwitcher", () => {
     ).toBeInTheDocument();
   });
 
+  it("hides the language menu while the email token and checkout product are held in memory", () => {
+    globalThis.__NEXT_INTL_PATHNAME__ = "/verify-email";
+    const { container } = renderWithIntl(<LocaleSwitcher locale="ru" />, {
+      locale: "ru",
+      messages: { Navigation: ruMessages.Navigation }
+    });
+
+    expect(container).toBeEmptyDOMElement();
+  });
+
   it("blocks switching on reset confirmation and every generated legal pathname", () => {
     expect(isLocaleSwitchingBlockedPathname("/reset-password")).toBe(true);
 

@@ -13,11 +13,26 @@ from fastapi import APIRouter, Depends, HTTPException, Request, Response
 from pydantic import BaseModel, Field, model_validator
 
 from app.composition.catalog import catalog_preview
+from app.composition.free_quota import public_free_quota
 
 from app.core.errors import AppError
 from app.core.settings import settings
+from app.domains.catalog.admission import SelectedCapabilityUnavailable
 from app.domains.catalog.commercial_offer import CommercialEvidenceMode
 from app.domains.catalog.contracts import SourceProvenance
+from app.domains.catalog.free_quota import (
+    FREE_QUOTA_SOURCES,
+    FreeQuotaError,
+    FreeQuotaInvalid,
+    FreeQuotaNotConfigured,
+    FreeQuotaSource,
+    FreeQuotaSourceNotFound,
+    FreeQuotaUnavailable,
+    FreeQuotaUnsupported,
+    KernelFreeQuota,
+    PromptTuneFreeQuota,
+)
+from app.domains.catalog.mapping_evidence import Nonempty
 from app.domains.catalog.preview import (
     Availability,
     CatalogCompleteness,
@@ -26,6 +41,8 @@ from app.domains.catalog.preview import (
     ProductPreview,
 )
 from app.domains.catalog.publication import SessionFactory
+from app.domains.catalog.published_offer import require_published_offer
+from app.domains.catalog.technical_offer import TechnicalQuantity, TechnicalQuantityMode
 from app.http.dependencies import get_session_factory
 
 
@@ -61,6 +78,11 @@ class CatalogOneTimePackage(BaseModel):
     unit: str
 
 
+class CatalogPeriodicAllowance(BaseModel):
+    quantity: TechnicalQuantity
+    unit: Nonempty
+
+
 class CatalogOffer(BaseModel):
     revision_id: UUID
     revision_number: Annotated[int, Field(strict=True, gt=0)]
@@ -70,6 +92,7 @@ class CatalogOffer(BaseModel):
     commercial_quantity: Annotated[str, Field(pattern=r"^[1-9][0-9]*$")]
     prepaid: bool
     full_funding_required: bool
+    periodic: CatalogPeriodicAllowance | None = Field(default=None, exclude_if=lambda value: value is None)
     one_time: CatalogOneTimePackage | None = Field(default=None, exclude_if=lambda value: value is None)
 
 
@@ -100,6 +123,96 @@ class CatalogListErrorResponse(BaseModel):
     detail: CatalogListErrorDetail
 
 
+class FreeQuotaState(StrEnum):
+    CONFIRMED = "confirmed"
+    NO_POLICY = "no_policy"
+    LEGACY = "legacy"
+
+
+class PublicFreeQuotaResponse(BaseModel):
+    product_id: str
+    source: FreeQuotaSource
+    provenance: SourceProvenance
+    state: FreeQuotaState
+    quota: KernelFreeQuota | PromptTuneFreeQuota | None
+
+    @model_validator(mode="after")
+    def require_matching_policy(self) -> PublicFreeQuotaResponse:
+        if FREE_QUOTA_SOURCES.get(self.product_id) is not self.source:
+            raise ValueError("unexpected quota source for product")
+        kernel = self.source is FreeQuotaSource.KERNEL
+        if self.state is FreeQuotaState.CONFIRMED:
+            if not isinstance(self.quota, KernelFreeQuota if kernel else PromptTuneFreeQuota):
+                raise ValueError("confirmed policy must match source")
+        elif self.quota is not None or self.state is not (
+            FreeQuotaState.NO_POLICY if kernel else FreeQuotaState.LEGACY
+        ):
+            raise ValueError("unexpected absent policy")
+        return self
+
+
+class FreeQuotaErrorCode(StrEnum):
+    UNSUPPORTED = "free_quota_unsupported"
+    NOT_CONFIGURED = "free_quota_not_configured"
+    SOURCE_NOT_FOUND = "free_quota_source_not_found"
+    INVALID = "free_quota_invalid"
+    UNAVAILABLE = "free_quota_unavailable"
+
+
+class FreeQuotaErrorDetail(BaseModel):
+    code: FreeQuotaErrorCode
+
+
+class FreeQuotaErrorResponse(BaseModel):
+    detail: FreeQuotaErrorDetail
+
+
+_FREE_QUOTA_ERRORS = {
+    FreeQuotaUnsupported: (404, FreeQuotaErrorCode.UNSUPPORTED),
+    FreeQuotaNotConfigured: (503, FreeQuotaErrorCode.NOT_CONFIGURED),
+    FreeQuotaSourceNotFound: (404, FreeQuotaErrorCode.SOURCE_NOT_FOUND),
+    FreeQuotaInvalid: (502, FreeQuotaErrorCode.INVALID),
+    FreeQuotaUnavailable: (503, FreeQuotaErrorCode.UNAVAILABLE),
+}
+
+
+@router.get(
+    "/free-quota/{product_id}",
+    response_model=PublicFreeQuotaResponse,
+    responses={status: {"model": FreeQuotaErrorResponse} for status in (404, 502, 503)},
+)
+async def free_quota(product_id: str, request: Request, response: Response) -> PublicFreeQuotaResponse:
+    response.headers["Cache-Control"] = "no-store"
+    try:
+        result = await public_free_quota(request.app.state.sources, product_id)
+    except FreeQuotaError as error:
+        status, code = _FREE_QUOTA_ERRORS[type(error)]
+        raise HTTPException(
+            status_code=status,
+            detail=FreeQuotaErrorDetail(code=code).model_dump(mode="json"),
+            headers={"Cache-Control": "no-store"},
+        ) from None
+    state = FreeQuotaState.CONFIRMED
+    if result.quota is None:
+        state = FreeQuotaState.NO_POLICY if result.source is FreeQuotaSource.KERNEL else FreeQuotaState.LEGACY
+    return PublicFreeQuotaResponse(
+        product_id=product_id, source=result.source, provenance=result.provenance, state=state, quota=result.quota
+    )
+
+
+def _periodic_allowance(product: ProductPreview) -> CatalogPeriodicAllowance | None:
+    if product.link is None or product.manifest is None:
+        return None
+    try:
+        technical = require_published_offer(product.link.document, product.manifest)
+    except (ValueError, SelectedCapabilityUnavailable):
+        # A commercial preview remains valid without a usable published allowance.
+        return None
+    if technical.quantity_mode != TechnicalQuantityMode.FIXED_PER_CYCLE or technical.product_id != product.product_id:
+        return None
+    return CatalogPeriodicAllowance(quantity=technical.quantity, unit=technical.unit)
+
+
 def present_product(product: ProductPreview) -> CatalogProductResponse:
     offer = product.offer
     presented = None
@@ -125,6 +238,7 @@ def present_product(product: ProductPreview) -> CatalogProductResponse:
             commercial_quantity=str(offer.quantity.selected),
             prepaid=offer.prepaid,
             full_funding_required=offer.full_funding_required,
+            periodic=_periodic_allowance(product) if offer.one_time_amount is None else None,
             one_time=CatalogOneTimePackage(
                 product_name=product.link.document.selection.product_name,
                 amount=format(offer.one_time_amount, f".{money.decimal_places}f"),

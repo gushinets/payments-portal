@@ -10,6 +10,7 @@ import {
 } from "@/shared/api/auth";
 import { EmailVerificationPending } from "@/shared/ui";
 import { renderWithIntl } from "../setup/render-with-intl";
+import { replaceRoute } from "../setup/vitest.setup";
 
 const fetchMock = vi.fn<typeof fetch>();
 
@@ -40,6 +41,74 @@ describe("email verification session loading", () => {
   afterEach(() => {
     cleanup();
     vi.unstubAllGlobals();
+  });
+
+  const user = {
+    tenant_id: "anytoolai", region: "ru", user_id: "11111111-1111-4111-8111-111111111111",
+    email: "checkout@example.com", email_verified: false
+  };
+
+  it.each(["", "&product=", "&product=++", "&product=a&product=b", "&product=a&purchase=bad", "&product=" + "a".repeat(1025)])(
+    "keeps ordinary mail behavior when the product is missing or invalid (case %#)", async (extra) => {
+      window.history.replaceState({}, "", "/ru/verify-email?product=ignored#token=mail-token" + extra);
+      window.localStorage.setItem(sessionStorageKey, "session");
+      fetchMock.mockResolvedValueOnce(jsonResponse({ authenticated: true, user }))
+        .mockResolvedValueOnce(jsonResponse({ status: "verified" }));
+      renderEmailVerificationClient();
+      fireEvent.click(await screen.findByRole("button", { name: ruMessages.EmailVerification.verify.action }));
+      expect(await screen.findByRole("link", { name: ruMessages.EmailVerification.verify.openAccount })).toHaveAttribute("href", "/ru/account");
+      expect(replaceRoute).not.toHaveBeenCalled();
+      expect(window.location.hash).toBe("");
+      window.history.replaceState({}, "", "/");
+    }
+  );
+
+  it("scrubs and retains the opaque product through an expired link, resend and switch to the correct user", async () => {
+    const product = "Новый +/&?#=%2F";
+    const fragment = new URLSearchParams({ token: "mail-token", product, purchaseUnavailable: "1" });
+    window.history.replaceState({}, "", "/ru/verify-email#" + fragment);
+    window.localStorage.setItem(sessionStorageKey, "other-session");
+    fetchMock.mockResolvedValueOnce(jsonResponse({ authenticated: true, user }))
+      .mockResolvedValueOnce(jsonResponse({ detail: { code: "invalid_or_expired_verification_token" } }, 400))
+      .mockResolvedValueOnce(jsonResponse({ status: "accepted" }))
+      .mockResolvedValueOnce(jsonResponse({ status: "logged_out" }))
+      .mockResolvedValueOnce(jsonResponse({ status: "authenticated", token: "owner", user: { ...user, email: "owner@example.com" } }))
+      .mockResolvedValueOnce(jsonResponse({ status: "verified" }));
+    renderEmailVerificationClient();
+    const action = ruMessages.EmailVerification.verify.action;
+    const button = await screen.findByRole("button", { name: action });
+    expect(window.location.hash).toBe("");
+    expect(window.localStorage).toHaveLength(1);
+    expect(window.sessionStorage).toHaveLength(0);
+    fireEvent.click(button);
+    fireEvent.click(await screen.findByRole("button", { name: ruMessages.EmailVerification.pending.resend }));
+    await screen.findByText(ruMessages.EmailVerification.pending.accepted);
+    expect(fetchMock.mock.calls[2][1]?.body).toBe(JSON.stringify({ checkout_product_id: product }));
+    expect(replaceRoute).not.toHaveBeenCalled();
+    fireEvent.click(screen.getByRole("button", { name: ruMessages.EmailVerification.verify.switchAccountAction }));
+    const email = await screen.findByLabelText("Email");
+    fireEvent.change(email, { target: { value: "owner@example.com" } });
+    fireEvent.change(screen.getByLabelText("Пароль", { exact: true }), { target: { value: "Synthetic-password-123!" } });
+    fireEvent.submit(email.closest("form")!);
+    fireEvent.click(await screen.findByRole("button", { name: action }));
+    await waitFor(() => expect(replaceRoute).toHaveBeenCalledTimes(1));
+    expect(replaceRoute).toHaveBeenCalledWith("/account?" + new URLSearchParams({ product }) + "#billing");
+    expect(fetchMock.mock.calls[5][1]?.body).toBe(JSON.stringify({ token: "mail-token" }));
+    expect(fetchMock.mock.calls[5][1]?.headers).toMatchObject({ Authorization: "Bearer owner" });
+  });
+
+  it("never sends the verification token with an unseen replacement session", async () => {
+    window.history.replaceState({}, "", "/ru/verify-email#token=mail-token&product=proposal_ai");
+    window.localStorage.setItem(sessionStorageKey, "first");
+    fetchMock.mockResolvedValueOnce(jsonResponse({ authenticated: true, user }))
+      .mockResolvedValueOnce(jsonResponse({ authenticated: true, user: { ...user, email: "new@example.com" } }));
+    renderEmailVerificationClient();
+    const button = await screen.findByRole("button", { name: ruMessages.EmailVerification.verify.action });
+    window.localStorage.setItem(sessionStorageKey, "second");
+    fireEvent.click(button);
+    expect(await screen.findByText("new@example.com")).toBeVisible();
+    expect(fetchMock.mock.calls.every(([url]) => String(url).endsWith("/api/auth/session"))).toBe(true);
+    expect(replaceRoute).not.toHaveBeenCalled();
   });
 
   it("removes the bearer and dispatches a session change after a 401", async () => {

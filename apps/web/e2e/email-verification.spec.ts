@@ -1,5 +1,8 @@
 import { expect, openHeader, test } from "./portal-test";
 import type { Locator, Page } from "@playwright/test";
+import pt from "../src/messages/pt.json";
+import { emptyPaidState } from "../tests/fixtures/paid-access";
+import { savedPurchase } from "../tests/fixtures/purchase";
 
 const sessionStorageKey = "anytoolai_session_token_v1";
 type MockUser = {
@@ -581,4 +584,204 @@ test("logged-out verification without a token requires normal sign-in", async ({
   );
   await expect(page.getByRole("button", { name: /Отправить письмо/ })).toHaveCount(0);
   expect(resendRequests).toBe(0);
+});
+
+// Synthetic mail delivery. The API tests check the actual URL builder and token rotation.
+for (const entry of ["account", "header"] as const) {
+  test(`checkout verification from ${entry} keeps the Kernel notice only in the original tab`, async ({ page, context }) => {
+    const user = mockUser("buyer@example.com");
+    const product = "proposal_ai";
+    const marked = "/pt/account?purchaseUnavailable=1&";
+    const address = marked + "product=proposal_ai#billing";
+    const unrelated = {
+      product_id: "brief_decoder", purchase_intent_id: "55555555-5555-4555-8555-555555555555",
+      state: "linked", created_at: "2026-10-27T12:00:00Z"
+    };
+    const mails: string[] = [];
+    const currentReads: string[] = [];
+    const unexpected: string[] = [];
+    let confirmations = 0;
+    await context.addInitScript(() => localStorage.setItem("anytoolai_cookie_notice_v1", "accepted"));
+    await context.route("**/api/**", async (route) => {
+      const request = route.request();
+      const url = new URL(request.url());
+      const path = url.pathname;
+      if (path === "/api/auth/session") return route.fulfill({ json: { authenticated: true, user } });
+      if (path === "/api/auth/register" || path === "/api/auth/email-verification/request") {
+        const registration = path.endsWith("/register");
+        const body = request.postDataJSON();
+        expect(body).toEqual(registration
+          ? { email: user.email, password: "Valid-password-123!", personal_consent: true, offer_consent: true, checkout_product_id: product }
+          : { checkout_product_id: product });
+        expect(await request.headerValue("accept-language")).toBe("pt-BR");
+        if (!registration) expect(await request.headerValue("authorization")).toBe("Bearer buyer-session");
+        mails.push("/pt/verify-email#" + new URLSearchParams({ token: registration ? "first-mail" : "second-mail", product: body.checkout_product_id }));
+        return route.fulfill({ json: registration ? { status: "registered", token: "buyer-session", user } : { status: "accepted" } });
+      }
+      if (path === "/api/auth/email-verification/confirm") {
+        expect(request.postDataJSON()).toEqual({ token: "second-mail" });
+        expect(await request.headerValue("authorization")).toBe("Bearer buyer-session");
+        confirmations++;
+        user.email_verified = true;
+        return route.fulfill({ json: { status: "verified" } });
+      }
+      if (request.method() === "GET" && path === "/api/catalog/free-quota/proposal_ai") {
+        return route.fulfill({ status: 404, json: { detail: { code: "free_quota_source_not_found" } } });
+      }
+      if (path === "/api/catalog/products/proposal_ai") {
+        return route.fulfill({ status: 404, json: { detail: { code: "catalog_product_not_found" } } });
+      }
+      if (request.method() === "GET" && user.email_verified) {
+        if (path === "/api/purchase-intents") return route.fulfill({ json: { purchases: [unrelated], next_cursor: null } });
+        if (path === "/api/purchase-intents/current") {
+          currentReads.push(url.searchParams.get("product_id")!);
+          return route.fulfill({ json: { purchase: entry === "header" ? savedPurchase : null } });
+        }
+        if (path === "/api/purchase-intents/" + savedPurchase.purchase_intent_id) return route.fulfill({ json: savedPurchase });
+        if (path === "/api/paid-access") return route.fulfill({ json: emptyPaidState() });
+        if (path === "/api/paid-usage") return route.fulfill({ json: { access_revision: 0, items: [] } });
+      }
+      unexpected.push(request.method() + " " + path);
+      return route.fulfill({ status: 503, json: {} });
+    });
+
+    await page.goto("/pt/products/proposal_ai?from=paid-start-denied");
+    await expect(page).toHaveURL(address);
+    const notice = page.getByText(pt.Account.purchaseUnavailable);
+    await expect(notice).toBeVisible();
+    if (entry === "header") await (await openHeader(page)).getByRole("button", { name: pt.Auth.header.signIn }).click();
+    const form = page.getByRole(entry === "header" ? "dialog" : "main");
+    await completeRegistrationForm(form, user.email);
+    await expect(form.getByRole("checkbox")).toHaveCount(2);
+    await form.getByRole("button", { name: pt.Auth.actions.createAccount }).last().click();
+    await expect(form.getByText(pt.EmailVerification.pending.title)).toBeVisible();
+    await expect(page).toHaveURL(address);
+    await expect(notice).toBeVisible();
+    await form.getByRole("button", { name: pt.EmailVerification.pending.resend }).click();
+    await expect(form.getByText(pt.EmailVerification.pending.accepted)).toBeVisible();
+    if (entry === "header") await page.keyboard.press("Escape");
+    await expect(page).toHaveURL(address);
+    await expect(notice).toBeVisible();
+    expect(mails).toEqual(["/pt/verify-email#token=first-mail&product=proposal_ai", "/pt/verify-email#token=second-mail&product=proposal_ai"]);
+    expect(currentReads).toEqual([]);
+    expect(unexpected).toEqual([]);
+
+    const mail = await context.newPage();
+    await mail.goto(mails[1]);
+    await expect(mail).toHaveURL("/pt/verify-email");
+    await expect(mail.locator(".locale-switcher")).toHaveCount(0);
+    expect(confirmations).toBe(0);
+    await mail.getByRole("button", { name: pt.EmailVerification.verify.action }).click();
+    const selected = entry === "header" ? "purchase=" + savedPurchase.purchase_intent_id : "product=proposal_ai";
+    await expect(mail).toHaveURL("/pt/account?" + selected + "#billing");
+    await expect(mail.getByText(pt.Account.purchaseUnavailable)).toHaveCount(0);
+    await expect(page).toHaveURL(address);
+    await page.getByRole("button", { name: pt.Account.authenticated.checkVerificationAction }).click();
+    await expect(page).toHaveURL(marked + selected + "#billing");
+    await expect(notice).toBeVisible();
+    for (const tab of [mail, page]) {
+      await expect(tab.getByRole("heading", { name: unrelated.product_id })).toBeVisible();
+      const billing = tab.getByRole("region", { name: pt.Billing.title });
+      await expect(billing.getByRole("combobox")).not.toHaveValue(unrelated.purchase_intent_id);
+      if (entry === "header") await expect(billing.getByRole("button", { name: pt.Billing.pay })).toBeEnabled();
+      else await expect(billing.getByText(pt.CatalogPreview.notFound)).toBeVisible();
+    }
+    expect(confirmations).toBe(1);
+    expect(currentReads).toEqual([product, product]);
+    expect(unexpected).toEqual([]);
+  });
+}
+
+test("two signed-out mail tabs keep independent products through sign-in and explicit verification", async ({ page, context }) => {
+  const user = mockUser("two-tabs@example.com");
+  const products = ["brief_decoder", "Продукт +/#?%2F&а=1"];
+  const reads: string[] = [];
+  const confirmed: string[] = [];
+  const unexpected: string[] = [];
+  await context.addInitScript(() => localStorage.setItem("anytoolai_cookie_notice_v1", "accepted"));
+  await context.route("**/api/**", async (route) => {
+    const request = route.request();
+    const url = new URL(request.url());
+    switch (url.pathname) {
+      case "/api/auth/session": return route.fulfill({ json: { authenticated: true, user } });
+      case "/api/auth/login":
+        expect(request.postDataJSON()).toEqual({ email: user.email, password: "password-123" });
+        return route.fulfill({ json: { status: "authenticated", token: "signed-in", user } });
+      case "/api/auth/email-verification/confirm":
+        confirmed.push(request.postDataJSON().token);
+        if (request.postDataJSON().token === "mail-0") {
+          return route.fulfill({ status: 400, json: { detail: { code: "invalid_or_expired_verification_token" } } });
+        }
+        user.email_verified = true;
+        return route.fulfill({ json: { status: "verified" } });
+      case "/api/auth/email-verification/request":
+        // During cooldown the previous letter stays valid.
+        expect(request.postDataJSON()).toEqual({ checkout_product_id: products[0] });
+        return route.fulfill({ json: { status: "accepted" } });
+      case "/api/purchase-intents/current":
+        reads.push(url.searchParams.get("product_id")!);
+        return route.fulfill({ json: { purchase: null } });
+      case "/api/purchase-intents":
+        if (request.method() === "GET") return route.fulfill({ json: { purchases: [], next_cursor: null } });
+        break;
+      case "/api/paid-access": return route.fulfill({ json: emptyPaidState() });
+      case "/api/paid-usage": return route.fulfill({ json: { access_revision: 0, items: [] } });
+    }
+    if (url.pathname.startsWith("/api/catalog/products/")) return route.fulfill({ status: 404, json: { detail: { code: "catalog_product_not_found" } } });
+    unexpected.push(url.pathname);
+    return route.fulfill({ status: 503, json: {} });
+  });
+  const tabs = [page, await context.newPage()];
+  for (const [index, tab] of tabs.entries()) {
+    await tab.goto("/pt/verify-email#" + new URLSearchParams({ token: "mail-" + index, product: products[index] }));
+    await expect(tab).toHaveURL("/pt/verify-email");
+    await expect(tab.getByRole("main").getByLabel(pt.Auth.fields.emailLabel, { exact: true })).toBeVisible();
+  }
+  const main = page.getByRole("main");
+  await main.locator('input[type="email"]').fill(user.email);
+  await main.locator('input[type="password"]').fill("password-123");
+  await main.getByRole("button", { name: pt.Auth.actions.signIn, exact: true }).last().click();
+  for (const [index, tab] of tabs.entries()) {
+    const action = tab.getByRole("button", { name: pt.EmailVerification.verify.action });
+    await expect(action).toBeVisible();
+    expect(confirmed).toHaveLength(index);
+    await action.click();
+    if (index === 0) {
+      await expect(tab.getByText(pt.EmailVerification.errors.invalidOrExpiredToken)).toBeVisible();
+      await tab.getByRole("button", { name: pt.EmailVerification.pending.resend }).click();
+      await expect(tab.getByText(pt.EmailVerification.pending.accepted)).toBeVisible();
+      await expect(tab).toHaveURL("/pt/verify-email");
+      expect(reads).toEqual([]);
+      continue;
+    }
+    await expect(tab).toHaveURL("/pt/account?" + new URLSearchParams({ product: products[index] }) + "#billing");
+    await expect(tab.getByText(pt.CatalogPreview.notFound)).toBeVisible();
+  }
+  expect(confirmed).toEqual(["mail-0", "mail-1"]);
+  expect(reads).toEqual([products[1]]);
+  expect(unexpected).toEqual([]);
+});
+
+test("header sign-in on the scrubbed verification page keeps only that letter's product for resend", async ({ page }) => {
+  const user = mockUser("header-mail@example.com");
+  const resends: unknown[] = [];
+  await page.addInitScript(() => localStorage.setItem("anytoolai_cookie_notice_v1", "accepted"));
+  await page.route("**/api/auth/session", (route) => route.fulfill({ json: { authenticated: true, user } }));
+  await page.route("**/api/auth/login", (route) => route.fulfill({ json: { status: "authenticated", token: "header-user", user } }));
+  await page.route("**/api/auth/email-verification/request", (route) => {
+    resends.push(route.request().postDataJSON());
+    return route.fulfill({ json: { status: "accepted" } });
+  });
+  await page.goto("/pt/verify-email#token=mail&product=proposal_ai");
+  await expect(page).toHaveURL("/pt/verify-email");
+  const header = await openHeader(page);
+  await expect(page.locator(".locale-switcher")).toHaveCount(0);
+  await header.getByRole("button", { name: pt.Auth.header.signIn }).click();
+  const dialog = page.getByRole("dialog");
+  await dialog.locator('input[type="email"]').fill(user.email);
+  await dialog.locator('input[type="password"]').fill("password-123");
+  await dialog.getByRole("button", { name: pt.Auth.actions.signIn, exact: true }).last().click();
+  await dialog.getByRole("button", { name: pt.EmailVerification.pending.resend }).click();
+  await expect(dialog.getByText(pt.EmailVerification.pending.accepted)).toBeVisible();
+  expect(resends).toEqual([{ checkout_product_id: "proposal_ai" }]);
 });

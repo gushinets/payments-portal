@@ -12,7 +12,14 @@ const removedContracts = [
   "/api/account/subscriptions",
   "/api/auth/payment-status"
 ];
+const quotaPath = /^\/api\/catalog\/free-quota\/(brief_decoder|proposal_ai|client_update_writer|acceptance_builder|prompt_optimizer)$/;
+const publicRead = (request: string) => request.startsWith("GET /api/catalog/products") ||
+  (request.startsWith("GET ") && quotaPath.test(request.slice(4)));
+
 test.beforeEach(async ({ page }) => {
+  await page.route((url) => quotaPath.test(url.pathname), (route) => route.fulfill({
+    status: 404, json: { detail: { code: "free_quota_source_not_found" } }
+  }));
   await page.route("**/api/paid-access", (route) => route.fulfill({ json: emptyPaidState() }));
   await page.route("**/api/paid-usage", (route) => route.fulfill({ json: { access_revision: 0, items: [] } }));
   // These layout journeys cover a genuinely empty technical catalog. Unknown
@@ -103,7 +110,7 @@ async function expectPortalBoundary(
     request !== "GET /api/purchase-intents" &&
     request !== "GET /api/paid-access" &&
     request !== "GET /api/paid-usage" &&
-    !request.startsWith("GET /api/catalog/products")))
+    !publicRead(request)))
     .toEqual([]);
   const main = page.getByRole("main");
   const footer = page.getByRole("contentinfo");
@@ -117,7 +124,11 @@ async function expectPortalBoundary(
   await expect(main).not.toContainText(
     /\d[\d\s.,]*\s*(?:₽|руб|RUB|€|\$)|[€$₽]\s*\d/i
   );
-  expect((await main.innerText()).replace(ruMessages.Home.hero.note, "")).not.toMatch(/\b(?:free|pro|default)\b|бесплатн[а-яё]*|по умолчанию/i);
+  const copy = (await main.innerText()).replace(ruMessages.Home.hero.note, "")
+    .replace(ruMessages.ProductConditions.unavailable, "")
+    .replace(ruMessages.ProductConditions.failed, "")
+    .replace(ruMessages.ProductConditions.loading, "");
+  expect(copy).not.toMatch(/\b(?:free|pro|default)\b|бесплатн[а-яё]*|по умолчанию/i);
   await expect(main).not.toContainText(
     /(?:^|\D)0\s*(?:\/\s*\d+|(?:из|of)\s+\d+|(?:запрос|использован|usage|quota))/i
   );
@@ -185,7 +196,7 @@ for (const route of portalRoutes) {
       await expect(page.getByText(ruMessages.CatalogPreview.notFound)).toHaveCount(known ? 0 : 1);
       await expect(page.getByText(ruMessages.Purchase.guest)).toHaveCount(0);
     }
-    expect(traffic.apiRequests.filter((request) => !request.startsWith("GET /api/catalog/products"))).toEqual([]);
+    expect(traffic.apiRequests.filter((request) => !publicRead(request))).toEqual([]);
 
     await expectPortalBoundary(page, traffic, testInfo);
   });
@@ -582,7 +593,7 @@ test("home and catalog show a readable reply and expose their sample results", a
   }
 
   await page.goto("/ru/products/client_update_writer");
-  const fullExample = main.getByRole("figure", { name: sampleLabel });
+  const fullExample = main.locator(".details-hero").getByRole("figure", { name: sampleLabel });
   await expect(fullExample.getByText(writer.incoming)).toBeVisible();
   await expect(fullExample.getByText(writer.example)).toBeVisible();
 });

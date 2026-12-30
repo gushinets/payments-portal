@@ -2,6 +2,7 @@
 
 import { useTranslations } from "next-intl";
 import { useSearchParams } from "next/navigation";
+import { Suspense, useContext } from "react";
 
 import {
   DISPLAY_NAME_BY_ROUTE_LOCALE,
@@ -14,9 +15,11 @@ import {
   CANONICAL_LEGAL_LOCALE_PREFIX,
   CANONICAL_LEGAL_PATHS
 } from "@/shared/config/legal-links";
+import { LocaleSwitchBlocked } from "./locale-switching";
 
 const localeSwitchingBlockedPathnames = new Set([
   "/reset-password",
+  "/verify-email",
   ...CANONICAL_LEGAL_PATHS.map((pathname) =>
     pathname.slice(CANONICAL_LEGAL_LOCALE_PREFIX.length)
   )
@@ -32,16 +35,25 @@ const displayOrder: Record<RouteLocale, number> = {
 const menuLocales = [...SUPPORTED_ROUTE_LOCALES].sort((a, b) => displayOrder[a] - displayOrder[b]);
 
 export function LocaleSwitcher({ locale }: { locale: RouteLocale }) {
-  const t = useTranslations("Navigation.localeSwitcher");
   const pathname = usePathname();
-  const searchParams = useSearchParams();
-
-  if (isLocaleSwitchingBlockedPathname(pathname)) {
+  if (useContext(LocaleSwitchBlocked) || isLocaleSwitchingBlockedPathname(pathname)) {
     return null;
   }
 
+  // A fast redirect can change the route before the original menu hydrates.
+  return (
+    <Suspense key={pathname} fallback={null}>
+      <LocaleMenu locale={locale} pathname={pathname} />
+    </Suspense>
+  );
+}
+
+function LocaleMenu({ locale, pathname }: { locale: RouteLocale; pathname: string }) {
+  const t = useTranslations("Navigation.localeSwitcher");
+  const searchParams = useSearchParams();
   const query = searchParams.toString();
-  const destination = query ? `${pathname}?${query}` : pathname;
+  const billing = pathname === "/account" && (searchParams.has("product") || searchParams.has("purchase") || searchParams.has("purchaseUnavailable"));
+  const destination = query ? `${pathname}?${query}${billing ? "#billing" : ""}` : pathname;
 
   return (
     <details

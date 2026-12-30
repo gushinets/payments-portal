@@ -152,6 +152,7 @@ def register_user(
     client_ip: str | None,
     user_agent: str | None,
     route_locale: RouteLocale,
+    checkout_product_id: str | None = None,
     first_name: str | None = None,
     surname: str | None = None,
     patronymic: str | None = None,
@@ -223,6 +224,7 @@ def register_user(
             db,
             user=user,
             route_locale=route_locale,
+            checkout_product_id=checkout_product_id,
             client_ip=client_ip,
             user_agent=user_agent,
         )

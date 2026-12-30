@@ -142,13 +142,15 @@ export async function getJson<T>(
   token: string | undefined,
   contract: string,
   extraHeaders?: Readonly<Record<string, string>>,
-  timeoutMs = requestTimeoutMs
+  timeoutMs = requestTimeoutMs,
+  credentials?: RequestCredentials
 ): Promise<T> {
   const controller = new AbortController();
   const timeoutId = window.setTimeout(() => controller.abort(), timeoutMs);
 
   try {
     const response = await fetch(`${resolveApiBase()}${path}`, {
+      credentials,
       headers: {
         ...extraHeaders,
         ...(token ? { Authorization: `Bearer ${token}` } : {})

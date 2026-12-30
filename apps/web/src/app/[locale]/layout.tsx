@@ -2,6 +2,7 @@ import type { Metadata } from "next";
 import { notFound } from "next/navigation";
 import { NextIntlClientProvider } from "next-intl";
 
+import { CheckoutSessionProvider } from "@/features/billing";
 import {
   paymentMethods,
   seller,
@@ -63,7 +64,7 @@ export default async function LocaleLayout({
             footer={{ seller, supportEmail, legalLinks, paymentMethods }}
             locale={locale}
           >
-            {children}
+            <CheckoutSessionProvider>{children}</CheckoutSessionProvider>
           </SiteShell>
         </NextIntlClientProvider>
       </body>

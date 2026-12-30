@@ -29,6 +29,33 @@ by [architecture](../../ARCHITECTURE.md), [product scope](../PRODUCT.md) and
 [contours](../architecture/contours.md). Superseded contracts and historical
 plans do not override accepted sources.
 
+## Public guest quota (DEV-1089)
+
+For `brief_decoder`, `proposal_ai`, `acceptance_builder` and `client_update_writer`,
+[Portal's public quota endpoint](external-backend-integration.md#public-free-quota-dev-1089)
+reads only `GET /v1/products/{product_id}/runtime-config` from the configured
+owner. Without a consumer registry these four IDs can use the legacy Kernel
+origin. The request is anonymous even when the visitor has a Portal session.
+
+Portal checks the matching `product_id` and the required runtime fields
+`frontend_ids`, `frontends`, `scenario_ids`, `scenarios`, `allowed_ui_capabilities`
+and `quota_summary`. Renderer metadata stays in the integration.
+An explicit null summary yields `no_policy`. A missing key is invalid. An unknown
+or allowlist-disabled product returns a source 404. None of these cases proves
+exhaustion, unlimited use, a payment requirement or permission to start a run.
+
+A confirmed summary carries the opaque `quota_policy_id`, positive `limit_count`,
+`unit: scenario_run`, `period` and `dimension`. A unit counts a successful run
+with a published result. The `product` dimension pools modes for the same guest,
+including draft and check for Acceptance Builder under its current policy.
+The `scenario` dimension separates them. The `lifetime` period has no scheduled
+renewal. Calendar windows use UTC for `calendar_day`, `calendar_week` (ISO Monday)
+and `calendar_month`. This policy makes no per-account or cross-browser promise.
+
+Kernel owns enforcement. Reading public terms never creates a guest, reads
+personal quota or paid usage, reserves capacity or starts a scenario.
+Commercial admission and paid metrics remain independent.
+
 ## Observed implementation
 
 Implementation and local PR corrections are complete through 2026-11-16 in the
@@ -209,8 +236,10 @@ are excluded. Local acceptance changes no commercial flags or deployed configura
   broader matrix and remote/live acceptance remain ANY-767 work. Kernel product-to-product handoff is not Portal
   login handoff; common product IDs do not imply common origins or sessions.
 - **Paid-start refusal (ANY-934):** Kernel sends the selected product and the
-  `from=paid-start-denied` marker. Portal owns the destination and purchase
-  availability UI described in the [Portal routes](../product/ru-mvp.md#current-routes).
+  `from=paid-start-denied` marker. Only a matching commercial detail
+  `404 catalog_product_not_found` redirects to the localized cabinet with
+  the original product, notice and billing anchor. A free-quota 404 leaves
+  the description open. See [Portal routes](../product/ru-mvp.md#current-routes).
 - **Commercial meaning:** Kernel product configs and guest quotas do not
   approve a paid registry. `proposal_ai.test_generations` is TEST-ONLY. Live
   source reads gate publication/new purchase; subscription trust and bounded

@@ -3,6 +3,7 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { useTranslations } from "next-intl";
 import type { WidgetPaymentTarget } from "@/generated/api-contracts/types.gen";
+import { ApiError, apiErrorCode } from "@/shared/api/transport";
 import { bootstrapWidget } from "@/shared/api/billing";
 import { subscribeToSessionChanges, useSessionOperation } from "@/shared/session/use-session-operation";
 import { billingErrorKey, billingSessionRefusal, newRequestId, safeRequestId, type BillingErrorKey, type OnBillingSessionRefused } from "./errors";
@@ -60,7 +61,7 @@ export function useBillingWidget(userId: string, emailVerified: boolean, onSessi
     };
   }, [userId, emailVerified, cancel, close]);
 
-  const open = useCallback(async (purchaseId?: string, onFirstActivationReady?: () => void) => {
+  const open = useCallback(async (purchaseId?: string, onFirstActivationReady?: () => void, onTermsChanged?: () => void) => {
     if (!emailVerified || opening.current) return;
     window.dispatchEvent(new CustomEvent(widgetOpeningEvent, { detail: owner.current }));
     opening.current = true;
@@ -117,14 +118,17 @@ export function useBillingWidget(userId: string, emailVerified: boolean, onSessi
       const requestId = safeRequestId(error) || correlationId;
       const refusal = billingSessionRefusal(error, requestId);
       // A purchase change cancels the attempt, but the session can still be the same.
-      if (onSessionRefused && refusal?.httpStatus === 401 && operation.isCurrentSession()) {
+      if (onSessionRefused && refusal && (operation.isCurrent() || (refusal.httpStatus === 401 && operation.isCurrentSession()))) {
         // Capture focus before close removes an active iframe.
         onSessionRefused(refusal);
         close();
         return;
       }
       if (operation.isLatest()) opening.current = false;
-      if (operation.isCurrent()) setState({ status: WidgetStatus.Error, message: billingErrorKey(error), requestId });
+      if (!operation.isCurrent()) return;
+      if (purchaseId && error instanceof ApiError && error.status === 409 &&
+          apiErrorCode(error) === "purchase_terms_changed_after_preparation") onTermsChanged?.();
+      setState({ status: WidgetStatus.Error, message: billingErrorKey(error), requestId });
     }
   }, [begin, close, emailVerified, onSessionRefused, t]);
 

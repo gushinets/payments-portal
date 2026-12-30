@@ -1,5 +1,5 @@
 // Explicitly simulated HTTP response, never a runtime catalog or approval.
-import type { CatalogProductResponse } from "../../src/generated/api-contracts/types.gen";
+import type { CatalogProductResponse, PublicFreeQuotaResponse } from "../../src/generated/api-contracts/types.gen";
 
 export const simulatedProduct: CatalogProductResponse = {
   product_id: "proposal_ai",
@@ -23,3 +23,18 @@ export const simulatedProduct: CatalogProductResponse = {
     full_funding_required: true
   }
 };
+
+// A configured publication with a technical allowance distinct from the LBX quantity.
+export const configuredProduct = {
+  ...simulatedProduct,
+  kernel_provenance: "CONFIGURED_SOURCE",
+  offer: {
+    ...simulatedProduct.offer!,
+    periodic: { quantity: 7, unit: "generation" }
+  }
+} satisfies CatalogProductResponse;
+
+export const proposalQuota = {
+  product_id: "proposal_ai", source: "kernel", provenance: "CONFIGURED_SOURCE", state: "confirmed",
+  quota: { unit: "scenario_run", limit_count: 17, period: "lifetime", dimension: "product", quota_policy_id: "example" }
+} as const satisfies PublicFreeQuotaResponse;

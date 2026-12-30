@@ -34,7 +34,7 @@ def _install_token(monkeypatch: pytest.MonkeyPatch, raw_token: str) -> None:
     )
 
 
-def _register(email: str, *, accept_language: str = "ru") -> Response:
+def _register(email: str, *, accept_language: str = "ru", product: str | None = None) -> Response:
     return client.post(
         "/api/auth/register",
         headers={"accept-language": accept_language},
@@ -43,6 +43,7 @@ def _register(email: str, *, accept_language: str = "ru") -> Response:
             "password": PASSWORD,
             "personal_consent": True,
             "offer_consent": True,
+            **({"checkout_product_id": product} if product is not None else {}),
         },
     )
 
@@ -94,6 +95,55 @@ def test_registration_creates_hash_only_localized_verification_and_keeps_session
     assert login.json()["user"]["email_verified"] is False
     assert session.status_code == 200
     assert session.json()["user"]["email_verified"] is False
+
+
+def test_checkout_hint_belongs_only_to_the_requested_verification_mail(monkeypatch: pytest.MonkeyPatch) -> None:
+    deliveries: list[str] = []
+    monkeypatch.setattr(
+        email_verification_service,
+        "send_email_verification_email",
+        lambda email, url, *args: deliveries.append(url) or True,
+    )
+    product = "💼" * 1024
+    registration = _register("checkout@example.com", accept_language="pt-BR", product=product)
+    assert registration.status_code == 200
+    assert "checkout_product_id" not in registration.json()["user"]
+    headers = {"Authorization": f"Bearer {registration.json()['token']}", "accept-language": "de"}
+    path = "/api/auth/email-verification/request"
+    hint = {"checkout_product_id": "other +/?&=%2F"}
+    assert client.post(path, headers=headers, json=hint).status_code == 200
+    assert len(deliveries) == 1  # The hint cannot bypass the cooldown.
+    for body in (hint, {}):
+        with SessionLocal() as db:
+            db.query(MagicLinkToken).update({"created_at": datetime.now(UTC) - timedelta(seconds=61)})
+            db.commit()
+        assert client.post(path, headers=headers, json=body).status_code == 200
+    assert len(deliveries) == 3
+    for url, locale, selected in zip(
+        deliveries, ["pt", "de", "de"], [product, hint["checkout_product_id"], None], strict=True
+    ):
+        link = urlsplit(url)
+        assert link.path == f"/{locale}/verify-email"
+        assert not link.query
+        fragment = parse_qs(link.fragment)
+        assert len(fragment.pop("token")) == 1
+        assert fragment == ({"product": [selected]} if selected else {})
+
+
+@pytest.mark.parametrize("invalid", ["", "   ", "a" * 1025, ["proposal_ai"], 123])
+def test_rejects_invalid_checkout_hints(monkeypatch: pytest.MonkeyPatch, invalid: object) -> None:
+    monkeypatch.setattr(email_verification_service, "send_email_verification_email", lambda *args: True)
+    body = {"checkout_product_id": invalid}
+    registration = {
+        "email": "invalid@example.com",
+        "password": PASSWORD,
+        "personal_consent": True,
+        "offer_consent": True,
+    }
+    assert client.post("/api/auth/register", json={**registration, **body}).status_code == 422
+    session = _register("valid@example.com")
+    headers = {"Authorization": f"Bearer {session.json()['token']}"}
+    assert client.post("/api/auth/email-verification/request", headers=headers, json=body).status_code == 422
 
 
 def test_duplicate_registration_schedules_no_second_verification_email(monkeypatch: pytest.MonkeyPatch) -> None:

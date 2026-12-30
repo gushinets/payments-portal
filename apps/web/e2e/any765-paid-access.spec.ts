@@ -15,6 +15,7 @@ async function syntheticPaidCabinet(page: Page, firstActivationPending?: true) {
   await page.route("**/api/**", (route) => {
     const path = new URL(route.request().url()).pathname;
     if (path === "/api/auth/session") return route.fulfill({ json: { authenticated: true, user: purchaseUser } });
+    if (path === `/api/purchase-intents/${state.firstPurchase.purchase_intent_id}`) return route.fulfill({ json: state.firstPurchase });
     if (path === "/api/purchase-intents") return route.fulfill({ json: {
       purchases: [state.firstPurchase, { ...savedPurchase, purchase_intent_id: "55555555-5555-4555-8555-555555555555", product_id: "brief_decoder" }].map((item) => ({ ...item, created_at: "2026-10-27T12:00:00Z" })), next_cursor: null
     } });
@@ -46,7 +47,7 @@ for (const outcome of ["settled", "refunded"] as const) {
     state.paid = emptyPaidState();
     await page.goto("/ru/account");
     const card = page.getByRole("article").filter({ hasText: savedPurchase.product_id });
-    const pay = card.getByRole("button", { name: ru.Billing.pay });
+    const pay = card.getByRole("button", { name: ru.Purchase.continue });
     await expect(page.getByText(a.empty, { exact: true })).toBeVisible();
     await expect(pay).toBeEnabled();
     await expect(page.getByRole("combobox", { name: ru.Billing.selectedPurchase })).toHaveValue("");
@@ -153,6 +154,8 @@ test("embedded checkout keeps pending and the exact full package in the viewport
   await page.clock.install();
   await page.goto("/ru/account");
   await page.getByRole("article").filter({ hasText: "proposal_ai" }).getByRole("button", { name: ru.Purchase.manage }).click();
+  expect(state.bootstraps).toEqual([]);
+  await page.getByRole("button", { name: ru.Billing.pay, exact: true }).click();
   await expect(frame.getByRole("button", { name: "Pay in embedded checkout" })).toBeVisible();
   const summary = page.getByRole("region", { name: ru.Billing.title }).getByRole("status").filter({ hasText: a.checkingPackage });
   await page.evaluate(() => document.fonts.ready.then(() => undefined));
@@ -186,6 +189,8 @@ test("the selected card keeps its activation status after closing the Widget and
   const card = page.getByRole("article").filter({ hasText: "proposal_ai" });
   const sibling = page.getByRole("article").filter({ hasText: "brief_decoder" });
   await card.getByRole("button", { name: ru.Purchase.manage }).click();
+  expect(state.bootstraps).toEqual([]);
+  await page.getByRole("button", { name: ru.Billing.pay, exact: true }).click();
   const summary = page.getByRole("region", { name: ru.Billing.title }).getByRole("status");
   await expect(summary.filter({ hasText: a.checkingPackage })).toBeVisible();
   await page.getByRole("button", { name: ru.Billing.close, exact: true }).click();
@@ -232,6 +237,8 @@ test("payment popup return refreshes the exact package before the next poll", as
     });
   });
   await proposal.getByRole("button", { name: ru.Purchase.manage }).click();
+  expect(state.bootstraps).toEqual([]);
+  await page.getByRole("button", { name: ru.Billing.pay, exact: true }).click();
   const pay = frame.getByRole("button", { name: "Pay in separate window" });
   await expect(pay).toBeVisible();
   const status = page.getByRole("region", { name: ru.Billing.title }).getByRole("status");

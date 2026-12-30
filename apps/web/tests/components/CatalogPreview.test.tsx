@@ -11,7 +11,7 @@ import de from "@/messages/de.json";
 import itMessages from "@/messages/it.json";
 import es from "@/messages/es.json";
 import pt from "@/messages/pt.json";
-import { simulatedProduct } from "../fixtures/catalog";
+import { configuredProduct, simulatedProduct } from "../fixtures/catalog";
 import { renderWithIntl } from "../setup/render-with-intl";
 
 const fetchMock = vi.fn<typeof fetch>();
@@ -30,7 +30,8 @@ describe("current source catalog", () => {
     renderWithIntl(<CatalogPreviewClient productId="proposal_ai" />, { locale, messages: { CatalogPreview: messages.CatalogPreview } });
     expect(await screen.findByText(messages.CatalogPreview.simulated)).toBeVisible();
     expect(screen.getByText("proposal_ai")).toBeVisible();
-    expect(screen.getByText(messages.CatalogPreview.previewNote)).toBeVisible();
+    expect(screen.getByText(messages.CatalogPreview.purchaseUnavailable)).toBeVisible();
+    expect(screen.queryByText(/RUB/)).toBeNull();
     expect(screen.queryByRole("button")).not.toBeInTheDocument();
   });
 
@@ -38,11 +39,10 @@ describe("current source catalog", () => {
     ["en", en, "1 month"], ["ru", ru, "1 месяц"], ["fr", fr, "1 mois"], ["de", de, "1 Monat"],
     ["it", itMessages, "1 mese"], ["es", es, "1 mes"], ["pt", pt, "1 mês"]
   ] as const)("distinguishes all period anchors for the same duration in %s", async (locale, messages, duration) => {
-    const offer = simulatedProduct.offer;
-    if (!offer) throw new Error("simulated fixture requires offer");
+    const offer = configuredProduct.offer;
     const anchors = ["calendar_month", "instance_start", "first_instance_start"] as const;
     const products = anchors.map((anchor) => ({
-      ...simulatedProduct,
+      ...configuredProduct,
       product_id: `proposal_ai_${anchor}`,
       offer: { ...offer, period: { ...offer.period, anchor } }
     }));
@@ -67,7 +67,7 @@ describe("current source catalog", () => {
   });
 
   it("keeps exact money beyond Number precision in Brazilian Portuguese", async () => {
-    fetchMock.mockResolvedValueOnce(Response.json(simulatedProduct));
+    fetchMock.mockResolvedValueOnce(Response.json(configuredProduct));
     renderWithIntl(<CatalogPreviewClient productId="proposal_ai" />, {
       locale: "pt", messages: { CatalogPreview: pt.CatalogPreview }
     });
@@ -76,6 +76,7 @@ describe("current source catalog", () => {
     const period = screen.getByText("1 mês").closest("dd");
     expect(period).toHaveTextContent("1 mês");
     expect(period).toHaveTextContent(pt.CatalogPreview.periodAnchors.instance_start);
+    expect(screen.getByText(pt.CatalogPreview.allowance).closest("div")).toHaveTextContent("7 generation");
     expect(screen.getByText(pt.CatalogPreview.quantity).closest("div")).toHaveTextContent("1");
   });
 
@@ -94,16 +95,16 @@ describe("current source catalog", () => {
     expect(screen.queryByText(ru.CatalogPreview.recurring)).not.toBeInTheDocument();
   });
 
-  it("shows current LBX values separately from technical mock provenance without a purchase action", async () => {
-    const offer = simulatedProduct.offer;
-    if (!offer) throw new Error("simulated fixture requires offer");
+  it("shows current LBX values and a zero published allowance without implying unlimited usage", async () => {
+    const offer = configuredProduct.offer;
     fetchMock.mockResolvedValueOnce(Response.json({
-      ...simulatedProduct, kernel_provenance: "CONFIGURED_SOURCE", offer
+      ...configuredProduct, offer: { ...offer, periodic: { ...offer.periodic, quantity: 0 } }
     }));
     renderWithIntl(<CatalogPreviewClient productId="proposal_ai" />, {
       locale: "en", messages: { CatalogPreview: en.CatalogPreview }
     });
     expect(await screen.findByText(en.CatalogPreview.unverified)).toBeVisible();
+    expect(screen.getByText("0 generation")).toBeVisible();
     expect(screen.queryByRole("button")).not.toBeInTheDocument();
   });
 
@@ -126,11 +127,11 @@ describe("current source catalog", () => {
 
   it("shows loading, then recovers from API failure with explicit retry", async () => {
     fetchMock.mockResolvedValueOnce(new Response("invalid JSON", { status: 200 }))
-      .mockResolvedValueOnce(Response.json(simulatedProduct));
+      .mockResolvedValueOnce(Response.json(configuredProduct));
     renderWithIntl(<CatalogPreviewClient productId="proposal_ai" />, { locale: "en", messages: { CatalogPreview: en.CatalogPreview } });
     expect(screen.getByRole("status")).toHaveTextContent(en.CatalogPreview.loading);
     fireEvent.click(await screen.findByRole("button", { name: en.CatalogPreview.retry }));
-    expect(await screen.findByText(en.CatalogPreview.simulated)).toBeVisible();
+    expect(await screen.findByText(en.CatalogPreview.allowance)).toBeVisible();
   });
 
   it("ignores a stale offer after navigating to another detail", async () => {
@@ -147,7 +148,7 @@ describe("current source catalog", () => {
       </NextIntlClientProvider>
     );
     expect(await screen.findByText("other")).toBeVisible();
-    await act(async () => finishDetail(Response.json(simulatedProduct)));
+    await act(async () => finishDetail(Response.json(configuredProduct)));
     expect(screen.queryByText("proposal_ai")).not.toBeInTheDocument();
     expect(onOfferAvailability).not.toHaveBeenCalledWith(true);
   });
@@ -159,7 +160,7 @@ describe("current source catalog", () => {
       locale: "en", messages: { CatalogPreview: en.CatalogPreview }
     });
     view.unmount();
-    await act(async () => complete(Response.json(simulatedProduct)));
+    await act(async () => complete(Response.json(configuredProduct)));
     expect(screen.queryByText("proposal_ai")).not.toBeInTheDocument();
   });
 });

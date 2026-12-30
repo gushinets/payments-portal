@@ -274,7 +274,43 @@
       "note": "Prove gratuite per ogni strumento, senza carta."
     }
   },
+  "ProductConditions": {
+    "title": "Condizioni",
+    "buyPackage": "Acquista pacchetto",
+    "subscribe": "Abbonati",
+    "continue": "Continua l’acquisto",
+    "checking": "Verifica degli acquisti in corso…",
+    "unknown": "Impossibile verificare se c’è un acquisto in corso.",
+    "retryPurchase": "Verifica di nuovo l’acquisto",
+    "loading": "Caricamento della quota gratuita…",
+    "failed": "Impossibile caricare la quota gratuita.",
+    "unavailable": "Le informazioni sulla quota gratuita non sono al momento disponibili",
+    "retry": "Riprova a caricare la quota",
+    "scenario_run": "Gratis per gli ospiti — {count, plural, one {# esecuzione riuscita} other {# esecuzioni riuscite}} con risultato pubblicato.",
+    "improvement": "Gratis per installazione — {count, plural, one {# miglioramento} other {# miglioramenti}} al mese.",
+    "product": "Tutte le modalità condividono questa quota.",
+    "scenario": "Ogni modalità ha una quota separata.",
+    "lifetime": "La quota non si rinnova.",
+    "calendar_day": "Si rinnova ogni giorno a mezzanotte UTC.",
+    "calendar_week": "Si rinnova il lunedì a mezzanotte UTC.",
+    "calendar_month": "Si rinnova il primo giorno di ogni mese a mezzanotte UTC.",
+    "monthly": "Si rinnova ogni mese a mezzanotte, ora di Mosca, nel giorno di installazione o l’ultimo giorno del mese se la data non esiste.",
+    "languages": "Lingue dell’interfaccia — {list}.",
+    "privacy": "Quando usi lo strumento, i contenuti vengono inviati al servizio e al fornitore di IA. Non inviare password, chiavi o dati di carte di pagamento.",
+    "draft": "Informativa sulla privacy (bozza in russo)",
+    "usage": {
+      "briefDecoder": "Analizza la richiesta del cliente e chiarisci i requisiti nel browser.",
+      "proposalAi": "Prepara una proposta per il cliente nel browser.",
+      "clientUpdateWriter": "Nel browser puoi scrivere un aggiornamento sul progetto, una bozza di risposta o una richiesta di anticipo.",
+      "acceptanceBuilder": "Nel browser puoi definire i criteri di accettazione o verificare il lavoro in base a questi criteri.",
+      "documentSummary": "Apri un articolo o un PDF in Chrome e scegli una modalità nell’estensione. Leggi il risultato nel pannello laterale.",
+      "promptOptimizer": "Usa l’estensione di Chrome per migliorare un prompt e leggere le spiegazioni delle modifiche, se disponibili."
+    }
+  },
   "CatalogPreview": {
+    "checkAvailability": "Verifica di nuovo la disponibilità",
+    "packageQuantity": "Unità nel pacchetto",
+    "purchaseUnavailable": "Acquisto al momento non disponibile.",
     "partial": "Alcune condizioni di acquisto sono temporaneamente indisponibili.",
     "loading": "Caricamento delle condizioni di acquisto…",
     "empty": "Nessun prodotto attivo disponibile.",
@@ -355,48 +391,17 @@
         "name": "Document Summary",
         "type": "Estensione Chrome",
         "tagline": "Riassunto del documento",
-        "description": "Estrae punti chiave, cifre, date e attività con i responsabili da un documento lungo.",
-        "detail": {
-          "previewCaption": "Documenti e i loro riassunti",
-          "focus": {
-            "title": "Riassunti dei documenti",
-            "description": "Lo scopo principale è aiutarti a ottenere il riassunto di un documento."
-          },
-          "context": {
-            "title": "Documenti e pagine web",
-            "description": "L’estensione è pensata per lavorare con documenti e pagine web."
-          },
-          "approach": {
-            "title": "Meno passaggi manuali",
-            "description": "Ti aiuta a ottenere un riassunto senza passaggi manuali superflui."
-          }
-        },
+        "description": "Leggi il riassunto di un articolo o di un PDF nel riquadro laterale di Chrome.",
         "example": "Progetto pilota riuscito. 61% dei dialoghi risolti senza operatore, risposta in 20 secondi.",
         "bar": "Riassunto",
-        "update": "Aggiornare la base entro il 20 marzo",
-        "decision": "Decidere sulle email entro il 25 marzo",
-        "summary": "6 cifre · 3 attività"
+        "update": "Il team ha gestito i casi complessi.",
+        "decision": "Prima di passare alle email servono informazioni aggiornate sui resi."
       },
       "promptOptimizer": {
         "name": "Prompt Optimizer",
         "type": "Estensione Chrome",
         "tagline": "Miglioramento del prompt",
-        "description": "Aggiunge ruolo, dati, requisiti e formato della risposta e mostra le modifiche.",
-        "detail": {
-          "previewCaption": "Prompt e il loro miglioramento",
-          "focus": {
-            "title": "Prompt migliori",
-            "description": "Uno strumento per migliorare la formulazione delle richieste all’IA."
-          },
-          "context": {
-            "title": "Un’interfaccia familiare",
-            "description": "I prompt vengono migliorati direttamente nell’interfaccia che usi già."
-          },
-          "approach": {
-            "title": "Modifiche visibili",
-            "description": "L’estensione mostra esattamente cosa è migliorato nel tuo prompt."
-          }
-        },
+        "description": "Chiarisci il compito e il formato della risposta nel prompt. Leggi le spiegazioni quando disponibili.",
         "example": "Gestisci i social di una scuola online.",
         "bar": "Prompt migliorato",
         "changes": "4 modifiche",
@@ -430,9 +435,7 @@
         "tagline": "Messaggi al cliente",
         "description": "Scrivi aggiornamenti sul progetto con il tono giusto.",
         "example": "Certo. Il blog è fuori dall’ambito concordato. Ti mando un preventivo oggi.",
-        "update": "Aggiornamento",
         "replyDraft": "Bozza di risposta",
-        "prepaidRequest": "Richiesta di pagamento anticipato",
         "incoming": "Possiamo aggiungere un blog e finire una settimana prima?"
       },
       "acceptanceBuilder": {
@@ -616,11 +619,11 @@
       "lead": "Lavora con i clienti dal brief alla consegna. Risultati di solito in 10–40 secondi."
     },
     "ai": {
-      "lead": "Riassumi un documento lungo e rendi più preciso un prompt. Risultati di solito in 10–40 secondi.",
+      "lead": "Cogli i punti chiave di un articolo o di un PDF e perfeziona la richiesta all’IA.",
       "collection": "Dal documento al prompt definitivo",
       "collectionLead": "Riassumi il documento e incolla la sintesi nel prompt come contesto. Puoi anche usare i due strumenti separatamente.",
       "documentSummary": {
-        "step": "Estrai dal documento i punti chiave, i numeri e le attività da svolgere."
+        "step": "Apri un articolo o un PDF in Chrome e leggi il riassunto nel riquadro laterale."
       },
       "promptOptimizer": {
         "step": "Rendi più precisa la bozza del prompt con i dati del documento."
@@ -670,7 +673,77 @@
       "text": "Definisci i criteri di accettazione e verifica che il lavoro li rispetti.",
       "step": "Criteri di accettazione"
     },
-    "ai": "Trova scadenze e responsabili in un rapporto o trasforma un’idea in un prompt preciso.",
+    "ai": "Leggi il riassunto di un articolo o di un PDF in Chrome o trasforma un’idea in un prompt preciso.",
     "freelancer": "Analizza il brief, prepara una proposta, comunica i progressi e controlla il lavoro prima di consegnarlo."
+  },
+  "ProductGuide": {
+    "view": "Vedi esempio",
+    "install": "Installa estensione",
+    "store": "Apri nel Chrome Web Store",
+    "chrome": "L’estensione funziona in Chrome sul computer. Seleziona «Aggiungi» nello store. Se è già installata, aprila dal menu delle estensioni di Chrome.",
+    "how": "Come si usa",
+    "next": "Passaggio successivo",
+    "labels": {
+      "what": "Cosa otterrai",
+      "prepared": "L’esempio è già pronto. Puoi leggerlo e copiarlo senza un account e senza consumare la quota gratuita.",
+      "input": "Esempio di input",
+      "output": "Risultato",
+      "copy": "Copia",
+      "copied": "Copiato",
+      "manual": "Copia non riuscita. Seleziona il risultato e copialo manualmente."
+    },
+    "steps": {
+      "briefDecoder": "Incolla la richiesta completa del cliente, anche se breve.\nConfronta l’analisi con la richiesta e cerca i dati mancanti per il preventivo.\nFai le domande al cliente e completa il brief con le risposte.",
+      "proposalAi": "Descrivi il lavoro e il risultato atteso.\nAggiungi le esperienze pertinenti, il nome del cliente e il tono desiderato.\nVerifica i fatti, le scadenze e gli impegni prima di inviare la proposta.",
+      "clientUpdateWriter": "Scegli un aggiornamento, una risposta o una richiesta di acconto.\nDescrivi i progressi, incolla il messaggio del cliente o indica gli accordi sul pagamento.\nControlla tono, date e importi. Invia tu il messaggio.",
+      "acceptanceBuilder": "Per definire i criteri, inserisci il brief e il risultato atteso.\nChiarisci le ipotesi e concorda i criteri con il cliente.\nPer verificare il lavoro, inserisci i criteri e descrivi quanto è pronto. Esamina le differenze.",
+      "documentSummary": "Apri un articolo o un PDF in Chrome sul computer.\nFai clic sull’icona di Document Summary nel menu delle estensioni e scegli una modalità.\nLeggi il riassunto nel riquadro laterale e confrontalo con l’originale.",
+      "promptOptimizer": "Apri Prompt Optimizer dal menu delle estensioni di Chrome sul computer.\nInserisci la bozza e scegli «Migliora prompt».\nVerifica il risultato e le eventuali spiegazioni. Copia il prompt migliorato."
+    },
+    "examples": {
+      "brief": {
+        "input": "«Serve un nuovo sito per il nostro panificio. Moderno come quelli dei concorrenti. Riusciamo a pubblicarlo prima delle feste? Quanto costa?»",
+        "result": "Dati noti\n• Nuovo sito del panificio.\n• I siti concorrenti sono il riferimento visivo.\n\nLacune e rischi\nMancano pagine, funzioni e budget. «Prima delle feste» è vago. Un ritardo nelle foto può far slittare il lancio.\n\nDomande al cliente\n1. Quali pagine e funzioni per gli ordini online servono?\n2. Qual è la data esatta di lancio?\n3. Chi fornisce testi e foto?\n4. Qual è il budget previsto?\n\nBrief di lavoro\nCreare il sito del panificio. Concordare riferimenti, pagine, materiali e data prima del preventivo."
+      },
+      "proposal": {
+        "input": "Anna desidera una landing page in Figma con prenotazioni per il suo studio di yoga.\n\nEsperienza con piccole imprese di servizi. Tono cordiale.",
+        "result": "Ciao Anna,\n\nti propongo di progettare in Figma una pagina che permetta di prenotare subito dopo aver scelto il corso. Creo landing page per piccole imprese di servizi e curo in particolare le prenotazioni da smartphone.\n\nPrima ti mostrerò uno schema con gli orari e il pulsante di prenotazione. Dopo la tua approvazione preparerò i layout per computer e smartphone.\n\nCome gestisci oggi gli orari e le prenotazioni? Mi aiuterà a progettare il percorso.",
+        "note": "Inserisci un link a un progetto pertinente prima dell’invio."
+      },
+      "update": {
+        "label": "Aggiornamento",
+        "input": "Home page pronta per computer. Versione mobile venerdì. Mancano le foto del team.",
+        "result": "Ciao Anna,\n\nla home page per computer è pronta. Sto adattando il layout per smartphone e venerdì ti invierò entrambe le versioni per la verifica.\n\nPuoi inviarmi le foto del team entro giovedì così potrò inserirle?"
+      },
+      "reply": {
+        "label": "Bozza di risposta",
+        "input": "Anna chiede un blog e la consegna con una settimana di anticipo. Il preventivo copre solo la landing page.",
+        "result": "Ciao Anna, posso aggiungere il blog in una seconda fase. Oggi ti mando una stima dei costi e dei tempi.\n\nPer anticipare il lancio di una settimana, propongo di pubblicare prima la pagina e poi il blog. Che ne dici?"
+      },
+      "advance": {
+        "label": "Richiedi acconto",
+        "input": "Layout approvati. Acconto concordato del 50% prima dello sviluppo.",
+        "result": "Grazie per l’approvazione, Anna!\n\nPrima di iniziare lo sviluppo ti chiedo di versare l’acconto del 50% concordato, come da fattura inviata. Ti confermerò l’avvio appena riceverò il pagamento."
+      },
+      "draft": {
+        "label": "Definisci i criteri",
+        "input": "Definire i criteri per una pagina di yoga in Figma con orari e prenotazione.",
+        "result": "Consegna\nLink Figma ai layout per computer e smartphone.\n\nCriteri\n1. Il calendario indica nomi e orari dei corsi.\n2. Il pulsante di prenotazione è visibile accanto agli orari.\n3. Nel prototipo il pulsante apre il modulo.\n4. Gli orari sono leggibili sul telefono senza scorrimento orizzontale.\n\nIpotesi\nLo studio fornirà gli orari aggiornati.\n\nDomande aperte\nDove indirizzare le prenotazioni? Quali dimensioni dello schermo prevedere?"
+      },
+      "check": {
+        "label": "Verifica il lavoro",
+        "input": "Verificare orari, pulsante, link e versione mobile.\n\nIl layout per computer mostra nomi e orari. Il pulsante è accanto agli orari ma senza link.",
+        "result": "Esito — lavoro parzialmente conforme.\n\n1. Nomi e orari presenti.\n2. Pulsante visibile.\n3. Il modulo non si apre.\n4. Manca il layout mobile. Leggibilità da verificare.\n\nCorrezioni\nCollegare il pulsante al modulo, aggiungere il layout mobile e verificare gli orari su uno schermo stretto."
+      },
+      "summary": {
+        "input": "Articolo sul progetto pilota con un assistente IA per il supporto\n\nDal 3 febbraio al 14 marzo l’assistente ha risolto da solo il 61% delle chat. Prima risposta in 20 secondi. Il team ha seguito i casi complessi. Prima del passaggio alle email va aggiornata la guida ai resi.",
+        "result": "1. L’IA ha risolto il 61% delle chat senza intervento umano.\n2. Prima risposta in 20 secondi e casi complessi affidati al team.\n3. La guida ai resi va aggiornata prima di passare alle email."
+      },
+      "prompt": {
+        "input": "Scrivi un post Instagram sull’inizio del corso.",
+        "result": "Gestisci i social di una scuola online. Annuncia su Instagram l’avvio di un corso per principianti.\n\n• Spiega cosa impareranno gli allievi.\n• Usa solo i dati della descrizione del corso. Chiedi la data o il link se mancano.\n• Concludi con un invito a iscriversi.\n\nUsa un tono cordiale, senza esagerare. Restituisci solo il testo del post.",
+        "note": "Ora sono chiari ruolo, pubblico, fonte dei dati e formato. Il prompt indica anche come gestire le informazioni mancanti."
+      }
+    }
   }
 }
