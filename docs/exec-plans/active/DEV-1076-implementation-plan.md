@@ -15,13 +15,21 @@ Follow [ADR 0005](../../architecture/decisions/0005-external-billing-boundary.md
 
 ## Step 1 — Reproduce the timeout and characterize selection
 
+### Check claim latency
+
 Run the [opt-in claim benchmark](../../../apps/api/tests/benchmark_billing_work_claim.py)
-against the unchanged selector and the candidate with the same harness and
-synthetic data on isolated PostgreSQL 18.4. DEV-1076(`f38511ff`) contains
-the harness with the baseline selector. Use the worker pool with four
-connections, no overflow, 2 s pool and lock timeouts, a 10 s statement
-timeout and JIT enabled. Measure the full `claim_work()` call through commit
-or empty return, without task execution or HTTP.
+on [isolated PostgreSQL 18.4](../../engineering/TESTING.md#test-environment-and-server-lifecycle).
+The current benchmark prints median and p95 latency for each case, size
+and lane. It does not save raw samples or query plans.
+
+```bash
+npm run test:api:postgres -- --workers 1 --pytest-args apps/api/tests/benchmark_billing_work_claim.py -s
+```
+
+The worker pool uses four connections, no overflow, 2 s pool and lock
+timeouts, a 10 s statement timeout and JIT enabled. The benchmark times
+the full `claim_work()` call through commit or empty return, without task
+execution or HTTP.
 
 Use 100, 1,000 and 5,000 subscriptions. The five cases at each size are
 15 ready reconciliations, many ready, blocked or filtered leaders with
@@ -30,17 +38,20 @@ Start two urgent callers and one normal caller together in independent
 sessions. Run one warm-up and 20 measured waves per case, restoring the
 initial queue state between waves.
 
+### Reproduce the before/after query plans
+
+Run the same command at DEV-1076(`8ba0a5b9`) for the baseline selector
+and at DEV-1076(`545fdb35`) for the optimized selector. Only the query
+differs between these revisions. Both use the same diagnostic benchmark,
+which saves raw samples (`waves.jsonl`), per-case summaries (`summary.json`)
+and `EXPLAIN (ANALYZE, BUFFERS, SETTINGS)` plans for both lanes under
+`.harness/dev1076/<timestamp>/`. It collects plans separately from timing.
+
 Compare median, p95, timeouts, correct claims, empty results and claims
-per second. Collect bound `EXPLAIN (ANALYZE, BUFFERS, SETTINGS)` plans for
-both lanes separately from timing. Compare scan loops, buffers and JIT cost.
-Record any relaxed timeout or JIT-off run as a separate diagnostic.
-The harness saves samples and plans under the ignored `.harness/dev1076/`.
+per second. Compare scan loops, buffers and JIT cost in the plans.
+Keep relaxed-timeout and JIT-off diagnostics separate from the timed runs.
 Run the PostgreSQL regressions on the base to characterize the selection
 and ownership rules before changing the query.
-
-```bash
-npm run test:api:postgres -- --workers 1 --pytest-args apps/api/tests/benchmark_billing_work_claim.py -s
-```
 
 ## Step 2 — Reduce repeated work in the locking query
 
