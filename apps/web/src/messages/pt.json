@@ -274,7 +274,43 @@
       "note": "Usos gratuitos em cada ferramenta, sem cartão."
     }
   },
+  "ProductConditions": {
+    "title": "Condições",
+    "buyPackage": "Comprar pacote",
+    "subscribe": "Assinar",
+    "continue": "Continuar a compra",
+    "checking": "Verificando se há uma compra em andamento…",
+    "unknown": "Não foi possível verificar se há uma compra em andamento.",
+    "retryPurchase": "Verificar a compra novamente",
+    "loading": "Carregando a cota gratuita…",
+    "failed": "Não foi possível carregar a cota gratuita.",
+    "unavailable": "As informações sobre a cota gratuita estão indisponíveis no momento",
+    "retry": "Consultar a cota novamente",
+    "scenario_run": "Grátis para visitantes — {count, plural, one {# execução bem-sucedida} other {# execuções bem-sucedidas}} com resultado publicado.",
+    "improvement": "Grátis por instalação — {count, plural, one {# melhoria} other {# melhorias}} por mês.",
+    "product": "Todos os modos compartilham esta cota.",
+    "scenario": "Cada modo tem sua própria cota.",
+    "lifetime": "A cota não é renovada.",
+    "calendar_day": "Renovação diária à meia-noite UTC.",
+    "calendar_week": "Renovação às segundas-feiras à meia-noite UTC.",
+    "calendar_month": "Renovação no primeiro dia de cada mês à meia-noite UTC.",
+    "monthly": "A cota é renovada mensalmente à meia-noite, no horário de Moscou, no dia da instalação ou no último dia do mês se a data não existir.",
+    "languages": "Idiomas da interface — {list}.",
+    "privacy": "Ao usar a ferramenta, seu conteúdo é enviado ao serviço e ao provedor de IA. Não envie senhas, chaves nem dados de cartões de pagamento.",
+    "draft": "Política de privacidade (rascunho em russo)",
+    "usage": {
+      "briefDecoder": "Analise a solicitação do cliente e esclareça os requisitos no navegador.",
+      "proposalAi": "Prepare uma proposta para o cliente no navegador.",
+      "clientUpdateWriter": "No navegador, escreva uma atualização do projeto, um rascunho de resposta ou um pedido de adiantamento.",
+      "acceptanceBuilder": "No navegador, defina os critérios de aceitação ou confira se o trabalho atende a esses critérios.",
+      "documentSummary": "Abra um artigo ou PDF no Chrome e escolha um modo na extensão. Leia o resultado no painel lateral.",
+      "promptOptimizer": "Use a extensão do Chrome para melhorar um prompt e conferir as explicações das alterações quando disponíveis."
+    }
+  },
   "CatalogPreview": {
+    "checkAvailability": "Verificar disponibilidade novamente",
+    "packageQuantity": "Unidades do pacote",
+    "purchaseUnavailable": "Compra indisponível no momento.",
     "partial": "Algumas condições de compra estão temporariamente indisponíveis.",
     "loading": "Carregando condições de compra…",
     "empty": "Nenhum produto ativo disponível.",
@@ -355,48 +391,17 @@
         "name": "Document Summary",
         "type": "Extensão do Chrome",
         "tagline": "Resumo do documento",
-        "description": "Extrai pontos principais, números, datas e tarefas com responsáveis de um documento longo.",
-        "detail": {
-          "previewCaption": "Documentos e seus resumos",
-          "focus": {
-            "title": "Resumos de documentos",
-            "description": "O objetivo principal é ajudar você a obter o resumo de um documento."
-          },
-          "context": {
-            "title": "Documentos e páginas da web",
-            "description": "A extensão é voltada ao trabalho com documentos e páginas da web."
-          },
-          "approach": {
-            "title": "Menos etapas manuais",
-            "description": "Ajuda você a obter um resumo sem etapas manuais desnecessárias."
-          }
-        },
+        "description": "Leia o resumo de um artigo ou PDF no painel lateral do Chrome.",
         "example": "Piloto bem-sucedido. 61% das conversas resolvidas sem agente, resposta em 20 segundos.",
         "bar": "Resumo",
-        "update": "Atualizar a base até 20 de março",
-        "decision": "Decidir sobre e-mail até 25 de março",
-        "summary": "6 números · 3 tarefas"
+        "update": "A equipe cuidou dos casos complexos.",
+        "decision": "Falta atualizar as orientações de devolução antes de usar o e-mail."
       },
       "promptOptimizer": {
         "name": "Prompt Optimizer",
         "type": "Extensão do Chrome",
         "tagline": "Melhoria de prompt",
-        "description": "Adiciona papel, fatos, requisitos e formato de resposta e mostra as alterações.",
-        "detail": {
-          "previewCaption": "Prompts e sua melhoria",
-          "focus": {
-            "title": "Prompts melhores",
-            "description": "Uma ferramenta para melhorar a formulação dos seus pedidos à IA."
-          },
-          "context": {
-            "title": "Uma interface familiar",
-            "description": "Os prompts são melhorados diretamente na interface que você já usa."
-          },
-          "approach": {
-            "title": "Mudanças visíveis",
-            "description": "A extensão mostra exatamente o que melhorou no seu prompt."
-          }
-        },
+        "description": "Deixe claros a tarefa e o formato da resposta no prompt. Confira as explicações quando disponíveis.",
         "example": "Você cuida das redes sociais de uma escola online.",
         "bar": "Prompt melhorado",
         "changes": "4 alterações",
@@ -421,7 +426,7 @@
         "name": "ProposalAI",
         "tagline": "Propostas para clientes",
         "description": "Crie uma proposta com base no briefing e na sua experiência.",
-        "example": "Olá, Ana! Adoraria criar uma página para seu estúdio de ioga com agendamento fácil. Faço páginas no Figma para pequenas empresas…",
+        "example": "Olá, Anna! Adoraria criar uma página para seu estúdio de ioga com agendamento fácil. Faço páginas no Figma para pequenas empresas…",
         "bar": "Proposta",
         "tone": "Tom cordial"
       },
@@ -430,9 +435,7 @@
         "tagline": "Mensagens ao cliente",
         "description": "Escreva uma atualização do projeto no tom adequado.",
         "example": "Claro! O blog está fora do escopo combinado. Envio uma estimativa hoje.",
-        "update": "Atualização",
         "replyDraft": "Rascunho de resposta",
-        "prepaidRequest": "Pedido de pré-pagamento",
         "incoming": "Podemos adicionar um blog e terminar uma semana antes?"
       },
       "acceptanceBuilder": {
@@ -616,11 +619,11 @@
       "lead": "Trabalhe com o cliente do briefing à entrega. O resultado costuma ficar pronto em 10 a 40 segundos."
     },
     "ai": {
-      "lead": "Resuma um documento longo e torne o prompt mais preciso. O resultado costuma ficar pronto em 10 a 40 segundos.",
+      "lead": "Veja o essencial de um artigo ou PDF e refine seu pedido à IA.",
       "collection": "Do documento ao prompt final",
       "collectionLead": "Resuma o documento e cole o resumo no prompt como contexto. Você também pode usar cada ferramenta separadamente.",
       "documentSummary": {
-        "step": "Extraia as ideias principais, os números e as tarefas do documento."
+        "step": "Abra um artigo ou PDF no Chrome e leia o resumo no painel lateral."
       },
       "promptOptimizer": {
         "step": "Use os fatos do documento para tornar o rascunho do prompt mais preciso."
@@ -670,7 +673,77 @@
       "text": "Defina os critérios de aceitação e verifique se o trabalho atende a eles.",
       "step": "Critérios de aceitação"
     },
-    "ai": "Encontre prazos e responsáveis em um relatório ou transforme uma ideia em um prompt preciso.",
+    "ai": "Leia o resumo de um artigo ou PDF no Chrome ou transforme uma ideia em um prompt preciso.",
     "freelancer": "Analise um briefing, crie uma proposta, informe o andamento do projeto e revise o trabalho antes da entrega."
+  },
+  "ProductGuide": {
+    "view": "Ver exemplo",
+    "install": "Instalar extensão",
+    "store": "Abrir na Chrome Web Store",
+    "chrome": "A extensão funciona no Chrome no computador. Selecione “Usar no Chrome” na loja. Se já instalou, abra a extensão pelo menu de extensões do Chrome.",
+    "how": "Como usar",
+    "next": "Próximo passo",
+    "labels": {
+      "what": "O que você vai receber",
+      "prepared": "Este exemplo já está pronto. Você pode ler e copiar sem conta e sem usar sua cota gratuita.",
+      "input": "Exemplo de entrada",
+      "output": "Resultado",
+      "copy": "Copiar",
+      "copied": "Copiado",
+      "manual": "Não foi possível copiar. Selecione o resultado e copie manualmente."
+    },
+    "steps": {
+      "briefDecoder": "Cole o pedido completo do cliente, mesmo que seja uma mensagem curta.\nCompare a análise com o pedido e veja o que falta para calcular o orçamento.\nFaça as perguntas ao cliente e complete o briefing com as respostas.",
+      "proposalAi": "Descreva a tarefa e o resultado esperado.\nAcrescente sua experiência relevante, o nome do cliente e o tom desejado.\nConfira os fatos, prazos e compromissos antes de enviar a proposta.",
+      "clientUpdateWriter": "Escolha uma atualização, uma resposta ou um pedido de adiantamento.\nIndique o progresso, cole a mensagem do cliente ou descreva as condições de pagamento.\nConfira o tom, as datas e os valores. Envie a mensagem por conta própria.",
+      "acceptanceBuilder": "Para definir critérios, informe o briefing e o resultado esperado.\nValide as premissas e combine os critérios com o cliente.\nPara verificar o trabalho, informe os critérios e descreva o que está pronto. Confira as diferenças.",
+      "documentSummary": "Abra um artigo ou PDF no Chrome no computador.\nClique no ícone do Document Summary no menu de extensões e escolha um modo.\nLeia o resumo no painel lateral e compare com o original.",
+      "promptOptimizer": "Abra o Prompt Optimizer pelo menu de extensões do Chrome no computador.\nDigite o rascunho e escolha “Melhorar prompt”.\nConfira o resultado e as explicações, se houver. Copie o prompt melhorado."
+    },
+    "examples": {
+      "brief": {
+        "input": "“Precisamos de um site novo para a padaria. Algo moderno, como o da concorrência. Dá para lançar antes das festas? Qual é o preço?”",
+        "result": "O que sabemos\n• A padaria precisa de um novo site.\n• Os sites da concorrência são a referência visual.\n\nLacunas e riscos\nFaltam páginas, funções e orçamento. “Antes das festas” é impreciso. Um atraso nas fotos pode adiar o lançamento.\n\nPerguntas ao cliente\n1. Quais páginas e recursos de pedidos online são necessários?\n2. Qual é a data exata de lançamento?\n3. Quem vai fornecer textos e fotos?\n4. Qual é o orçamento previsto?\n\nBriefing inicial\nCriar o site da padaria. Alinhar referências, escopo, materiais e data antes de calcular o preço."
+      },
+      "proposal": {
+        "input": "Anna quer uma landing page no Figma com reserva de aulas para seu estúdio de ioga.\n\nExperiência com pequenas empresas de serviços. Tom amigável.",
+        "result": "Olá, Anna!\n\nProponho criar no Figma uma página que permita reservar a aula logo após a escolha. Faço landing pages para pequenas empresas de serviços e dou atenção especial à reserva pelo celular.\n\nPrimeiro vou mostrar um esboço com os horários e o botão de reserva. Após a aprovação, preparo os layouts para computador e celular.\n\nComo você gerencia os horários e as reservas hoje? Isso vai me ajudar a planejar o fluxo.",
+        "note": "Inclua um link para um projeto relevante antes de enviar."
+      },
+      "update": {
+        "label": "Atualização",
+        "input": "Página inicial pronta para computador. Versão para celular na sexta. Faltam fotos da equipe.",
+        "result": "Olá, Anna!\n\nO layout da página inicial para computador está pronto. Estou adaptando a página para celular e vou enviar as duas versões para revisão na sexta-feira.\n\nPode me mandar as fotos da equipe até quinta para eu incluir no layout?"
+      },
+      "reply": {
+        "label": "Rascunho de resposta",
+        "input": "Anna pediu um blog e quer antecipar a entrega em uma semana. O orçamento cobre apenas a landing page.",
+        "result": "Olá, Anna! Posso incluir o blog em uma segunda etapa. Hoje envio uma estimativa de custo e prazo.\n\nPara antecipar o lançamento em uma semana, sugiro publicar a página primeiro e acrescentar o blog depois. Tudo bem para você?"
+      },
+      "advance": {
+        "label": "Pedir adiantamento",
+        "input": "Layouts aprovados. Adiantamento de 50% combinado antes do desenvolvimento.",
+        "result": "Obrigado pela aprovação, Anna!\n\nAntes de iniciar o desenvolvimento, peço o adiantamento de 50% combinado, conforme a fatura enviada. Confirmo o início assim que receber o pagamento."
+      },
+      "draft": {
+        "label": "Definir critérios",
+        "input": "Definir critérios para uma página de ioga no Figma com horários e reservas.",
+        "result": "Entrega\nLink do Figma com layouts para computador e celular.\n\nCritérios\n1. A grade mostra nomes e horários de início das aulas.\n2. O botão de reserva aparece ao lado dos horários.\n3. No protótipo, o botão abre o formulário.\n4. No celular, os horários ficam legíveis sem rolagem horizontal.\n\nPremissa\nO estúdio vai fornecer a grade atualizada.\n\nDúvidas\nPara onde vão as reservas? Quais tamanhos de tela devemos considerar?"
+      },
+      "check": {
+        "label": "Verificar trabalho",
+        "input": "Verificar grade, botão, link e versão para celular.\n\nO layout para computador mostra nomes e horários. O botão ao lado da grade está sem link.",
+        "result": "Veredito — trabalho parcialmente concluído.\n\n1. Nomes e horários presentes.\n2. Botão visível.\n3. O formulário não abre.\n4. Falta o layout para celular. Não foi possível verificar a leitura.\n\nCorreções\nVincular o botão ao formulário, incluir o layout para celular e conferir a grade em tela estreita."
+      },
+      "summary": {
+        "input": "Artigo sobre o piloto de um assistente de IA no suporte\n\nDe 3 de fevereiro a 14 de março, o assistente resolveu sozinho 61% dos chats. A primeira resposta levou 20 segundos. A equipe cuidou dos casos complexos. Antes de passar ao e-mail, é preciso atualizar o guia de devoluções.",
+        "result": "1. A IA resolveu 61% dos chats sem ajuda.\n2. A primeira resposta levou 20 segundos e a equipe tratou os casos complexos.\n3. O guia de devoluções precisa ser atualizado antes do uso por e-mail."
+      },
+      "prompt": {
+        "input": "Escreva um post no Instagram sobre o início do curso.",
+        "result": "Você cuida das redes sociais de uma escola online. Anuncie no Instagram o início de um curso para iniciantes.\n\n• Explique o que os alunos vão aprender.\n• Use apenas dados da descrição do curso. Se faltar a data ou o link, pergunte.\n• Termine com um convite para a inscrição.\n\nUse um tom amigável, sem exageros. Retorne apenas o texto do post.",
+        "note": "O papel, o público, a fonte dos dados e o formato ficaram claros. O prompt também explica como lidar com informações ausentes."
+      }
+    }
   }
 }

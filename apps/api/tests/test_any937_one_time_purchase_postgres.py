@@ -453,7 +453,19 @@ async def test_one_time_provisioning_recovers_or_parks(
             meaning=reviewed_meaning("proposal_ai", link.mapping_revision_id, offer.fingerprint, documents, terms),
         )
         if scenario == "published_product_name":
+            from app.composition.catalog import catalog_preview
+            from app.domains.catalog.router import present_product
             from app.domains.purchases.router import present_purchase, present_review
+
+            (preview,) = await catalog_preview(sources, config, session_factory=factory, product_id="proposal_ai")
+            package = present_product(preview).model_dump(mode="json")["offer"]
+            assert "periodic" not in package
+            assert package["one_time"] == {
+                "product_name": "Proposal Assistant",
+                "amount": "10.00",
+                "quantity": 7,
+                "unit": "generation",
+            }
 
             def reviewed_name() -> str | None:
                 return present_review(

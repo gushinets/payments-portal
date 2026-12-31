@@ -5,6 +5,20 @@ import { expect, test } from "./portal-test";
 import type { CatalogProductResponse, CatalogProductsResponse } from "../src/generated/api-contracts/types.gen";
 import { formatCatalogMoney } from "../src/features/catalog/format-money";
 import ru from "../src/messages/ru.json";
+import { simulatedProduct, proposalQuota } from "../tests/fixtures/catalog";
+
+test("a legacy price without published usage is unavailable even from a configured source", async ({ page }) => {
+  await page.route("**/api/catalog/free-quota/proposal_ai", (route) => route.fulfill({ json: proposalQuota }));
+  await page.route("**/api/catalog/products/proposal_ai", (route) =>
+    route.fulfill({ json: { ...simulatedProduct, kernel_provenance: "CONFIGURED_SOURCE" } }));
+  await page.goto("/ru/products/proposal_ai");
+  const main = page.getByRole("main");
+  await expect(main.getByText(ru.CatalogPreview.purchaseUnavailable)).toBeVisible();
+  await expect(main).not.toContainText("RUB");
+  await expect(main.getByText(ru.Purchase.guest)).toHaveCount(0);
+  await expect(main.getByRole("button", { name: ru.Purchase.buy })).toHaveCount(0);
+  await expect(main.locator('a[href*="/account?product="]')).toHaveCount(0);
+});
 
 test("ANY-709 Step 1 normal connection serves discovery and a live selected offer", async ({ page, request }, testInfo) => {
   test.skip(process.env.CATALOG_PREVIEW_ACCEPTANCE !== "1", "Human-configured connection and publication required");
@@ -30,14 +44,17 @@ test("ANY-709 Step 1 normal connection serves discovery and a live selected offe
   expect(product.offer?.revision_id).toBe(publication.mapping_revision_id);
   expect(product.offer?.billing_provenance).toBe("CONFIGURED_SOURCE");
   if (!product.offer) throw new Error("Current offer required");
+  expect(product.offer).not.toHaveProperty("periodic");
 
   await page.goto(`/ru/products/${encodeURIComponent(productId)}`);
   const main = page.getByRole("main");
-  await expect(main.getByText(productId, { exact: true }).last()).toBeVisible();
-  await expect(main.getByText(ru.CatalogPreview.unverified)).toBeVisible();
+  await expect(page).toHaveURL(new URL(`/ru/products/${encodeURIComponent(productId)}`, page.url()).href);
+  await expect(main.getByText(ru.CatalogPreview.purchaseUnavailable)).toBeVisible();
   await expect(main.getByText(formatCatalogMoney(product.offer.money.recurring_amount,
-    product.offer.money.currency, "ru"), { exact: true })).toBeVisible();
-  await expect(main.getByText(ru.CatalogPreview.quantity).locator("..")).toContainText(product.offer.commercial_quantity);
+    product.offer.money.currency, "ru"), { exact: true })).toHaveCount(0);
+  await expect(main.getByRole("button", { name: ru.Purchase.buy })).toHaveCount(0);
+  await expect(main.locator('a[href*="/account?product="]')).toHaveCount(0);
+  await expect(main.getByText(ru.CatalogPreview.quantity)).toHaveCount(0);
   await expect(main.getByText(ru.CatalogPreview.allowance)).toHaveCount(0);
   await expect(main.getByRole("progressbar")).toHaveCount(0);
   await page.getByRole("button", { name: ru.CookieBanner.acceptAction, exact: true }).click();
@@ -45,5 +62,5 @@ test("ANY-709 Step 1 normal connection serves discovery and a live selected offe
     .filter(({ impact }) => impact === "serious" || impact === "critical")).toEqual([]);
   await testInfo.attach("any709-step1-current-offer", { body: await page.screenshot({ fullPage: true }), contentType: "image/png" });
   await page.reload();
-  await expect(main.getByText(ru.CatalogPreview.unverified)).toBeVisible();
+  await expect(main.getByText(ru.CatalogPreview.purchaseUnavailable)).toBeVisible();
 });

@@ -150,6 +150,54 @@ for the affected recipient and user. Run `inspect-invalidation`, then
 `retry-invalidation` for a parked row on an active recipient and verify
 that the worker delivers the pending revision.
 
+## Public free quota (DEV-1089)
+
+The web adapter `getCatalogFreeQuota(productId)` calls only
+`GET /api/catalog/free-quota/{product_id}` on Portal. It omits credentials
+and uses the generated [Portal contract](../generated/openapi.json).
+Each request asks for one public policy, identical for guests and signed-in
+visitors. Discovery, commercial detail, LBX, purchase preflight, storage and
+personal balances are outside this read. No quotas are prefetched at startup
+or when listing products. Document Summary has no public source.
+
+Portal selects the protocol by product ID and uses the validated
+`backend_base_url` of its [configured owner](../contracts/product-backend-api/README.md#implemented-step-11-technical-sources-and-history)
+in the instance tenant and region. Empty or missing product scopes do not
+authorize a read. Only the [four Kernel products](platform-kernel.md#public-guest-quota-dev-1089)
+can use the legacy Kernel origin when the registry is absent.
+The separate bounded HTTP pool ignores environment proxies and redirects.
+Each GET sends no body, query, cookies, credentials, forwarded headers or
+visitor identifiers. Portal accepts only a 200 JSON response from that origin
+within `CATALOG_SOURCE_TIMEOUT_SECONDS` and `KERNEL_MAX_RESPONSE_BYTES`.
+
+Every success requires `product_id`, `source` (`kernel` or `prompt_tune`),
+`provenance`, `state` and `quota`. Label `SIMULATED` results as test data.
+`CONFIGURED_SOURCE` describes routing and gives no sales approval.
+
+- `confirmed` carries the source-specific quota object. Counts must be positive
+  integers representable exactly as JavaScript safe integers.
+- `no_policy` with `quota: null` requires an explicit Kernel null.
+- `legacy` with `quota: null` means a valid older PromptTune config omitted
+  `free_quota`. The amount is unknown. A fresh read can discover an upgrade.
+
+For `prompt_optimizer`, Portal reads `GET /v1/config` from PromptTune. Both
+versions require integer `prompt_input_max_chars`. Only `free_quota.limit_count`
+supplies the base grant. The other required fields are `unit: improvement`,
+`period: monthly` and `scope: installation`. Renewals follow the installation
+day at Moscow midnight, clamped to the last day of shorter months. Exclude
+email bonuses. Never fetch `/v1/limits` or infer a balance or renewal date.
+
+All responses use `Cache-Control: no-store`. Errors expose only `detail.code`.
+Retry independently with a fresh Portal GET. A failure supplies no amount.
+
+| HTTP | Code | Meaning |
+| --- | --- | --- |
+| 404 | `free_quota_unsupported` | Unsupported product ID, including `document_summary`. No peer request. |
+| 503 | `free_quota_not_configured` | No authorized owner or origin. No peer request. |
+| 404 | `free_quota_source_not_found` | The selected owner returned 404. |
+| 502 | `free_quota_invalid` | Invalid response, including redirects, wrong product, missing Kernel key, explicit PromptTune null or unsupported terms. |
+| 503 | `free_quota_unavailable` | Timeout, pool saturation, network failure, rate limiting or upstream 5xx. |
+
 ## Sign in through Portal
 
 1. Bind a fresh one-use `state`, PKCE verifier, expiry and validated local return

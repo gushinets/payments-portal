@@ -29,7 +29,10 @@ vi.mock("next/navigation", () => ({
   useSearchParams: () => new URLSearchParams(globalThis.__NEXT_SEARCH_PARAMS__ ?? "")
 }));
 
+export const replaceRoute = vi.fn();
+
 vi.mock("@/i18n/navigation", () => ({
+  useRouter: () => ({ replace: replaceRoute }),
   Link: ({
     href,
     locale,
@@ -69,6 +72,7 @@ beforeAll(() => {
 
 afterEach(() => {
   cleanup();
+  replaceRoute.mockClear();
   server.resetHandlers();
   window.localStorage.clear();
   window.sessionStorage.clear();

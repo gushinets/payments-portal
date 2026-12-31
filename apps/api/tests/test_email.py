@@ -194,6 +194,17 @@ def test_email_verification_url_keeps_token_in_fragment_only(
     assert token not in parsed_url.query
 
 
+@pytest.mark.parametrize("route_locale", SUPPORTED_ROUTE_LOCALES)
+def test_checkout_product_is_encoded_once_in_the_verification_fragment(route_locale: RouteLocale) -> None:
+    token = "test-token&product=other"
+    product = "Заявка +/%2F?item=1#billing&purchaseUnavailable=1"
+    link = email_verification_email.build_email_verification_url(token, route_locale, checkout_product_id=product)
+    parsed = urlsplit(link)
+    assert parsed.path == f"/{route_locale}/verify-email"
+    assert not parsed.query
+    assert parse_qs(parsed.fragment) == {"token": [token], "product": [product]}
+
+
 def test_email_verification_templates_cover_supported_locales_exactly() -> None:
     assert set(email_verification_email.EMAIL_VERIFICATION_TEMPLATES) == set(SUPPORTED_ROUTE_LOCALES)
 

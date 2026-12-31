@@ -11,8 +11,10 @@ from app.composition.catalog_discovery import CatalogDiscovery, discovery_policy
 from app.core.settings import Settings
 from app.core.errors import AppError
 from app.domains.catalog.contracts import SourceProvenance
+from app.domains.catalog.free_quota import FREE_QUOTA_SOURCES
 from app.domains.catalog.technical_source import LEGACY_KERNEL_OWNERSHIP, TechnicalOwnership
 from app.infrastructure.preflight import PreflightAdmission, PreflightCleanupPending, PreflightPolicy
+from app.integrations.free_quota import PublicQuotaClient
 from app.integrations.kernel.client import KernelNotConfigured, ManifestConnection, PlatformKernelClient
 from app.integrations.lbx.client import LbxServerClient
 
@@ -31,6 +33,7 @@ class TechnicalSource:
     ownership: TechnicalOwnership
     products: frozenset[str] | None
     client: PlatformKernelClient
+    origin: str | None = None
 
 
 @dataclass(frozen=True)
@@ -42,6 +45,12 @@ class SourceResources:
     billing: PreflightAdmission | None = None
     technical_sources: tuple[TechnicalSource, ...] = ()
     discovery: CatalogDiscovery | None = None
+    public_quota: PublicQuotaClient | None = None
+    legacy_kernel_origin: str | None = None
+    kernel_mock_enabled: bool = False
+
+    def _legacy_source(self) -> TechnicalSource:
+        return TechnicalSource(LEGACY_KERNEL_OWNERSHIP, None, self.require_kernel(), self.legacy_kernel_origin)
 
     def technical_source(self, product_id: str, *, expected: TechnicalOwnership | None = None) -> TechnicalSource:
         if self.technical_sources:
@@ -51,7 +60,7 @@ class SourceResources:
             if source is None:
                 raise TechnicalSourceNotFound()
         else:
-            source = TechnicalSource(LEGACY_KERNEL_OWNERSHIP, None, self.require_kernel())
+            source = self._legacy_source()
         if expected is not None and source.ownership != expected:
             raise TechnicalSourceRefused()
         return source
@@ -59,7 +68,7 @@ class SourceResources:
     def discovery_sources(self) -> tuple[TechnicalSource, ...]:
         if self.technical_sources:
             return tuple(source for source in self.technical_sources if source.products is None or source.products)
-        return (TechnicalSource(LEGACY_KERNEL_OWNERSHIP, None, self.require_kernel()),)
+        return (self._legacy_source(),)
 
     def require_kernel(self) -> PlatformKernelClient:
         if self.kernel is None:
@@ -108,6 +117,7 @@ def build_manifest_clients(
                 transport=transport,
                 max_connections=max_connections if not limit_discovery_only or consumer.allowed_products else None,
             ),
+            origin=consumer.backend_base_url,
         )
         for consumer in configuration.backend_consumers
     )
@@ -120,6 +130,7 @@ async def source_resources(
     *,
     kernel_transport: httpx.AsyncBaseTransport | None = None,
     lbx_transport: httpx.AsyncBaseTransport | None = None,
+    public_quota_transport: httpx.AsyncBaseTransport | None = None,
 ) -> AsyncIterator[SourceResources]:
     """Compose once per app lifespan or normal operator CLI operation.
 
@@ -154,7 +165,23 @@ async def source_resources(
     )
     lbx_error = configuration.lbx_configuration_error
     lbx = LbxServerClient(configuration, transport=lbx_transport) if lbx_error is None else None
-    resources = SourceResources(admission, kernel, lbx, lbx_error, billing, technical_sources)
+    has_public_source = (
+        any(consumer.allowed_products.intersection(FREE_QUOTA_SOURCES) for consumer in configuration.backend_consumers)
+        if technical_sources
+        else kernel is not None
+    )
+    public_quota = PublicQuotaClient(configuration, transport=public_quota_transport) if has_public_source else None
+    resources = SourceResources(
+        admission,
+        kernel,
+        lbx,
+        lbx_error,
+        billing,
+        technical_sources,
+        public_quota=public_quota,
+        legacy_kernel_origin=configuration.kernel_base_url,
+        kernel_mock_enabled=configuration.kernel_mock_enabled,
+    )
     discovery = (
         CatalogDiscovery(
             resources.discovery_sources(),
@@ -171,6 +198,8 @@ async def source_resources(
         drains = [billing.aclose(), admission.aclose()]
         if discovery is not None:
             drains.append(discovery.aclose())
+        if public_quota is not None:
+            drains.append(public_quota.aclose())
         for result in await asyncio.gather(*drains, return_exceptions=True):
             if isinstance(result, BaseException):
                 raise result

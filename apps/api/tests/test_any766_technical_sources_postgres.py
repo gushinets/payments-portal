@@ -631,6 +631,8 @@ async def test_catalog_to_purchase_survives_unrelated_backend_outage(
             reviewed = await client.post("/api/purchases/review", json={"product_id": product_id})
             assert reviewed.status_code == 200
             current = reviewed.json()
+            assert detail.json()["offer"]["periodic"] == {"quantity": technical.quantity, "unit": technical.unit}
+            assert current["technical_terms"]["offer"] == technical.model_dump(mode="json")
             meaning = {
                 "product_id": product_id,
                 "revision_id": current["revision_id"],

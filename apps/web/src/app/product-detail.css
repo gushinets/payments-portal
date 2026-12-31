@@ -174,37 +174,38 @@
   font-size: 26px;
 }
 
-.product-readiness {
-  margin-top: 40px;
+.product-conditions {
+  display: grid;
+  gap: 16px;
+  justify-items: start;
+  overflow-wrap: anywhere;
+  margin-top: 32px;
   padding-top: 24px;
   border-top: 1px solid var(--border);
+  scroll-margin-top: 96px;
 }
 
-.product-readiness h2 {
+.product-conditions p {
   margin: 0;
-  color: var(--txt);
-  font-size: 16px;
-  line-height: 1.4;
-}
-
-.product-readiness-grid {
-  display: grid;
-  grid-template-columns: repeat(3, minmax(0, 1fr));
-  gap: 24px;
-  margin: 18px 0 0;
-  font-size: 12px;
   line-height: 1.6;
 }
 
-.product-readiness-grid dt {
-  margin-bottom: 6px;
-  color: var(--txt);
-  font-weight: 600;
+.product-conditions h2 {
+  margin: 0;
 }
 
-.product-readiness-grid dd {
-  margin: 0;
-  color: var(--txt2);
+.product-conditions p a {
+  text-decoration: underline;
+}
+
+.product-conditions button {
+  margin-top: 12px;
+}
+
+@media (max-width: 520px) {
+  .product-conditions button {
+    width: 100%;
+  }
 }
 
 .approved-offer-detail,

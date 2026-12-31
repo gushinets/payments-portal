@@ -877,6 +877,16 @@
           "period": {
             "$ref": "#/components/schemas/CatalogPeriod"
           },
+          "periodic": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/CatalogPeriodicAllowance"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
           "prepaid": {
             "title": "Prepaid",
             "type": "boolean"
@@ -968,6 +978,29 @@
           "anchor"
         ],
         "title": "CatalogPeriod",
+        "type": "object"
+      },
+      "CatalogPeriodicAllowance": {
+        "properties": {
+          "quantity": {
+            "maximum": 9007199254740991.0,
+            "minimum": 0.0,
+            "title": "Quantity",
+            "type": "integer"
+          },
+          "unit": {
+            "maxLength": 1024,
+            "minLength": 1,
+            "pattern": "\\S",
+            "title": "Unit",
+            "type": "string"
+          }
+        },
+        "required": [
+          "quantity",
+          "unit"
+        ],
+        "title": "CatalogPeriodicAllowance",
         "type": "object"
       },
       "CatalogProductResponse": {
@@ -1100,7 +1133,22 @@
       },
       "EmailVerificationRequest": {
         "additionalProperties": false,
-        "properties": {},
+        "properties": {
+          "checkout_product_id": {
+            "anyOf": [
+              {
+                "maxLength": 1024,
+                "minLength": 1,
+                "pattern": "\\S",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Checkout Product Id"
+          }
+        },
         "title": "EmailVerificationRequest",
         "type": "object"
       },
@@ -1118,6 +1166,58 @@
         "title": "EmailVerificationRequestResponse",
         "type": "object"
       },
+      "FreeQuotaErrorCode": {
+        "enum": [
+          "free_quota_unsupported",
+          "free_quota_not_configured",
+          "free_quota_source_not_found",
+          "free_quota_invalid",
+          "free_quota_unavailable"
+        ],
+        "title": "FreeQuotaErrorCode",
+        "type": "string"
+      },
+      "FreeQuotaErrorDetail": {
+        "properties": {
+          "code": {
+            "$ref": "#/components/schemas/FreeQuotaErrorCode"
+          }
+        },
+        "required": [
+          "code"
+        ],
+        "title": "FreeQuotaErrorDetail",
+        "type": "object"
+      },
+      "FreeQuotaErrorResponse": {
+        "properties": {
+          "detail": {
+            "$ref": "#/components/schemas/FreeQuotaErrorDetail"
+          }
+        },
+        "required": [
+          "detail"
+        ],
+        "title": "FreeQuotaErrorResponse",
+        "type": "object"
+      },
+      "FreeQuotaSource": {
+        "enum": [
+          "kernel",
+          "prompt_tune"
+        ],
+        "title": "FreeQuotaSource",
+        "type": "string"
+      },
+      "FreeQuotaState": {
+        "enum": [
+          "confirmed",
+          "no_policy",
+          "legacy"
+        ],
+        "title": "FreeQuotaState",
+        "type": "string"
+      },
       "HTTPValidationError": {
         "properties": {
           "detail": {
@@ -1130,6 +1230,60 @@
         },
         "title": "HTTPValidationError",
         "type": "object"
+      },
+      "KernelFreeQuota": {
+        "additionalProperties": false,
+        "properties": {
+          "dimension": {
+            "$ref": "#/components/schemas/KernelQuotaDimension"
+          },
+          "limit_count": {
+            "exclusiveMinimum": 0.0,
+            "maximum": 9007199254740991.0,
+            "title": "Limit Count",
+            "type": "integer"
+          },
+          "period": {
+            "$ref": "#/components/schemas/KernelQuotaPeriod"
+          },
+          "quota_policy_id": {
+            "pattern": "\\S",
+            "title": "Quota Policy Id",
+            "type": "string"
+          },
+          "unit": {
+            "const": "scenario_run",
+            "title": "Unit",
+            "type": "string"
+          }
+        },
+        "required": [
+          "quota_policy_id",
+          "unit",
+          "limit_count",
+          "period",
+          "dimension"
+        ],
+        "title": "KernelFreeQuota",
+        "type": "object"
+      },
+      "KernelQuotaDimension": {
+        "enum": [
+          "product",
+          "scenario"
+        ],
+        "title": "KernelQuotaDimension",
+        "type": "string"
+      },
+      "KernelQuotaPeriod": {
+        "enum": [
+          "lifetime",
+          "calendar_day",
+          "calendar_week",
+          "calendar_month"
+        ],
+        "title": "KernelQuotaPeriod",
+        "type": "string"
       },
       "LegalEvidence": {
         "additionalProperties": false,
@@ -1700,6 +1854,80 @@
         "title": "ProductPaidStatus",
         "type": "string"
       },
+      "PromptTuneFreeQuota": {
+        "additionalProperties": false,
+        "properties": {
+          "limit_count": {
+            "exclusiveMinimum": 0.0,
+            "maximum": 9007199254740991.0,
+            "title": "Limit Count",
+            "type": "integer"
+          },
+          "period": {
+            "const": "monthly",
+            "title": "Period",
+            "type": "string"
+          },
+          "scope": {
+            "const": "installation",
+            "title": "Scope",
+            "type": "string"
+          },
+          "unit": {
+            "const": "improvement",
+            "title": "Unit",
+            "type": "string"
+          }
+        },
+        "required": [
+          "limit_count",
+          "unit",
+          "period",
+          "scope"
+        ],
+        "title": "PromptTuneFreeQuota",
+        "type": "object"
+      },
+      "PublicFreeQuotaResponse": {
+        "properties": {
+          "product_id": {
+            "title": "Product Id",
+            "type": "string"
+          },
+          "provenance": {
+            "$ref": "#/components/schemas/SourceProvenance"
+          },
+          "quota": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/KernelFreeQuota"
+              },
+              {
+                "$ref": "#/components/schemas/PromptTuneFreeQuota"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Quota"
+          },
+          "source": {
+            "$ref": "#/components/schemas/FreeQuotaSource"
+          },
+          "state": {
+            "$ref": "#/components/schemas/FreeQuotaState"
+          }
+        },
+        "required": [
+          "product_id",
+          "source",
+          "provenance",
+          "state",
+          "quota"
+        ],
+        "title": "PublicFreeQuotaResponse",
+        "type": "object"
+      },
       "PurchaseConfirmRequest": {
         "additionalProperties": false,
         "properties": {
@@ -2111,6 +2339,20 @@
       },
       "RegisterRequest": {
         "properties": {
+          "checkout_product_id": {
+            "anyOf": [
+              {
+                "maxLength": 1024,
+                "minLength": 1,
+                "pattern": "\\S",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Checkout Product Id"
+          },
           "email": {
             "format": "email",
             "title": "Email",
@@ -3343,6 +3585,78 @@
         "summary": "Widget Bootstrap",
         "tags": [
           "billing"
+        ]
+      }
+    },
+    "/api/catalog/free-quota/{product_id}": {
+      "get": {
+        "operationId": "free_quota_api_catalog_free_quota__product_id__get",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "product_id",
+            "required": true,
+            "schema": {
+              "title": "Product Id",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PublicFreeQuotaResponse"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/FreeQuotaErrorResponse"
+                }
+              }
+            },
+            "description": "Not Found"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          },
+          "502": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/FreeQuotaErrorResponse"
+                }
+              }
+            },
+            "description": "Bad Gateway"
+          },
+          "503": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/FreeQuotaErrorResponse"
+                }
+              }
+            },
+            "description": "Service Unavailable"
+          }
+        },
+        "summary": "Free Quota",
+        "tags": [
+          "catalog"
         ]
       }
     },

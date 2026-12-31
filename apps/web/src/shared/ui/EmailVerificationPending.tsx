@@ -15,10 +15,12 @@ import { transportErrorMessageKey } from "./transport-error";
 
 export function EmailVerificationPending({
   languageTag,
-  expectedSessionToken
+  expectedSessionToken,
+  getCheckoutProductId
 }: {
   languageTag: string;
   expectedSessionToken: string;
+  getCheckoutProductId?: () => string | undefined;
 }) {
   const { begin: beginOperation } = useSessionOperation();
   const t = useTranslations("EmailVerification");
@@ -40,7 +42,7 @@ export function EmailVerificationPending({
 
     setLoading(true);
     try {
-      await requestEmailVerification(sessionToken, languageTag);
+      await requestEmailVerification(sessionToken, languageTag, getCheckoutProductId?.());
       if (!operation.isCurrent()) {
         return;
       }

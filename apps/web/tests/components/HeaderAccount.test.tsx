@@ -2,6 +2,9 @@ import "@testing-library/jest-dom/vitest";
 import { act, cleanup, fireEvent, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import userEvent from "@testing-library/user-event";
+import { useState } from "react";
+import { EmailVerificationClient } from "@/features/email-verification";
+import { VerificationProductProvider } from "@/shared/session/verification-product";
 import ruMessages from "@/messages/ru.json";
 import {
   requestTimeoutMs,
@@ -88,6 +91,58 @@ describe("header account session", () => {
     cleanup();
     vi.useRealTimers();
     vi.unstubAllGlobals();
+  });
+
+  it.each([
+    ["/account", "product=second%2Bproduct&purchaseUnavailable=1", { checkout_product_id: "second+product" }],
+    ["/account", "product=one&product=two", {}],
+    ["/backend/authorize", "product=another", {}]
+  ] as const)("rechecks the active header resend context on %s?%s", async (pathname, query, body) => {
+    globalThis.__NEXT_INTL_PATHNAME__ = pathname;
+    window.history.replaceState({}, "", `/ru${pathname}?product=first`);
+    try {
+      const user = await openPendingVerification();
+      window.history.replaceState({}, "", `/ru${pathname}?${query}`);
+      fetchMock.mockResolvedValueOnce(jsonResponse({ status: "accepted" }));
+      await user.click(screen.getByRole("button", { name: ruMessages.EmailVerification.pending.resend }));
+      expect(fetchMock.mock.calls[2][1]?.body).toBe(JSON.stringify(body));
+    } finally {
+      window.history.replaceState({}, "", "/");
+    }
+  });
+
+  it("forgets the scrubbed letter when a plain verification screen replaces it in the same layout", async () => {
+    globalThis.__NEXT_INTL_PATHNAME__ = "/verify-email";
+    window.history.replaceState({}, "", "/ru/verify-email#token=test-letter&product=proposal_ai");
+    function VerificationScreens() {
+      const [visit, setVisit] = useState(1);
+      return <VerificationProductProvider>
+        <HeaderAccount languageTag="ru" />
+        <button onClick={() => setVisit(2)}>New visit</button>
+        <EmailVerificationClient key={visit} languageTag="ru" />
+      </VerificationProductProvider>;
+    }
+    const user = userEvent.setup();
+    fetchMock
+      .mockResolvedValueOnce(jsonResponse({ status: "authenticated", token: modalToken, user: unverifiedUser }))
+      .mockResolvedValueOnce(jsonResponse({ authenticated: true, user: unverifiedUser }))
+      .mockResolvedValueOnce(jsonResponse({ authenticated: true, user: unverifiedUser }))
+      .mockResolvedValueOnce(jsonResponse({ status: "accepted" }));
+    try {
+      renderWithIntl(<VerificationScreens />, { locale: "ru", messages: ruMessages });
+      await screen.findByText(ruMessages.EmailVerification.verify.signInWithToken);
+      await user.click(screen.getByRole("button", { name: "New visit" }));
+      await screen.findByText(ruMessages.EmailVerification.verify.signedOutWithoutToken);
+      await user.click(await screen.findByRole("button", { name: ruMessages.Auth.header.signIn }));
+      const dialog = within(screen.getByRole("dialog"));
+      await user.type(dialog.getByLabelText("Email"), unverifiedUser.email);
+      await user.type(dialog.getByLabelText("Пароль"), "password-123{Enter}");
+      await user.click(await dialog.findByRole("button", { name: ruMessages.EmailVerification.pending.resend }));
+      await dialog.findByText(ruMessages.EmailVerification.pending.accepted);
+      expect(fetchMock.mock.calls.at(-1)?.[1]?.body).toBe("{}");
+    } finally {
+      window.history.replaceState({}, "", "/");
+    }
   });
 
   it("keeps the dialog outside the disclosure and restores focus on Escape", async () => {

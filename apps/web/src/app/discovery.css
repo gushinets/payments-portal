@@ -135,7 +135,7 @@
   background: color-mix(in srgb, var(--product-accent) 7%, transparent);
 }
 
-.product-card__preview .preview__bar, .product-card__preview .preview__tabs {
+.product-card__preview .preview__bar {
   display: none;
 }
 /* Access and the action share the bottom row, so cards in one row line them up */

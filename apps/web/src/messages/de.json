@@ -274,7 +274,43 @@
       "note": "Jedes Tool kostenlos ausprobieren, ohne Kreditkarte."
     }
   },
+  "ProductConditions": {
+    "title": "Bedingungen",
+    "buyPackage": "Paket kaufen",
+    "subscribe": "Abonnieren",
+    "continue": "Kauf fortsetzen",
+    "checking": "Wir prüfen, ob bereits ein Kauf vorliegt…",
+    "unknown": "Ein bestehender Kauf konnte nicht geprüft werden.",
+    "retryPurchase": "Kauf erneut prüfen",
+    "loading": "Kostenloses Kontingent wird geladen…",
+    "failed": "Das kostenlose Kontingent konnte nicht geladen werden.",
+    "unavailable": "Informationen zum kostenlosen Kontingent sind derzeit nicht verfügbar",
+    "retry": "Kontingent erneut abrufen",
+    "scenario_run": "Kostenlos für Gäste — {count, plural, one {# erfolgreicher Durchlauf} other {# erfolgreiche Durchläufe}} mit veröffentlichtem Ergebnis.",
+    "improvement": "Kostenlos pro Installation — {count, plural, one {# Verbesserung} other {# Verbesserungen}} pro Monat.",
+    "product": "Alle Modi teilen sich dieses Kontingent.",
+    "scenario": "Jeder Modus hat ein eigenes Kontingent.",
+    "lifetime": "Das Kontingent wird nicht erneuert.",
+    "calendar_day": "Tägliche Erneuerung um Mitternacht UTC.",
+    "calendar_week": "Erneuerung montags um Mitternacht UTC.",
+    "calendar_month": "Erneuerung am Monatsersten um Mitternacht UTC.",
+    "monthly": "Monatliche Erneuerung am Tag der Installation um Mitternacht Moskauer Zeit. Fehlt dieser Tag, gilt der letzte Tag des Monats.",
+    "languages": "Sprachen der Benutzeroberfläche — {list}.",
+    "privacy": "Bei der Nutzung sendet das Tool Ihre Inhalte an den Dienst und den KI-Anbieter. Senden Sie keine Passwörter, Schlüssel oder Zahlungskartendaten.",
+    "draft": "Datenschutzerklärung (Entwurf auf Russisch)",
+    "usage": {
+      "briefDecoder": "Analysieren Sie im Browser eine Kundenanfrage und klären Sie die Aufgabe.",
+      "proposalAi": "Erstellen Sie im Browser ein Angebot für einen Kunden.",
+      "clientUpdateWriter": "Schreiben Sie im Browser einen Projektbericht, entwerfen Sie eine Antwort oder bitten Sie um eine Vorauszahlung.",
+      "acceptanceBuilder": "Erstellen Sie im Browser Abnahmekriterien oder prüfen Sie das Ergebnis anhand dieser Kriterien.",
+      "documentSummary": "Öffnen Sie einen Artikel oder ein PDF in Chrome und wählen Sie einen Modus in der Erweiterung. Das Ergebnis erscheint im Seitenbereich.",
+      "promptOptimizer": "Verbessern Sie mit der Chrome-Erweiterung einen Prompt und lesen Sie die Erläuterungen zu den Änderungen, sofern vorhanden."
+    }
+  },
   "CatalogPreview": {
+    "checkAvailability": "Verfügbarkeit erneut prüfen",
+    "packageQuantity": "Einheiten im Paket",
+    "purchaseUnavailable": "Kauf derzeit nicht möglich.",
     "partial": "Einige Kaufbedingungen sind vorübergehend nicht verfügbar.",
     "loading": "Kaufbedingungen werden geladen…",
     "empty": "Keine aktiven Produkte verfügbar.",
@@ -355,48 +391,17 @@
         "name": "Document Summary",
         "type": "Chrome-Erweiterung",
         "tagline": "Dokumentzusammenfassung",
-        "description": "Ermittelt Kernaussagen, Zahlen, Termine und Aufgaben mit Verantwortlichen im Dokument.",
-        "detail": {
-          "previewCaption": "Dokumente und ihre Zusammenfassungen",
-          "focus": {
-            "title": "Dokumentzusammenfassungen",
-            "description": "Das Hauptziel ist, Ihnen eine Zusammenfassung eines Dokuments zu erleichtern."
-          },
-          "context": {
-            "title": "Dokumente und Webseiten",
-            "description": "Die Erweiterung ist auf die Arbeit mit Dokumenten und Webseiten ausgerichtet."
-          },
-          "approach": {
-            "title": "Weniger manuelle Schritte",
-            "description": "Hilft Ihnen, eine Zusammenfassung ohne unnötige manuelle Schritte zu erhalten."
-          }
-        },
-        "example": "Pilot erfolgreich: 61 % der Anfragen ohne Agent, Antwortzeit 20 Sekunden.",
+        "description": "Lies die Zusammenfassung eines Artikels oder einer PDF-Datei in der Chrome-Seitenleiste.",
+        "example": "Die KI löste 61 % der Chats allein. Die erste Antwort kam nach 20 Sekunden.",
         "bar": "Zusammenfassung",
-        "update": "Wissensdatenbank bis 20. März aktualisieren",
-        "decision": "Bis 25. März über E-Mail entscheiden",
-        "summary": "6 Zahlen · 3 Aufgaben"
+        "update": "Schwierige Fälle blieben beim Team.",
+        "decision": "Vor dem Einsatz für E-Mails fehlen noch Infos zu Retouren."
       },
       "promptOptimizer": {
         "name": "Prompt Optimizer",
         "type": "Chrome-Erweiterung",
         "tagline": "Prompt verbessern",
-        "description": "Ergänzt Rolle, Fakten, Anforderungen und Ausgabeformat und zeigt die Änderungen.",
-        "detail": {
-          "previewCaption": "Prompts und ihre Verbesserung",
-          "focus": {
-            "title": "Bessere Prompts",
-            "description": "Ein Werkzeug, um die Formulierung Ihrer Anfragen an KI zu verbessern."
-          },
-          "context": {
-            "title": "Eine vertraute Oberfläche",
-            "description": "Prompts werden direkt in der Oberfläche verbessert, die Sie bereits verwenden."
-          },
-          "approach": {
-            "title": "Sichtbare Änderungen",
-            "description": "Die Erweiterung zeigt genau, was an Ihrem Prompt verbessert wurde."
-          }
-        },
+        "description": "Präzisiere Aufgabe und Ausgabeformat im Prompt. Sieh dir die Erläuterungen an, falls vorhanden.",
         "example": "Du betreust Social Media für eine Online-Schule.",
         "bar": "Verbesserter Prompt",
         "changes": "4 Änderungen",
@@ -421,7 +426,7 @@
         "name": "ProposalAI",
         "tagline": "Angebote erstellen",
         "description": "Erstelle ein Angebot aus dem Briefing und deiner Erfahrung.",
-        "example": "Hallo Anna, eine Landingpage für Ihr Yogastudio mit einfacher Kursbuchung passt gut zu mir. Ich gestalte in Figma Seiten für kleine Dienstleister…",
+        "example": "Hallo Anna, eine Landingpage für dein Yogastudio mit einfacher Kursbuchung passt gut zu mir. Ich gestalte in Figma Seiten für kleine Dienstleister…",
         "bar": "Vorschlag",
         "tone": "Ton: freundlich"
       },
@@ -430,9 +435,7 @@
         "tagline": "Kundennachrichten",
         "description": "Formuliere einen Projektbericht im passenden Ton.",
         "example": "Gerne. Der Blog geht über den vereinbarten Umfang hinaus. Ich sende heute eine Schätzung.",
-        "update": "Update",
         "replyDraft": "Antwortentwurf",
-        "prepaidRequest": "Vorauszahlungsanfrage",
         "incoming": "Können wir einen Blog ergänzen und eine Woche früher fertig werden?"
       },
       "acceptanceBuilder": {
@@ -616,11 +619,11 @@
       "lead": "Kundenprojekte vom Briefing bis zur Abgabe. Ergebnisse in der Regel in 10–40 Sekunden."
     },
     "ai": {
-      "lead": "Lange Dokumente auf das Wesentliche kürzen und Prompts präzisieren. Ergebnisse in der Regel in 10–40 Sekunden.",
+      "lead": "Erfasse das Wesentliche eines Artikels oder einer PDF-Datei und verfeinere deinen Prompt.",
       "collection": "Vom Dokument zum fertigen Prompt",
       "collectionLead": "Fassen Sie das Dokument zusammen und fügen Sie die Zusammenfassung als Kontext in den Prompt ein. Sie können beide Tools auch einzeln nutzen.",
       "documentSummary": {
-        "step": "Halten Sie die Kernaussagen, Zahlen und Aufgaben fest."
+        "step": "Öffne einen Artikel oder eine PDF-Datei in Chrome und lies die Zusammenfassung in der Seitenleiste."
       },
       "promptOptimizer": {
         "step": "Präzisieren Sie Ihren Prompt mit Fakten aus dem Dokument."
@@ -670,7 +673,77 @@
       "text": "Lege Abnahmekriterien fest und prüfe das Ergebnis daran.",
       "step": "Abnahmekriterien"
     },
-    "ai": "Finde Fristen und Zuständigkeiten im Bericht oder formuliere aus einer Idee einen präzisen Prompt.",
+    "ai": "Lies in Chrome die Kurzfassung eines Artikels oder einer PDF-Datei oder formuliere aus einer Idee einen präzisen Prompt.",
     "freelancer": "Prüfe ein Briefing, erstelle ein Angebot, berichte über Fortschritte und prüfe das Ergebnis vor der Übergabe."
+  },
+  "ProductGuide": {
+    "view": "Beispiel ansehen",
+    "install": "Erweiterung installieren",
+    "store": "Im Chrome Web Store öffnen",
+    "chrome": "Die Erweiterung läuft in Chrome auf dem Computer. Klicke im Store auf „Hinzufügen“. Schon installiert? Öffne sie über das Erweiterungsmenü in Chrome.",
+    "how": "So geht’s",
+    "next": "Nächster Schritt",
+    "labels": {
+      "what": "So sieht das Ergebnis aus",
+      "prepared": "Dieses Beispiel kannst du ohne Konto lesen und kopieren. Dein Freikontingent bleibt erhalten.",
+      "input": "Beispieleingabe",
+      "output": "Ergebnis",
+      "copy": "Kopieren",
+      "copied": "Kopiert",
+      "manual": "Kopieren fehlgeschlagen. Markiere das Ergebnis und kopiere es von Hand."
+    },
+    "steps": {
+      "briefDecoder": "Füge die ganze Kundenanfrage ein, auch eine kurze Nachricht.\nVergleiche die Analyse mit der Anfrage. Was fehlt für die Kalkulation?\nKläre die offenen Punkte und ergänze das Briefing mit den Antworten.",
+      "proposalAi": "Beschreibe Auftrag und Ziel.\nErgänze passende Erfahrungen, den Namen der Kontaktperson und den Ton.\nPrüfe Fakten, Termine und Zusagen vor dem Versand.",
+      "clientUpdateWriter": "Wähle Projektstand, Antwortentwurf oder Anzahlungsanfrage.\nBeschreibe den Fortschritt, füge die Nachricht ein oder nenne die Zahlungsvereinbarung.\nPrüfe Ton, Termine und Beträge. Versende die Nachricht selbst.",
+      "acceptanceBuilder": "Gib für den Kriterienentwurf Briefing und Ziel ein.\nKläre die Annahmen und stimme die Kriterien ab.\nGib zur Prüfung die vereinbarten Kriterien und den Arbeitsstand ein. Prüfe die Abweichungen.",
+      "documentSummary": "Öffne in Chrome am Computer einen Artikel oder eine PDF-Datei.\nKlicke im Erweiterungsmenü auf das Symbol von Document Summary und wähle einen Modus.\nLies die Zusammenfassung in der Seitenleiste und vergleiche sie mit dem Original.",
+      "promptOptimizer": "Öffne Prompt Optimizer im Erweiterungsmenü von Chrome am Computer.\nGib den Entwurf ein und wähle „Prompt verbessern“.\nPrüfe das Ergebnis und mögliche Erläuterungen. Kopiere den verbesserten Prompt."
+    },
+    "examples": {
+      "brief": {
+        "input": "„Wir brauchen eine neue Website für unsere Bäckerei. Modern wie bei der Konkurrenz. Schaffen wir das vor den Feiertagen? Bitte nennen Sie uns den Preis.“",
+        "result": "Bekannt\n• Neue Website für die Bäckerei.\n• Vorbild sind die Seiten der Konkurrenz.\n\nLücken und Risiken\nSeiten, Funktionen und Budget sind offen. „Vor den Feiertagen“ ist ungenau. Fehlende Fotos können den Start verzögern.\n\nRückfragen\n1. Welche Seiten und Bestellfunktionen brauchen Sie?\n2. Wann genau soll die Seite online gehen?\n3. Wer liefert Texte und Fotos?\n4. Welches Budget ist vorgesehen?\n\nArbeitsbriefing\nWebsite für die Bäckerei erstellen. Vor der Kalkulation Designvorbilder, Umfang, Inhalte und Starttermin abstimmen."
+      },
+      "proposal": {
+        "input": "Anna möchte eine Landingpage mit Kursbuchung für ihr Yogastudio in Figma.\n\nErfahrung mit kleinen Dienstleistern. Freundlicher Ton.",
+        "result": "Hallo Anna,\n\nich entwerfe gern in Figma eine Seite, auf der Besucher direkt nach der Kurswahl buchen können. Ich gestalte Landingpages für kleine Dienstleister und achte besonders auf einfache Buchungen am Handy.\n\nZuerst zeige ich dir eine Skizze mit Kursplan und Buchungsbutton. Nach deiner Freigabe erstelle ich die Entwürfe für Desktop und Handy.\n\nWie verwaltest du den Kursplan und die Buchungen bisher? Das hilft mir, den Ablauf zu planen.",
+        "note": "Ergänze vor dem Versand einen passenden Link zum Portfolio."
+      },
+      "update": {
+        "label": "Projektstand",
+        "input": "Startseite für Desktop fertig. Mobilversion am Freitag. Teamfotos fehlen.",
+        "result": "Hallo Anna,\n\ndie Desktopversion der Startseite ist fertig. Ich passe sie fürs Handy an und schicke dir am Freitag beide Versionen zur Prüfung.\n\nKannst du mir bis Donnerstag die Teamfotos schicken, damit ich sie noch einbauen kann?"
+      },
+      "reply": {
+        "label": "Antwortentwurf",
+        "input": "Anna möchte einen Blog und eine Woche früher starten. Das Angebot umfasst nur die Landingpage.",
+        "result": "Hallo Anna, den Blog kann ich in einer zweiten Phase ergänzen. Ich schicke dir heute eine Schätzung für Zeit und Kosten.\n\nDamit wir eine Woche früher online gehen können, würde ich zuerst die Landingpage veröffentlichen und den Blog nachreichen. Passt das?"
+      },
+      "advance": {
+        "label": "Anzahlung anfragen",
+        "input": "Entwürfe freigegeben. 50 % Anzahlung vor der Entwicklung vereinbart.",
+        "result": "Danke für die Freigabe, Anna!\n\nBitte überweise die vereinbarte Anzahlung von 50 % laut Rechnung. Sobald sie eingegangen ist, bestätige ich dir den Start der Entwicklung."
+      },
+      "draft": {
+        "label": "Kriterien erstellen",
+        "input": "Landingpage für ein Yogastudio in Figma mit Kursplan und Buchung. Abnahmekriterien gesucht.",
+        "result": "Lieferumfang\nFigma-Link mit Desktop- und Mobilentwurf.\n\nKriterien\n1. Kursnamen und Startzeiten stehen im Plan.\n2. Der Buchungsbutton steht neben dem Plan.\n3. Im Prototyp öffnet der Button das Formular.\n4. Der Plan ist mobil ohne horizontales Scrollen lesbar.\n\nAnnahme\nDas Studio liefert den aktuellen Plan.\n\nOffene Fragen\nWohin führt die Buchung? Welche Bildschirmgrößen sind relevant?"
+      },
+      "check": {
+        "label": "Arbeit prüfen",
+        "input": "Plan, Button, Formularlink und Mobilansicht prüfen.\n\nIn Figma stehen Namen und Zeiten im Desktopentwurf. Der Button daneben ist nicht verlinkt.",
+        "result": "Urteil — teilweise erfüllt.\n\n1. Kursnamen und Zeiten sind vorhanden.\n2. Der Button ist sichtbar.\n3. Das Formular öffnet sich nicht.\n4. Der Mobilentwurf fehlt. Die Lesbarkeit ist ungeprüft.\n\nKorrekturen\nFormular verlinken, Mobilansicht ergänzen und Plan auf einem schmalen Bildschirm prüfen."
+      },
+      "summary": {
+        "input": "Artikel zum Pilotversuch mit KI im Support\n\nVom 3. Februar bis 14. März löste der Assistent 61 % der Chats allein. Die erste Antwort kam nach 20 Sekunden. Schwierige Fälle gingen ans Team. Vor dem E-Mail-Einsatz braucht es aktuelle Infos zu Retouren.",
+        "result": "1. Die KI löste 61 % der Chats selbstständig.\n2. Die erste Antwort kam nach 20 Sekunden. Schwierige Fälle übernahm das Team.\n3. Für den E-Mail-Einsatz müssen die Retoureninfos aktualisiert werden."
+      },
+      "prompt": {
+        "input": "Schreib einen Instagram-Post zum Kursstart.",
+        "result": "Du betreust die sozialen Medien einer Onlineschule. Schreibe einen Instagram-Post zum Start eines Einsteigerkurses.\n\n• Erkläre, was die Teilnehmenden lernen.\n• Verwende nur Fakten aus der Kursbeschreibung. Frage nach, wenn Datum oder Link fehlen.\n• Lade am Ende zur Anmeldung ein.\n\nSchreibe freundlich und ohne Übertreibungen. Gib nur den Beitrag aus.",
+        "note": "Rolle, Zielgruppe, Faktenquelle und Ausgabeformat sind jetzt klar. Für fehlende Angaben gibt es eine Anweisung."
+      }
+    }
   }
 }

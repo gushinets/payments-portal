@@ -112,25 +112,6 @@
   color: var(--txt);
 }
 
-.preview__tabs {
-  display: flex;
-  gap: 6px;
-  flex-wrap: wrap;
-}
-
-.preview__tab {
-  padding: 2px 8px;
-  border-radius: var(--radius-pill);
-  border: 1px solid var(--border);
-  color: var(--showcase-secondary);
-  font-size: 11px;
-}
-
-.preview__tab--on {
-  border-color: var(--product-accent);
-  color: var(--product-accent);
-}
-
 .preview__foot {
   color: var(--product-accent);
   font-weight: var(--weight-semibold);

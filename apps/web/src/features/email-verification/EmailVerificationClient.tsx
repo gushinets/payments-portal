@@ -4,7 +4,7 @@ import { type ReactNode, useEffect, useRef, useState } from "react";
 import { LogOut, MailCheck } from "lucide-react";
 import { useTranslations } from "next-intl";
 import type { SessionUserResponse } from "@/generated/api-contracts/types.gen";
-import { Link } from "@/i18n/navigation";
+import { Link, useRouter } from "@/i18n/navigation";
 import {
   ApiError,
   confirmEmailVerification,
@@ -14,6 +14,8 @@ import {
   sessionStorageKey,
   submitAuth
 } from "@/shared/api/auth";
+import { checkoutFromParams, checkoutHref } from "@/shared/config/checkout";
+import { useVerificationProductHint } from "@/shared/session/verification-product";
 import {
   AuthForm,
   authErrorMessageKey,
@@ -44,14 +46,18 @@ export function EmailVerificationClient({
   const { begin: beginOperation, beginAuth } = useSessionOperation();
   const t = useTranslations("EmailVerification");
   const authT = useTranslations("Auth");
+  const router = useRouter();
   const verificationTokenRef = useRef("");
+  const [checkoutProductId, setCheckoutProductId] = useState<string>();
+  useVerificationProductHint(checkoutProductId);
+  const accountHref = checkoutProductId ? checkoutHref({ kind: "product", productId: checkoutProductId }) : "/account";
   const fragmentReadRef = useRef(false);
   const skipSessionRefreshRef = useRef(false);
   const [hasVerificationToken, setHasVerificationToken] = useState(false);
   const [verificationState, setVerificationState] =
     useState<VerificationState>({ status: "loading" });
   const [authError, setAuthError] = useState("");
-  const [verificationError, setVerificationError] = useState("");
+  const [verificationError, setVerificationError] = useState<EmailVerificationErrorMessageKey | "verify.missingToken" | "">("");
   const [loading, setLoading] = useState(false);
   const [sessionLoadAttempt, setSessionLoadAttempt] = useState(0);
 
@@ -61,10 +67,6 @@ export function EmailVerificationClient({
     if (!fragmentReadRef.current) {
       fragmentReadRef.current = true;
       const fragment = new URLSearchParams(window.location.hash.slice(1));
-      const verificationToken = fragment.get("token") ?? "";
-      verificationTokenRef.current = verificationToken;
-      setHasVerificationToken(Boolean(verificationToken));
-
       if (window.location.hash) {
         window.history.replaceState(
           window.history.state,
@@ -72,6 +74,10 @@ export function EmailVerificationClient({
           `${window.location.pathname}${window.location.search}`
         );
       }
+      verificationTokenRef.current = fragment.get("token") ?? "";
+      setHasVerificationToken(Boolean(verificationTokenRef.current));
+      const target = checkoutFromParams(fragment);
+      if (target.kind === "product") setCheckoutProductId(target.productId);
     }
 
     function acceptResult(id: number, token: string): boolean {
@@ -207,12 +213,16 @@ export function EmailVerificationClient({
 
     if (!sessionToken) {
       setVerificationState({ status: "signed_out" });
-      setVerificationError(t("errors.signInRequired"));
+      setVerificationError("errors.signInRequired");
+      return;
+    }
+    if (verificationState.status !== "authenticated" || sessionToken !== verificationState.sessionToken) {
+      retrySessionLoad();
       return;
     }
     if (!verificationToken) {
       setHasVerificationToken(false);
-      setVerificationError(t("verify.missingToken"));
+      setVerificationError("verify.missingToken");
       return;
     }
 
@@ -226,6 +236,7 @@ export function EmailVerificationClient({
       setHasVerificationToken(false);
       setVerificationState({ status: "verified" });
       notifySessionChanged();
+      if (checkoutProductId) router.replace(accountHref);
     } catch (requestError) {
       if (!operation.isCurrent()) {
         return;
@@ -235,7 +246,7 @@ export function EmailVerificationClient({
         notifySessionChanged();
         setVerificationState({ status: "signed_out" });
       }
-      setVerificationError(t(emailVerificationErrorMessageKey(requestError)));
+      setVerificationError(emailVerificationErrorMessageKey(requestError));
     } finally {
       if (operation.isLatest()) setLoading(false);
     }
@@ -255,7 +266,7 @@ export function EmailVerificationClient({
     return (
       <VerificationPanel title={t("verify.successTitle")}>
         <div className="notice">{t("verify.successDescription")}</div>
-        <Link className="btn-primary" href="/account">
+        <Link className="btn-primary" href={accountHref}>
           {t("verify.openAccount")}
         </Link>
       </VerificationPanel>
@@ -290,7 +301,7 @@ export function EmailVerificationClient({
               initialMode="login"
               modeOrder={["login"]}
               prompt={<p className="card-copy">{t("verify.signInWithToken")}</p>}
-              error={authError || verificationError}
+              error={authError || (verificationError && t(verificationError))}
               loading={loading}
               onBeforeSubmit={() => {
                 setAuthError("");
@@ -328,11 +339,17 @@ export function EmailVerificationClient({
     );
   }
 
+  const pending = <EmailVerificationPending
+    languageTag={languageTag}
+    expectedSessionToken={verificationState.sessionToken}
+    getCheckoutProductId={() => checkoutProductId}
+  />;
+
   if (!hasVerificationToken) {
     return (
       <section className="page-section compact auth-page-section">
         <div className="form-panel auth-page-panel">
-          <EmailVerificationPending languageTag={languageTag} expectedSessionToken={verificationState.sessionToken} />
+          {pending}
           <p className="card-copy">{t("verify.missingToken")}</p>
         </div>
       </section>
@@ -345,9 +362,10 @@ export function EmailVerificationClient({
       <p className="card-copy">{verificationState.user.email}</p>
       <div aria-live="polite">
         {verificationError ? (
-          <div className="notice error">{verificationError}</div>
+          <div className="notice error">{t(verificationError)}</div>
         ) : null}
       </div>
+      {checkoutProductId && !verificationState.user.email_verified && verificationError === "errors.invalidOrExpiredToken" && pending}
       <div className="hero-actions">
         <button
           className="btn-primary"

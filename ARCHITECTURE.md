@@ -259,8 +259,8 @@ Legal routes remain `/ru/privacy`, `/ru/consent-personal-data`, `/ru/offer`,
 `/ru/cancellation`, `/ru/cookies`, and `/ru/security`. `/[locale]/account` owns
 direct sign-in/registration and the product-centric authenticated cabinet; the
 header sign-in modal is retained. Product cards open local detail pages, and
-account CTAs enter `/[locale]/account`. Verified product/account controls review,
-confirm and resume the original held purchase; no product-execution URL is fabricated.
+purchase actions enter `/[locale]/account` with the selected product or purchase.
+Verified buyers review, confirm and resume purchases in the cabinet.
 
 The [presentation registry](apps/web/src/features/catalog/presentation.ts)
 defines the six public tools on Home C and the catalog. The browser filters
@@ -278,10 +278,12 @@ current LBX terms. Commercial reads use opaque source `product_id` values.
 PostgreSQL preserves immutable links and accepted purchase history. The former static
 `document-summary` and `prompt-optimizer` slugs belong to the historical 4F
 presentation and are not the current catalog identity source. Brief owned cards
-link to product details; incomplete accepted purchases remain resumable. Product
-details own review, consent and preparation. On a prepared product, the payment
-action opens `/[locale]/account?purchase=<id>#billing`. The cabinet uses a
-same-tab click once in the originating session. Every payment entry uses the same
+link to product details. Product pages read public free terms and the current
+offer independently. A separate verified-owner lookup selects the destination.
+New sales link to `/[locale]/account?product=<encoded-id>#billing`. Held purchases
+link to `/[locale]/account?purchase=<id>#billing` even when new sales are unavailable.
+The cabinet owns review, consent, preparation and recovery. An explicit payment
+click is required in the cabinet. Every payment entry uses the same
 original-purchase bootstrap and fresh proof before opening the shared Widget.
 ANY-715 reconciles subscription facts and recovers uncertain operations in the
 background. ANY-765 presents the separately committed paid projection, including

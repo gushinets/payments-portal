@@ -1,7 +1,7 @@
 # RU AnyToolAI Portal — As-Built 4F Handoff
 
 Status: authoritative implemented-product specification and deferred-step handoff
-Last updated: 2026-12-23
+Last updated: 2026-12-28
 
 This is the current implementation and its 4F history. For DEV-1041 work,
 follow the [planned product changes](../PRODUCT.md#planned-portal-redesign)
@@ -60,9 +60,9 @@ confirmation through the separate Region Resolver remains planned.
 | `/[locale]/workshops/freelancer` | Four tasks and the workflow from brief to delivery |
 | `/[locale]/workshops/ai` | Two tasks and the workflow from a document to a prompt |
 | `/[locale]/welcome` | About both workshops, static Brief Decoder example and links to the localized catalog |
-| `/[locale]/products/[product_id]` | Public details, current LBX offer when available for a confirmed identity, authenticated review, preparation and payment entry |
+| `/[locale]/products/[product_id]` | Prepared examples, instructions, public conditions and eligible account purchase links |
 | `/[locale]/pricing` | Localized presentation-only not-ready state and home/products navigation |
-| `/[locale]/account` | Direct sign-in/registration entry and product-centric authenticated cabinet |
+| `/[locale]/account` | Sign-in, registration, product checkout, consent, preparation and explicit payment in the authenticated cabinet |
 | `/[locale]/backend/authorize` | Sign-in and verified-email authorization for configured backend callbacks |
 | `/[locale]/forgot-password` | Password-reset email request |
 | `/[locale]/reset-password` | Password replacement from emailed reset link |
@@ -74,13 +74,15 @@ confirmation through the separate Region Resolver remains planned.
 | `/ru/cookies` | Cookie policy |
 | `/ru/security` | Information security policy |
 
-After a definitive `403 paid_access_denied`, the product link in Kernel opens the
-selected product with `?from=paid-start-denied`. If the catalog returns
-`404 catalog_product_not_found`, Portal opens `/[locale]/account?purchaseUnavailable=1`
-with a purchase-unavailable notice and guidance to check **My products**. A
-visible product stays on its card. An active offer enables the usual purchase
-entry, and a temporary catalog error offers Retry on the card. The query
-parameters control presentation only.
+After a definitive `403 paid_access_denied`, Kernel opens the selected product
+with `?from=paid-start-denied` (ANY-934). Only that marker together with
+`404 catalog_product_not_found` from the selected commercial detail replaces
+the page with `/[locale]/account?purchaseUnavailable=1&product=<encoded-id>#billing`.
+The cabinet shows the translated notice and checks the original product for
+a saved purchase even if another product is the only inventory item. This
+redirect is independent of quota and session responses. A quota miss, an
+ordinary catalog miss, an incomplete offer or a temporary error keeps the
+description visible. The cabinet validates ownership and eligibility again.
 
 `/` is the existing Accept-Language negotiation entry; explicit locale-prefixed
 URLs remain authoritative. Other unprefixed application paths are not
@@ -150,8 +152,8 @@ documents remain drafts.
 ## Primary journey and account states
 
 1. Guests and signed-in users open the same six cards on Home C and the
-   catalog. Each card opens local details. A current offer allows sign-in
-   or authenticated review. Previously saved purchases retain recovery.
+   catalog. Each card opens local details. A complete offer links to product
+   checkout. A known hold links to that exact purchase in the cabinet.
    The logo returns home. The header lists the Freelancer and AI workshops
    before the fixed `https://anytoolai.ru/ru/blog` link, language and account
    controls. A disclosure groups them at widths up to 1100px. The current
@@ -170,14 +172,19 @@ documents remain drafts.
    verification and resend actions when needed, and provides logout.
 5. A user can request a password-reset email, replace the password through the
    existing reset flow, and complete authenticated email verification.
-6. Each enabled, linked product shows current source-backed commercial terms.
-   The buyer reviews and accepts terms on the product page, which checks the
-   saved status of a pending purchase for a bounded period. On a prepared
-   purchase, the payment link opens the localized cabinet. In the same tab and
-   session, the cabinet uses that click to open the account-wide billing Widget
-   after verification. Opening the link in a new tab, visiting its URL directly
-   or reloading that URL selects the purchase and requires a separate click in
-   the cabinet. While the Widget loads, the cabinet displays the product and
+   Registration and resend from a product checkout include its ID in the
+   localized verification link's fragment. After explicit confirmation the
+   mail tab returns to that product in the cabinet and checks for a saved
+   purchase. The original tab can recheck verification and keeps any Kernel
+   unavailability notice. Older links keep the ordinary verification flow.
+6. A product shows a new-sale price only when the selected current offer
+   includes a confirmed usage allowance or a complete one-time package.
+   A verified buyer reviews and accepts terms in the localized cabinet.
+   The cabinet resolves the chosen product or exact
+   purchase and checks pending status for a bounded period. A prepared
+   product's continuation link selects that purchase. Only an explicit
+   payment action in the cabinet opens its account-wide billing Widget.
+   While the Widget loads, the cabinet displays the product and
    the verified agreement and seller for the selected purchase. The Widget can
    offer payment on other agreements in the same account.
    The buyer checks the agreement number and selects the displayed agreement
@@ -232,7 +239,7 @@ names and ownership decisions.
 | Legal pages, links, registration acceptance | Portal identity/legal boundary and canonical RU legal source; existing legal runtime and generated legal assets | Preserve now; legal documents remain drafts |
 | Product discovery and detail content | Portal owns the six presentations. Its API discovers enabled products and reads selected live LBX offers. PostgreSQL retains links and history. | The configured technical source owns commercial `product_id` values. Locale catalogs own the public copy and examples. |
 | Technical capability manifest and commercial catalog, tariffs, prices, periods, sellability | Each backend owns its technical capabilities. External Billing owns commercial truth. Portal stores immutable approved bindings and terms. | ANY-664 delivered historical v1 source reads/publication. ANY-709 Step 1 adds direct links, enabled-product discovery and live selected offers; genuine Kernel enablement remains gated; ANY-709 now supplies purchase admission |
-| Purchase/payment Widget entry | External Billing with Portal orchestration and generated contracts | The product page handles review and consent. The cabinet verifies the selected purchase before opening payment |
+| Purchase/payment Widget entry | External Billing with Portal orchestration and generated contracts | Product details link to the cabinet, which owns review, consent and preparation and verifies the selected purchase before opening payment |
 | Subscription/billing state | Step 7 preparation/history plus ANY-715 authoritative normalized observations with finite source trust | Preparation establishes purchase readiness. Reconciliation supplies subscription facts for paid-access derivation |
 | Provider reconciliation/recovery | ANY-715 embedded polling, GET-only recovery/inventory and provider-free deadlines over authoritative External Billing reads | Polling is the default. ANY-951 adds an [opt-in LBX first-activation webhook](../engineering/billing-background-operations.md#lbx-first-activation-webhook) that advances the existing reconciliation queue. |
 | Confirmed paid-access state and delivery | ANY-765 committed provider-neutral projection from shared authoritative observations | Local authenticated cabinet read, ANY-766 snapshot V3 and durable invalidation delivery implemented; Step 16 supplies focused paired local acceptance |
@@ -329,12 +336,79 @@ Both the card and the numbered workflow link to the same localized product
 description for guests and signed-in visitors. Users copy any material
 between tools themselves. No navigation action starts generation or purchase.
 
+DEV-1089 stage 1.4 serves each description with product-specific metadata,
+a catalog link and a workshop link. The four web tools link to the local
+example. The [registry](../../apps/web/src/features/catalog/presentation.ts)
+also owns the two Chrome Web Store links. Following one opens the listing on
+request. The user installs and opens the extension in Chrome on a computer.
+PromptTune links directly to `/[locale]/products/prompt_optimizer` without
+a query or fragment. Its authorization flow stays separate.
+
+| Product | Prepared examples | Next description |
+| --- | --- | --- |
+| Brief Decoder | Bakery website brief and questions | ProposalAI |
+| ProposalAI | Yoga studio proposal | Client Update Writer |
+| Client Update Writer | Update, reply and advance request | Acceptance Builder |
+| Acceptance Builder | Draft criteria and check a partial delivery | Brief Decoder |
+| Document Summary | Article about a support pilot, summarized in three points | Prompt Optimizer |
+| Prompt Optimizer | Improve a prompt for a course announcement | Document Summary |
+
+[Copy](../../apps/web/src/features/catalog/ProductExamples.tsx) writes the
+active result with paragraph breaks and list markers. Advice and explanations
+stay outside the copied text. A live message confirms success or explains
+manual copying. The examples work offline from product and billing APIs once
+the page loads. They never submit content to a model. The single next card
+opens a localized description without transferring data.
+
+Document Summary describes articles and PDFs in Chrome's side panel across
+Home, the catalog, About, the AI workshop and product pages. The pilot figures
+belong to that example alone. There is no promise of a fixed output length,
+task extraction or TXT uploads. Workspace execution, balances and subscription
+management remain later work.
+
+DEV-1089 keeps public conditions identical for guests and signed-in users.
+The five supported tools read `GET /api/catalog/free-quota/{product_id}`
+independently of commercial detail. Confirmed terms show the source count,
+scope and renewal. An explicit lack of policy omits the quota line. A legacy
+source or failed read offers a separate retry. The privacy link always opens
+the Russian draft at `/ru/privacy`. The provisional `document_summary` page
+shows a quota placeholder and skips quota, commercial and purchase reads.
+
 Known details retain their example and catalog link on a missing product.
-A temporary failure offers retry. The provisional `document_summary` key
-cannot enter billing even if the API returns an offer. Other IDs use the
+For a verified session, an independent current-purchase lookup takes
+precedence over new sales. While this lookup is unresolved, public terms
+remain visible. A failed lookup offers retry. A held purchase links to
+`/[locale]/account?purchase=<id>#billing` even during a catalog outage.
+A new sale links to `/[locale]/account?product=<encoded-id>#billing`.
+Known tools show the applicable action next to the example or store link
+in the hero. Other IDs use the
 [technical source](../contracts/product-backend-api/README.md#implemented-step-11-technical-sources-and-history)
 and current LBX terms. Additional IDs remain accessible by direct URL.
 The former `document-summary` and `prompt-optimizer` slugs are historical.
+
+For DEV-1089, `CURRENT_OFFER` confirms commercial evidence only. On the detail
+route, a new sale requires the requested commercial product and exactly one
+complete branch of the selected offer.
+
+- A periodic offer includes `offer.periodic.quantity` (a safe integer, including
+  zero) and `unit` for the existing `period`. The selected v3 or v4 publication
+  must match the configured source's enabled product, metric and unit. LBX
+  `commercial_quantity` counts billing services separately from usage.
+- A one-time package retains its name, exact one-off amount, positive quantity
+  and unit. It has no recurring allowance or renewal language.
+
+A price-only legacy response, a simulated periodic allowance or incomplete
+terms leave new purchasing unavailable. A temporary failure offers a retry.
+Fresh review checks the product, published technical offer, mode, provenance
+and confirmation digest before displaying unchecked consents. A definitive
+pre-pin refusal clears those consents and requires a current-purchase check,
+a refreshed offer and explicit review. An uncertain submission keeps its
+original key, payload and consents for an explicit retry. The cabinet hides
+the language menu while a confirmation is in flight or unresolved, including
+during account viewing and recovery. An empty current-purchase response
+leaves the confirmation unresolved. The menu returns once all pending
+confirmations are resolved or the session ends. A saved purchase retains
+its accepted terms and recovery actions even when the current offer disappears.
 
 The cabinet's [paid access control](../../apps/web/src/features/billing/PaidProductAccess.tsx)
 offers a launch for a confirmed grant when the

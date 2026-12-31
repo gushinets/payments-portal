@@ -17,6 +17,7 @@ from app.domains.catalog.product_link import (
     QUANTITY_LINK_SCHEMA,
     OWNED_LINK_SCHEMA,
 )
+from app.domains.catalog.published_offer import require_published_offer
 from app.domains.catalog.technical_source import LEGACY_KERNEL_OWNERSHIP, SourceIdentifier, TechnicalOwnership
 from app.domains.catalog.technical_offer import TechnicalOffer as TechnicalOffer
 
@@ -182,12 +183,7 @@ def bind_published_terms(
     commercial_fingerprint: str,
 ) -> AcceptedTechnicalTerms:
     """Bind the published quantity; unrelated manifest changes are audit-only."""
-    offer = link.technical_offer
-    if offer is None or link.schema_version not in (QUANTITY_LINK_SCHEMA, OWNED_LINK_SCHEMA):
-        raise ValueError("published technical offer required")
-    if manifest.provenance != SourceProvenance.CONFIGURED_SOURCE:
-        raise ValueError("configured technical source required")
-    require_selected_capability(manifest, product_id=offer.product_id, metric_units={offer.metric_key: offer.unit})
+    offer = require_published_offer(link, manifest)
     owned = link.schema_version == OWNED_LINK_SCHEMA
     evidence = (
         {

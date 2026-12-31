@@ -9,6 +9,7 @@ from sqlalchemy.orm import Session
 
 from app.core.database import get_db
 from app.core.settings import settings
+from app.domains.catalog.contracts import MAX_PRODUCT_ID_LENGTH
 from app.domains.identity.names import MAX_NAME_LENGTH, normalize_name
 from app.domains.identity.services.auth import (
     AuthenticationResult,
@@ -34,6 +35,9 @@ OptionalName = Annotated[
 ]
 
 
+CheckoutProductId = Annotated[str, Field(min_length=1, max_length=MAX_PRODUCT_ID_LENGTH, pattern=r"\S")]
+
+
 class RegisterRequest(BaseModel):
     email: EmailStr
     password: str
@@ -42,6 +46,7 @@ class RegisterRequest(BaseModel):
     first_name: OptionalName = None
     surname: OptionalName = None
     patronymic: OptionalName = None
+    checkout_product_id: CheckoutProductId | None = None
 
 
 class LoginRequest(BaseModel):
@@ -88,6 +93,8 @@ class EmailVerificationConfirmRequest(BaseModel):
 class EmailVerificationRequest(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
+    checkout_product_id: CheckoutProductId | None = None
+
 
 class EmailVerificationConfirmResponse(BaseModel):
     status: Literal["verified"]
@@ -129,6 +136,7 @@ def register(
         client_ip=request.client.host if request.client else None,
         user_agent=request.headers.get("user-agent"),
         route_locale=route_locale,
+        checkout_product_id=payload.checkout_product_id,
         first_name=payload.first_name,
         surname=payload.surname,
         patronymic=payload.patronymic,
@@ -232,6 +240,7 @@ def request_email_verification(
         tenant_id=user.tenant_id,
         region=user.region,
         route_locale=normalize_request_language(request.headers.get("accept-language")),
+        checkout_product_id=payload.checkout_product_id,
         client_ip=request.client.host if request.client else None,
         user_agent=request.headers.get("user-agent"),
     )

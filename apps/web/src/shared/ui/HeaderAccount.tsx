@@ -1,11 +1,12 @@
 "use client";
 
-import { useEffect, useEffectEvent, useLayoutEffect, useRef, useState, type KeyboardEvent } from "react";
+import { useContext, useEffect, useEffectEvent, useLayoutEffect, useRef, useState, type KeyboardEvent } from "react";
 import { createPortal } from "react-dom";
 import { UserRound } from "lucide-react";
 import { useTranslations } from "next-intl";
 import type { SessionUserResponse } from "@/generated/api-contracts/types.gen";
-import { Link } from "@/i18n/navigation";
+import { Link, usePathname } from "@/i18n/navigation";
+import { checkoutFromHistory } from "@/shared/config/checkout";
 import {
   ApiError,
   getSession,
@@ -17,6 +18,7 @@ import {
   subscribeToSessionChanges,
   useSessionOperation
 } from "@/shared/session/use-session-operation";
+import { VerificationProduct } from "@/shared/session/verification-product";
 import { AuthForm, AuthFormSubmitValues, AuthMode } from "./AuthForm";
 import { EmailVerificationPending } from "./EmailVerificationPending";
 import { authErrorMessageKey } from "./auth-errors";
@@ -54,6 +56,8 @@ function cycleDialogFocus(event: KeyboardEvent<HTMLDialogElement>) {
 export function HeaderAccount({ languageTag }: { languageTag: string }) {
   const { beginAuth, cancel: cancelOperation } = useSessionOperation();
   const t = useTranslations("Auth");
+  const pathname = usePathname();
+  const verificationProductRef = useContext(VerificationProduct);
   const [sessionUser, setSessionUser] =
     useState<SessionUserResponse | null>(null);
   const sessionUserRef = useRef<SessionUserResponse | null>(null);
@@ -214,6 +218,14 @@ export function HeaderAccount({ languageTag }: { languageTag: string }) {
     setModal({ kind: HeaderModalKind.AuthForm, initialMode: nextMode });
   }
 
+  // The shared header can outlive a checkout selection. Read it at each action.
+  function getCheckoutProductId() {
+    if (pathname === "/verify-email") return verificationProductRef?.current;
+    if (pathname !== "/account") return;
+    const target = checkoutFromHistory();
+    return target.kind === "product" ? target.productId : undefined;
+  }
+
   async function authenticate(values: AuthFormSubmitValues) {
     const operation = beginAuth();
     setError("");
@@ -221,7 +233,7 @@ export function HeaderAccount({ languageTag }: { languageTag: string }) {
 
     setLoading(true);
     try {
-      const payload = await submitAuth(values, { languageTag });
+      const payload = await submitAuth(values, { languageTag, checkoutProductId: getCheckoutProductId() });
       if (!operation.isCurrent()) return;
       window.localStorage.setItem(sessionStorageKey, payload.token);
       window.dispatchEvent(new Event(sessionChangedEvent));
@@ -302,7 +314,11 @@ export function HeaderAccount({ languageTag }: { languageTag: string }) {
           />
           <div className="form-panel auth-modal-panel">
             {modal.kind === HeaderModalKind.EmailVerification ? (
-              <EmailVerificationPending languageTag={languageTag} expectedSessionToken={modal.sessionToken} />
+              <EmailVerificationPending
+                languageTag={languageTag}
+                expectedSessionToken={modal.sessionToken}
+                getCheckoutProductId={getCheckoutProductId}
+              />
             ) : (
               <AuthForm
                 title={t("dialogTitle")}
