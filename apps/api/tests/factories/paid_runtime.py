@@ -1,5 +1,8 @@
 """Existing-primary fixtures for recovery/cadence; first selection is tested separately."""
 
+from calendar import monthrange
+from datetime import datetime
+
 import pytest
 from sqlalchemy import select
 from sqlalchemy.orm import Session, sessionmaker
@@ -9,6 +12,19 @@ from app.core.settings import Settings
 from app.models import ExternalSubscription
 from apps.api.tests.test_paid_access_reconciliation_postgres import Scenario, paid_source as paid_source
 from apps.api.tests.test_paid_access_rebase_postgres import effective as effective
+
+
+def timestamp_cycle_ending_at(end: datetime) -> dict[str, str]:
+    """Keep the original anniversary even when the previous month clamps it."""
+    year, month = (end.year - 1, 12) if end.month == 1 else (end.year, end.month - 1)
+    start = end.replace(year=year, month=month, day=min(end.day, monthrange(year, month)[1]))
+    # January supports every anniversary day, including leap-day and 31st anchors.
+    anchor = start if start.day == end.day else end.replace(month=1)
+    return {
+        "subscription_instance_start_date": anchor.isoformat(),
+        "last_tariffication_period_start": start.isoformat(),
+        "last_tariffication_period_end": end.isoformat(),
+    }
 
 
 def timestamp_cycle(year: int) -> dict[str, str]:

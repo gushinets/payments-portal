@@ -19,6 +19,7 @@ from app.domains.billing.contracts import BillingRefused
 from app.main import create_app
 from app.models import AuthSession, ExternalSubscription, PurchasedAllowance, User, UserStatus
 from apps.api.tests.factories.paid_access import reader_identity
+from apps.api.tests.factories.paid_runtime import timestamp_cycle_ending_at
 from apps.api.tests.factories.paid_runtime import reconcile, paid_scenario as paid_scenario, paid_source as paid_source
 from apps.api.tests.support.any709_step1 import step1_settings
 from apps.api.tests.support.backend_consumers import backend_consumer, second_consumer
@@ -238,13 +239,9 @@ async def test_future_issuance_never_hides_eligible_history_even_after_start(
         year, m = divmod(index, 12)
         return value.replace(year=year, month=m + 1, day=min(value.day, monthrange(year, m + 1)[1]))
 
-    previous, end = month(start, -1), month(start, 1)
+    end = month(start, 1)
     source = production_scenario[0].subscriptions[0]
-    source.update(
-        subscription_instance_start_date=previous.isoformat(),
-        last_tariffication_period_start=previous.isoformat(),
-        last_tariffication_period_end=start.isoformat(),
-    )
+    source.update(timestamp_cycle_ending_at(start))
     client, backend, _, _ = cabinet
     if with_history:
         await reconcile(production_scenario, factory)
