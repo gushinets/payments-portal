@@ -47,6 +47,7 @@ from app.models import (
     PurchasedAllowance,
 )
 from apps.api.tests.factories.paid_access import reader_identity
+from apps.api.tests.factories.paid_runtime import timestamp_cycle_ending_at
 from apps.api.tests.factories.paid_runtime import paid_scenario as paid_scenario, paid_source as paid_source, reconcile
 from apps.api.tests.factories.purchase_terms import reviewed_meaning
 from apps.api.tests.support.any709_step1 import step1_settings
@@ -585,14 +586,7 @@ async def test_snapshot_effective_source_and_timestamp_period_bounds(
         # A timestamp cycle ends shortly after the actual source read; dates
         # alone would provide no such UTC deadline.
         end = datetime.now(UTC) + timedelta(hours=1)
-        month = (end.month - 2) % 12 + 1
-        year = end.year - int(end.month == 1)
-        start = end.replace(year=year, month=month, day=min(end.day, monthrange(year, month)[1]))
-        scenario[0].subscriptions[0].update(
-            subscription_instance_start_date=start.isoformat(),
-            last_tariffication_period_start=start.isoformat(),
-            last_tariffication_period_end=end.isoformat(),
-        )
+        scenario[0].subscriptions[0].update(timestamp_cycle_ending_at(end))
     await reconcile(scenario, factory)
     with factory() as db:
         sub = db.get(ExternalSubscription, scenario[3])

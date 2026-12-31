@@ -1,0 +1,149 @@
+# Local-only, started by joint.py. No .env file or deployment inputs.
+x-owner: &owner
+  dev1022.run: ${JOINT_RUN:?}
+networks:
+  default:
+    labels: *owner
+volumes:
+  portal-data:
+    labels: *owner
+  fit-data:
+    labels: *owner
+configs:
+  ingress:
+    content: |
+      events {}
+      http {
+        access_log off;
+        error_log /dev/stderr crit;
+        server {
+          listen 31023;
+          proxy_set_header Host $$http_host;
+          location /internal/v1/ { proxy_pass http://127.0.0.1:8100; }
+          location / { proxy_pass http://fit-web:3000; }
+        }
+      }
+services:
+  portal-db:
+    labels: *owner
+    image: postgres:18.4-alpine3.22@sha256:774521500f4c22761b25a6bdb772a0a3c2e8dd32468210bdad9231c5752ea398
+    environment:
+      POSTGRES_DB: portal
+      POSTGRES_USER: portal
+      POSTGRES_PASSWORD: ${JOINT_PDB:?}
+    volumes: [portal-data:/var/lib/postgresql]
+    healthcheck: &pgcheck
+      test: ["CMD-SHELL", "pg_isready -U $$POSTGRES_USER -d $$POSTGRES_DB"]
+      interval: 2s
+      timeout: 4s
+      retries: 45
+  fit-db:
+    labels: *owner
+    image: postgres:17-bookworm
+    environment:
+      POSTGRES_DB: fitcheck
+      POSTGRES_USER: fitcheck
+      POSTGRES_PASSWORD: ${JOINT_FDB:?}
+    volumes: [fit-data:/var/lib/postgresql/data]
+    healthcheck: *pgcheck
+  fit-web:
+    labels: *owner
+    image: dev1022-87383-fw
+    environment:
+      FITCHECK_WEBSITE_ORIGIN: http://127.0.0.1:31023
+      FITCHECK_BACKEND_URL: http://edge:8100
+  # The clients permit plain HTTP only on loopback. Keep the two APIs and
+  # simulated Kernel in the ingress network namespace, even during API outages.
+  edge:
+    labels: *owner
+    image: nginx:alpine
+    depends_on: [fit-web]
+    configs:
+      - source: ingress
+        target: /etc/nginx/nginx.conf
+    ports:
+      - "127.0.0.1:8000:8000"
+      - "127.0.0.1:31023:31023"
+  kernel-fixture:
+    labels: *owner
+    image: dev1022-87383-pa
+    network_mode: service:edge
+    working_dir: /app
+    environment:
+      APP_ENV: development
+      KERNEL_MOCK_TOKEN: ${JOINT_KERNEL:?}
+    command: [python, -m, tools.kernel_manifest_mock, --host, "127.0.0.1", --port, "8091", --scenario, valid]
+    volumes:
+      - ../../tools/kernel_manifest_mock:/app/tools/kernel_manifest_mock:ro
+      - ../../docs/contracts/kernel-capability-manifest/v1:/app/docs/contracts/kernel-capability-manifest/v1:ro
+  portal-api:
+    labels: *owner
+    image: dev1022-87383-pa
+    network_mode: service:edge
+    depends_on:
+      portal-db: {condition: service_healthy}
+      kernel-fixture: {condition: service_started}
+    environment:
+      APP_ENV: development
+      INSTANCE_TENANT_ID: anytoolai
+      INSTANCE_REGION: ru
+      APP_PUBLIC_BASE_URL: http://localhost:31022
+      CORS_ALLOW_ORIGINS: http://localhost:31022
+      POSTGRES_DB: portal
+      POSTGRES_USER: portal
+      POSTGRES_HOST: portal-db
+      POSTGRES_PORT: "5432"
+      POSTGRES_PASSWORD: ${JOINT_PDB:?}
+      KERNEL_MOCK_ENABLED: "1"
+      KERNEL_BASE_URL: http://127.0.0.1:8091
+      KERNEL_SERVICE_TOKEN: ${JOINT_KERNEL:?}
+      BACKEND_CONSUMERS: ${JOINT_PRIVATE:?}
+      PAID_ACCESS_CLOCK_SKEW_SECONDS: "5"
+      BILLING_WORKER_ENABLED: "true"
+    command:
+      - sh
+      - -ec
+      - |
+        alembic -c apps/api/alembic.ini upgrade head
+        exec python -m uvicorn app.main:app --host 0.0.0.0 --port 8000 --no-access-log --app-dir apps/api
+  portal-web:
+    labels: *owner
+    image: dev1022-87383-pw
+    environment:
+      APP_PUBLIC_BASE_URL: http://localhost:31022
+      BACKEND_CALLBACKS: ${JOINT_PUBLIC:?}
+    ports: ["127.0.0.1:31022:3000"]
+  fit-api:
+    labels: *owner
+    image: dev1022-87383-fa
+    network_mode: service:edge
+    depends_on:
+      fit-db: {condition: service_healthy}
+    environment:
+      FITCHECK_ENV: test
+      FITCHECK_PORT: "8100"
+      FITCHECK_DATABASE_URL: postgresql+psycopg://fitcheck:${JOINT_FDB:?}@fit-db:5432/fitcheck
+      FITCHECK_AUTH_ENABLED: "true"
+      FITCHECK_AUTH_SECRET: ${JOINT_AUTH:?}
+      FITCHECK_GUEST_ENABLED: "false"
+      FITCHECK_AUTH_WEB_BASE_URL: http://127.0.0.1:31023
+      FITCHECK_ALLOWED_ORIGINS: '["http://127.0.0.1:31023"]'
+      FITCHECK_PORTAL_API_URL: http://127.0.0.1:8000
+      FITCHECK_PORTAL_AUTHORIZE_URL: http://localhost:31022/ru/backend/authorize
+      FITCHECK_PORTAL_CONSUMER_ID: fitcheck
+      FITCHECK_PORTAL_TENANT_ID: anytoolai
+      FITCHECK_PORTAL_REGION: ru
+      FITCHECK_PORTAL_SERVICE_KEY: ${JOINT_LOGIN:?}
+      FITCHECK_PORTAL_CREDENTIAL_KEY: ${JOINT_CIPHER:?}
+      FITCHECK_PORTAL_CREDENTIAL_KEY_ID: local
+    command:
+      - sh
+      - -ec
+      - |
+        /app/.venv/bin/python -m fitcheck_backend.storage.migrate upgrade
+        exec /app/.venv/bin/python -m fitcheck_backend
+    healthcheck:
+      test: ["CMD", "/app/.venv/bin/python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8100/health/ready', timeout=3)"]
+      interval: 3s
+      timeout: 4s
+      retries: 45
