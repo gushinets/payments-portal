@@ -34,7 +34,7 @@ it.each([0, 1, 5, 6, 7])("retains six ordered cards with %i commercial products"
   expect(cardItems).toHaveLength(6);
   expect(screen.queryByText(/RUB/)).toBeNull();
   expect(screen.queryByRole("progressbar")).toBeNull();
-  expect(screen.getByRole("button", { name: "All 6" })).toHaveAttribute("aria-pressed", "true");
+  expect(screen.getByRole("button", { name: /^All ?6$/ })).toHaveAttribute("aria-pressed", "true");
   for (const [index, card] of screen.getAllByRole("article").entries()) {
     const workshop = index < 4 ? "freelancer" : "ai";
     const label = within(card.closest("li")!).getByRole("link", { name: en.Catalog.workshops[workshop] });
@@ -136,7 +136,7 @@ it("matches localized subtitles and descriptions, preserving the URL and query",
   expect(cards()).toEqual(["brief_decoder"]);
   fireEvent.click(screen.getByRole("button", { name: /Разбор и проверка/ }));
   expect(location.search + location.hash).toBe("?source=mail&category=analysis#products");
-  fireEvent.click(screen.getByRole("button", { name: /Все 6/ }));
+  fireEvent.click(screen.getByRole("button", { name: /^Все ?6$/ }));
   expect(location.search + location.hash).toBe("?source=mail#products");
   expect(screen.getByRole("searchbox")).toHaveValue("недостающие данные");
   expect(fetchMock).toHaveBeenCalledTimes(1);
