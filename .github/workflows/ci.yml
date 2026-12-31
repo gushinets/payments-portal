@@ -67,6 +67,10 @@ jobs:
         run: npm run deps:install
       - name: Check provisional Kernel spec, HTTP mock and Portal consumer
         run: ./.venv/bin/python scripts/check_kernel_manifest_contract.py --local
+      - name: Check local FitCheck registration and Docker ownership
+        run: |
+          python -B -m unittest discover -s scripts/dev1022 -p "test_*.py"
+          node --test scripts/dev1022/journey-checks.test.cjs
       - name: Run fast checks with coverage
         run: npm run check:fast -- --coverage
       - name: Upload API coverage

@@ -4,15 +4,16 @@ delete process.env.PWDEBUG;
 const { execFileSync } = require("node:child_process");
 const { randomUUID } = require("node:crypto");
 const { chromium } = require("@playwright/test");
-const { dockerPath, validSession } = require("./journey-checks.cjs");
+const { readFileSync } = require("node:fs");
+const { join } = require("node:path");
+const { dockerPath, validSession, bindRun } = require("./journey-checks.cjs");
 const dockerExecutable = dockerPath(process.env.DEV1022_DOCKER);
 const ru = require("../../apps/web/src/messages/ru.json");
 
 const portal = "http://localhost:31022";
 const fit = "http://127.0.0.1:31023";
 const relay = fit + "/api/backend/v1";
-const project = "dev1022-87383";
-let stage = "start Chromium";
+let stage = "verify Docker ownership";
 
 function check(ok) {
   if (!ok) throw new Error(stage);
@@ -24,7 +25,7 @@ function docker(args, input) {
   }).trim();
 }
 
-async function provision(page) {
+async function provision(page, run) {
   stage = "register a synthetic local account";
   const email = randomUUID() + "@example.com";
   const password = randomUUID() + "Aa1!";
@@ -39,8 +40,7 @@ async function provision(page) {
   check(response.status() === 200);
   // SMTP is disabled. Only this newly generated local account is preverified.
   stage = "prepare local verified email fixture";
-  const result = docker(
-    ["exec", "-i", project + "-portal-db-1", "psql", "-XAtq", "-U", "portal", "-d", "portal"],
+  const result = run.verifyEmail(
     `UPDATE users SET email_verified_at=now() WHERE email='${email}'
       AND tenant_id='anytoolai' AND region='ru' AND email_verified_at IS NULL RETURNING 1;`,
   );
@@ -56,7 +56,7 @@ async function session(page) {
   return body.user.id;
 }
 
-async function login(browser) {
+async function login(browser, run) {
   const context = await browser.newContext({ locale: "en-US" });
   context.setDefaultTimeout(20000);
   const page = await context.newPage();
@@ -75,7 +75,7 @@ async function login(browser) {
       return result;
     };
   }, fit);
-  const { email, password } = await provision(page);
+  const { email, password } = await provision(page, run);
   stage = "start FitCheck login";
   await page.goto(fit);
   await page.getByRole("button", { name: /Continue with Payment Portal|Войти через Payment Portal/ }).click();
@@ -120,16 +120,15 @@ async function login(browser) {
   return { page, owner };
 }
 
-async function outage({ page, owner }) {
+async function outage({ page, owner }, run) {
   stage = "Portal outage";
-  const api = project + "-portal-api-1";
-  docker(["pause", api]);
+  run.pause();
   try {
     const me = await page.request.get(relay + "/me");
     check(me.status() === 503 && (await me.json()).error.code === "service_unavailable");
     check((await page.request.get(relay + "/quota?mode=guest")).status() === 403);
   } finally {
-    docker(["unpause", api]);
+    run.unpause();
   }
   stage = "recover original session";
   check(await session(page) === owner);
@@ -137,13 +136,16 @@ async function outage({ page, owner }) {
 }
 
 async function run() {
+  const marker = join(__dirname, "../../.harness/dev1022-87383");
+  const targets = bindRun(JSON.parse(readFileSync(marker, "utf8")), docker);
+  stage = "start Chromium";
   const browser = await chromium.launch();
   try {
-    const first = await login(browser);
-    const second = await login(browser);
+    const first = await login(browser, targets);
+    const second = await login(browser, targets);
     stage = "distinct accounts";
     check(first.owner !== second.owner);
-    if (process.argv.includes("--outage")) await outage(first);
+    if (process.argv.includes("--outage")) await outage(first, targets);
     stage = "Portal parent logout";
     const account = await first.page.context().newPage();
     await account.goto(portal + "/ru/account");

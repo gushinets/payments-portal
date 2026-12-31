@@ -3,6 +3,8 @@
 from __future__ import annotations
 
 import argparse
+from dataclasses import asdict, dataclass
+import re
 import json
 import os
 from pathlib import Path
@@ -13,7 +15,7 @@ from urllib.error import URLError
 from urllib.request import ProxyHandler, build_opener
 
 HERE = Path(__file__).resolve().parent
-PROJECT = "dev1022-87383"
+MARKER = "dev1022-87383"
 FIXTURE = (
     HERE.parents[1]
     / "docs/contracts/kernel-capability-manifest/v1/fixtures/valid-manifest.json"
@@ -64,14 +66,133 @@ def settings(registered: bool, keys: dict[str, str]) -> dict[str, str]:
     }
 
 
-def compose(env: dict[str, str], *args: str) -> str:
+@dataclass(frozen=True)
+class Run:
+    context: str
+    engine_id: str
+    project: str
+    owner: str
+
+    def record(self) -> str:
+        return json.dumps(asdict(self))
+
+
+def engine() -> tuple[str, str]:
+    if os.environ.get("DOCKER_HOST"):
+        raise SystemExit("Use a local Docker context without DOCKER_HOST.")
+    context = subprocess.check_output(["docker", "context", "show"], text=True).strip()
+    endpoint = subprocess.check_output(
+        [
+            "docker",
+            "context",
+            "inspect",
+            context,
+            "--format",
+            "{{.Endpoints.docker.Host}}",
+        ],
+        text=True,
+    ).strip()
+    if not endpoint.startswith(("unix://", "npipe://")):
+        raise SystemExit("Only local Docker engines are supported.")
+    identity = subprocess.check_output(
+        ["docker", "--context", context, "info", "--format", "{{.ID}}"], text=True
+    ).strip()
+    if not identity or not context:
+        raise SystemExit("Docker identity unavailable.")
+    return context, identity
+
+
+def start_run(marker: Path, identity: tuple[str, str]) -> Run:
+    run = Run(*identity, "dev1022-" + secrets.token_hex(12), secrets.token_hex(16))
+    marker.parent.mkdir(exist_ok=True)
+    with marker.open("x", encoding="utf-8") as file:
+        file.write(run.record())
+    return run
+
+
+def load_run(marker: Path) -> Run:
+    try:
+        run = Run(**json.loads(marker.read_text(encoding="utf-8")))
+        if not re.fullmatch(r"dev1022-[0-9a-f]{24}", run.project) or not re.fullmatch(
+            r"[0-9a-f]{32}", run.owner
+        ):
+            raise ValueError
+    except (OSError, ValueError, TypeError):
+        raise SystemExit("Missing or invalid run marker. Refusing cleanup.") from None
+    if engine() != (run.context, run.engine_id):
+        raise SystemExit("Docker context or engine changed. Refusing operation.")
+    return run
+
+
+def resources(run: Run, kind: str, owned: bool) -> list[str]:
+    args = [
+        "docker",
+        "--context",
+        run.context,
+        kind,
+        "ls",
+        "-q",
+        "--filter",
+        "label=com.docker.compose.project=" + run.project,
+    ]
+    if kind == "container":
+        args += ["--all", "--no-trunc"]
+    if kind == "network":
+        args += ["--no-trunc"]
+    if owned:
+        args += ["--filter", "label=dev1022.run=" + run.owner]
+    return subprocess.check_output(args, text=True).split()
+
+
+def cleanup(marker: Path) -> None:
+    run = load_run(marker)
+    targets = {}
+    for kind in ("container", "network", "volume"):
+        found = resources(run, kind, False)
+        if set(found) != set(resources(run, kind, True)):
+            raise SystemExit("Foreign project resources. Refusing cleanup.")
+        targets[kind] = found
+    if not any(targets.values()):
+        raise SystemExit("No owned resources. Refusing cleanup of stale run.")
+    # Only remove the IDs and named volumes we inspected, never the project by name.
+    for kind, ids in targets.items():
+        if ids:
+            if load_run(marker) != run:
+                raise SystemExit("Run changed during cleanup.")
+            # Docker addresses volumes by reusable name rather than immutable ID.
+            if kind == "volume" and set(resources(run, kind, True)) != set(ids):
+                raise SystemExit("Volume ownership changed. Refusing cleanup.")
+            flags = ["--force"] if kind == "container" else []
+            subprocess.run(
+                ["docker", "--context", run.context, kind, "rm", *flags, *ids],
+                check=True,
+            )
+    marker.unlink()
+
+
+def compose(run: Run, env: dict[str, str], *args: str) -> str:
     result = subprocess.run(
-        ["docker", "compose", "-p", PROJECT, "-f", "compose.yaml", *args],
+        [
+            "docker",
+            "--context",
+            run.context,
+            "compose",
+            "-p",
+            run.project,
+            "-f",
+            "compose.yaml",
+            *args,
+        ],
         cwd=HERE,
         check=True,
         stdout=subprocess.PIPE,
         text=True,
-        env={**os.environ, "COMPOSE_DISABLE_ENV_FILE": "1", **env},
+        env={
+            **os.environ,
+            "COMPOSE_DISABLE_ENV_FILE": "1",
+            "JOINT_RUN": run.owner,
+            **env,
+        },
     )
     return result.stdout.strip()
 
@@ -105,8 +226,9 @@ def catalog() -> dict[str, bytes]:
     return result
 
 
-def policies(env: dict[str, str]) -> str:
+def policies(run: Run, env: dict[str, str]) -> str:
     rows = compose(
+        run,
         env,
         "exec",
         "-T",
@@ -124,8 +246,39 @@ def policies(env: dict[str, str]) -> str:
 
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("action", choices=["up", "down", "validate"])
+    parser.add_argument("action", choices=["up", "down", "validate", "probe"])
     args = parser.parse_args()
+    marker = HERE.parents[1] / ".harness" / MARKER
+    if args.action == "down":
+        cleanup(marker)
+        return
+    if args.action == "probe":
+        run = load_run(marker)
+        ids = subprocess.check_output(
+            [
+                "docker",
+                "--context",
+                run.context,
+                "ps",
+                "-q",
+                "--no-trunc",
+                "--filter",
+                "label=com.docker.compose.project=" + run.project,
+                "--filter",
+                "label=dev1022.run=" + run.owner,
+                "--filter",
+                "label=com.docker.compose.service=portal-api",
+            ],
+            text=True,
+        ).split()
+        if len(ids) != 1:
+            raise SystemExit("No unique owned Portal API.")
+        subprocess.run(
+            ["docker", "--context", run.context, "exec", "-i", ids[0], "python", "-"],
+            input=(HERE / "probe.py").read_bytes(),
+            check=True,
+        )
+        return
     keys = {
         k: secrets.token_hex(32)
         for k in (
@@ -143,31 +296,19 @@ def main() -> None:
     stage_a = settings(True, keys)
     if args.action == "validate":
         for env in (baseline, stage_a):
-            compose(env, "config", "--quiet")
+            compose(
+                Run(*engine(), "dev1022-validation", "validation"),
+                env,
+                "config",
+                "--quiet",
+            )
         return
-    marker = HERE.parents[1] / ".harness" / PROJECT
-    if args.action == "down":
-        if not marker.is_file():
-            raise SystemExit("No local startup marker. Refusing cleanup.")
-        compose(stage_a, "down", "--volumes")
+    run = start_run(marker, engine())
+    if any(resources(run, kind, False) for kind in ("container", "network", "volume")):
         marker.unlink()
-        return
-    for resource in ("container", "network", "volume"):
-        command = [
-            "docker",
-            resource,
-            "ls",
-            "-q",
-            "--filter",
-            "label=com.docker.compose.project=" + PROJECT,
-        ]
-        if resource == "container":
-            command.append("--all")
-        if subprocess.check_output(command).strip():
-            raise SystemExit("Project in use. Inspect before cleanup. No changes made.")
-    marker.parent.mkdir(exist_ok=True)
-    marker.touch(exist_ok=False)
+        raise SystemExit("Project in use. No changes made.")
     compose(
+        run,
         baseline,
         "up",
         "-d",
@@ -179,12 +320,14 @@ def main() -> None:
     )
     before = catalog()
     control = "platform-kernel|anytoolai|ru|1|f"
-    if policies(baseline) != control:
+    if policies(run, baseline) != control:
         raise RuntimeError("Unexpected baseline policy")
-    compose(stage_a, "up", "-d", "--wait", "--wait-timeout", "180")
+    if load_run(marker) != run:
+        raise SystemExit("Run changed before registration.")
+    compose(run, stage_a, "up", "-d", "--wait", "--wait-timeout", "180")
     if catalog() != before:
         raise RuntimeError("Catalog changed during registration")
-    if policies(stage_a).splitlines() != ["fitcheck|anytoolai|ru|1|f", control]:
+    if policies(run, stage_a).splitlines() != ["fitcheck|anytoolai|ru|1|f", control]:
         raise RuntimeError("Unexpected Stage A policy")
     print("Stage A ready. Run browser checks, then joint.py down.")
 

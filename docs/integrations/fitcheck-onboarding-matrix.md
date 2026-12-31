@@ -209,3 +209,25 @@ operator configuration are required to reproduce this run.
   delivery, durable replay and metering. Skipped cabinet launch and external
   billing. Guest-enabled Docker variant and full checklist were not run.
   No shared HTTPS deployment has been selected or authorized.
+
+## PR 228 cleanup and browser verification, 2026-12-31
+
+Retested the revised local driver with Portal application code at
+`7eda49ba7a1325705c15c9fc3fb99ebca80825a2` and FitCheck application code at
+`645f2caa5b0a4938c7a631060f5d3f5a9b8703ac`. These checks supersede the
+earlier local journey evidence only. Shared HTTPS acceptance remains blocked.
+
+- Passed 11 Python and five Node driver tests. The original empty marker
+  regression failed before the fix. Changed engine IDs were simulated.
+- Passed with Docker Desktop. Switching the command context from desktop-linux
+  to default blocked cleanup and browser startup. All eight containers and
+  both databases remained. This used two context names on one machine.
+- Passed a separate disposable project with two volumes. A different run
+  label on one volume blocked all cleanup. After removing the test decoy,
+  the driver removed the remaining owned volume and marker.
+- Passed catalog comparison with simulated Kernel, the Portal HTTP probe
+  including natural expiry, and the two-account Chromium journey with API
+  pause, recovery and parent logout. Portal parent storage still failed
+  the broader browser criterion under DEV-1090.
+- Passed normal cleanup. No project containers, networks, named volumes or
+  marker remained. See the [driver instructions](../../scripts/dev1022/README.md).
