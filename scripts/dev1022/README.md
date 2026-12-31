@@ -44,6 +44,12 @@ callback to the website. Only the API calls Portal over shared loopback.
 The website receives no service keys. The reverse key is reserved on Portal
 until the FitCheck receiver is available.
 
+The browser driver uses the Docker CLI at `/usr/bin/docker` or
+`C:/Program Files/Docker/Docker/resources/bin/docker.exe` on Windows.
+For a different installation set `DEV1022_DOCKER` to the trusted absolute
+executable path. Run `node --test scripts/dev1022/journey-checks.test.cjs`
+from Portal to check the driver helpers without starting Docker.
+
 After installing the Portal development dependencies and Playwright Chromium,
 run `node scripts/dev1022/journey.cjs --outage` from Portal to exercise the
 browser flow with a disposable user and local email verification fixture.

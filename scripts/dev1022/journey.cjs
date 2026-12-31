@@ -4,6 +4,8 @@ delete process.env.PWDEBUG;
 const { execFileSync } = require("node:child_process");
 const { randomUUID } = require("node:crypto");
 const { chromium } = require("@playwright/test");
+const { dockerPath, validSession } = require("./journey-checks.cjs");
+const dockerExecutable = dockerPath(process.env.DEV1022_DOCKER);
 const ru = require("../../apps/web/src/messages/ru.json");
 
 const portal = "http://localhost:31022";
@@ -17,7 +19,7 @@ function check(ok) {
 }
 
 function docker(args, input) {
-  return execFileSync("docker", args, {
+  return execFileSync(dockerExecutable, args, {
     input, encoding: "utf8", stdio: ["pipe", "pipe", "pipe"],
   }).trim();
 }
@@ -50,7 +52,7 @@ async function session(page) {
   const response = await page.request.get(relay + "/auth/session");
   check(response.status() === 200);
   const body = await response.json();
-  check(Object.keys(body).sort().join() === "csrfToken,user" && body.user.id);
+  check(validSession(body));
   return body.user.id;
 }
 
