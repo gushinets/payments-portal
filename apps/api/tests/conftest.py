@@ -182,10 +182,16 @@ def mapping_clock(monkeypatch: pytest.MonkeyPatch) -> None:
 
 
 @pytest.fixture
+def purchase_offer_clock(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Select the synthetic October price without freezing deadlines or database time."""
+    monkeypatch.setattr("app.integrations.lbx.current_offer.utc_now", lambda: datetime(2026, 10, 27, 12, tzinfo=UTC))
+
+
+@pytest.fixture
 async def paid_terms_scenario(
     migrated_database: Engine,
     postgres_session_factory: sessionmaker[Session],
-    monkeypatch: pytest.MonkeyPatch,
+    purchase_offer_clock: None,
     request: pytest.FixtureRequest,
 ) -> AcceptedSubscription:
     import time
@@ -202,7 +208,6 @@ async def paid_terms_scenario(
     from apps.api.tests.support.any709_step1 import link_document, link_selection, step1_settings
     from apps.api.tests.test_any709_step3_postgres import TOKEN, setup_purchase
 
-    monkeypatch.setattr("app.integrations.lbx.current_offer.utc_now", lambda: datetime(2026, 10, 27, 12, tzinfo=UTC))
     factory = postgres_session_factory
     transport = setup_purchase(factory)
     mode = getattr(request, "param", "legacy")
