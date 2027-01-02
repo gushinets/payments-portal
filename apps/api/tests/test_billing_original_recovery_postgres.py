@@ -301,6 +301,7 @@ async def test_first_subscription_preflight_retains_open_agreement_before_list_f
 
 
 @pytest.mark.parametrize("failure", ["not_found", "timeout"])
+@pytest.mark.usefixtures("purchase_offer_clock")
 async def test_unknown_point_failure_leaves_the_original_held_without_a_second_post(
     migrated_database: Engine, postgres_session_factory: sessionmaker[Session], failure: str
 ) -> None:

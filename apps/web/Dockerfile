@@ -46,7 +46,11 @@ ENV NEXT_TELEMETRY_DISABLED=1
 ENV NODE_ENV=production
 ENV PORT=3000
 
-RUN apk add --no-cache 'zlib>=1.4-r0' \
+RUN apk add --no-cache \
+    'busybox>=1.37.0-r35' \
+    'libcrypto3>=3.5.10-r0' \
+    'libssl3>=3.5.10-r0' \
+    'zlib>=1.4-r0' \
     && rm -rf \
     /usr/local/bin/corepack \
     /usr/local/bin/npm \

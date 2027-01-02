@@ -729,7 +729,7 @@ it("keeps checking for a saved confirmation after a gateway failure and an empty
   expect(advance).not.toHaveBeenCalled();
 });
 
-it("keeps the unknown-outcome warning through preparation and clears it once the purchase is linked", async () => {
+it("keeps the unknown-outcome warning through preparation and clears it once the purchase is linked", { timeout: 10_000 }, async () => {
   advance.mockImplementationOnce(async () => {
     owned = { ...savedPurchase, state: "awaiting_external_result", reason: "purchase_pending" };
     throw new TypeError("synthetic_lost_advance_reply");

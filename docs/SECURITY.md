@@ -316,14 +316,13 @@ Root npm overrides are temporary security constraints:
   override once every parent that requires the 1.x line resolves `1.1.21` or
   newer without it. Other installed release lines retain their own compatible
   patched versions; do not force them onto 1.x.
-- `js-yaml@>=4.0.0 <4.3.2` stays on `4.3.2`. This same-major constraint covers
-  both existing affected consumers, including
-  `@hey-api/json-schema-ref-parser@1.4.4`, which pins vulnerable `4.2.0` exactly.
-  The parser is the current stable release inspected for ANY-672. Remove this
-  override once every parent that requires the 4.x line resolves `4.3.2` or
-  newer without it, including an adopted parser release with a patched
-  dependency. Preserve generated contract semantics rather than forcing a
-  transitive major upgrade.
+- The root override replaces the exact `js-yaml@4.2.0` pin with `4.3.3` only
+  for `@hey-api/json-schema-ref-parser@1.4.4` to address CVE-2026-162278.
+  ESLint accepts the patch directly. Remove the override only after a lockfile
+  regenerated without it confirms that every 4.x consumer, including the parser,
+  resolves `js-yaml` 4.3.3 or newer within 4.x. Check nested copies too. Run
+  `npm run test:boundaries:web` for YAML reference handling and
+  `npm run generate:check` for OpenAPI contract drift.
 
 Before removing any override, regenerate the lockfile and confirm that npm
 audit and the Trivy filesystem scan remain free of Critical and fixable High

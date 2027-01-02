@@ -23,8 +23,11 @@ docker run --rm --network none --entrypoint sh "$image_ref" -ec '
 
   # APK compares these constraints against the installed package database.
   for package_constraint in \
-    "libcrypto3>=3.5.8-r0" \
-    "libssl3>=3.5.8-r0" \
+    "busybox>=1.37.0-r35" \
+    "busybox-binsh>=1.37.0-r35" \
+    "ssl_client>=1.37.0-r35" \
+    "libcrypto3>=3.5.10-r0" \
+    "libssl3>=3.5.10-r0" \
     "musl>=1.2.6-r3" \
     "musl-utils>=1.2.6-r3" \
     "zlib>=1.4-r0"

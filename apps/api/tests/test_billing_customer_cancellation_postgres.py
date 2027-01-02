@@ -22,7 +22,7 @@ from app.models import ExternalCreateOperationKind as Kind, ExternalCreateOperat
 from apps.api.tests.support.any709_step1 import step1_settings
 from apps.api.tests.test_any709_step3_postgres import setup_purchase, accept, TOKEN
 
-pytestmark = pytest.mark.postgres
+pytestmark = [pytest.mark.postgres, pytest.mark.usefixtures("purchase_offer_clock")]
 
 
 @pytest.mark.parametrize("entrypoint", ["widget", "advance"])

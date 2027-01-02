@@ -46,6 +46,7 @@ from app.models import (
     PaidAccessState,
     PurchasedAllowance,
 )
+from apps.api.tests.factories.monthly_boundaries import monthly_boundaries
 from apps.api.tests.factories.paid_access import reader_identity
 from apps.api.tests.factories.paid_runtime import paid_scenario as paid_scenario, paid_source as paid_source, reconcile
 from apps.api.tests.factories.purchase_terms import reviewed_meaning
@@ -585,11 +586,9 @@ async def test_snapshot_effective_source_and_timestamp_period_bounds(
         # A timestamp cycle ends shortly after the actual source read; dates
         # alone would provide no such UTC deadline.
         end = datetime.now(UTC) + timedelta(hours=1)
-        month = (end.month - 2) % 12 + 1
-        year = end.year - int(end.month == 1)
-        start = end.replace(year=year, month=month, day=min(end.day, monthrange(year, month)[1]))
+        anchor, start, _ = monthly_boundaries(end)
         scenario[0].subscriptions[0].update(
-            subscription_instance_start_date=start.isoformat(),
+            subscription_instance_start_date=anchor.isoformat(),
             last_tariffication_period_start=start.isoformat(),
             last_tariffication_period_end=end.isoformat(),
         )

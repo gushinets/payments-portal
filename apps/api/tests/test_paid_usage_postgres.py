@@ -18,6 +18,7 @@ from app.domains.billing import paid_router, usage_router
 from app.domains.billing.contracts import BillingRefused
 from app.main import create_app
 from app.models import AuthSession, ExternalSubscription, PurchasedAllowance, User, UserStatus
+from apps.api.tests.factories.monthly_boundaries import monthly_boundaries
 from apps.api.tests.factories.paid_access import reader_identity
 from apps.api.tests.factories.paid_runtime import reconcile, paid_scenario as paid_scenario, paid_source as paid_source
 from apps.api.tests.support.any709_step1 import step1_settings
@@ -227,21 +228,15 @@ async def test_future_issuance_never_hides_eligible_history_even_after_start(
     monkeypatch: pytest.MonkeyPatch,
     with_history: bool,
 ) -> None:
-    from calendar import monthrange
     from app.domains.billing import paid_usage
 
     factory = postgres_session_factory
     start = datetime.now(UTC) + timedelta(minutes=2)
 
-    def month(value: datetime, delta: int) -> datetime:
-        index = value.year * 12 + value.month - 1 + delta
-        year, m = divmod(index, 12)
-        return value.replace(year=year, month=m + 1, day=min(value.day, monthrange(year, m + 1)[1]))
-
-    previous, end = month(start, -1), month(start, 1)
+    anchor, previous, end = monthly_boundaries(start)
     source = production_scenario[0].subscriptions[0]
     source.update(
-        subscription_instance_start_date=previous.isoformat(),
+        subscription_instance_start_date=anchor.isoformat(),
         last_tariffication_period_start=previous.isoformat(),
         last_tariffication_period_end=start.isoformat(),
     )

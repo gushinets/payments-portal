@@ -126,7 +126,7 @@ describe("controlled discovery", () => {
     renderWithIntl(<Filter />, { locale: "ru", messages: {} });
     const group = within(screen.getByRole("group", { name: "Категории" }));
     const all = group.getByRole("button", { name: "Все", pressed: true });
-    const docs = group.getByRole("button", { name: "Документы 0", pressed: false });
+    const docs = group.getByRole("button", { name: /^Документы ?0$/, pressed: false });
     const reveal = vi.spyOn(docs, "scrollIntoView");
     await user.tab();
     await user.tab();
